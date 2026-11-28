@@ -45,6 +45,15 @@ type Drag = { type: "cat"; c: number } | { type: "clue"; c: number; r: number } 
 const MAX_ROUNDS = 4;
 const MAX_COLS = 12;
 
+/** Narrowest a category column gets at 100% zoom, and the gap between columns. */
+const COL_MIN = 170;
+const COL_GAP = 6;
+/** Board zoom: "fit" shrinks the grid until every category is on screen (down to FIT_FLOOR). */
+type Zoom = "fit" | number;
+const ZOOM_STEPS = [50, 60, 70, 80, 90, 100, 110, 125, 150];
+const FIT_FLOOR = 0.6;
+const ZOOM_KEY = "tp:editor-zoom";
+
 /**
  * `guest`: no account. The board autosaves to this browser only, and anything
  * that needs the server (play, share, history, uploads) asks the person to sign in.
@@ -64,6 +73,34 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
   const [saveError, setSaveError] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag>(null);
   const [starting, setStarting] = useState(false);
+
+  // ----------------------------------------------------------- board zoom
+  const [zoom, setZoomState] = useState<Zoom>("fit");
+  const [gridWrap, setGridWrap] = useState<HTMLDivElement | null>(null);
+  const [avail, setAvail] = useState(0);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(ZOOM_KEY);
+      if (saved && saved !== "fit" && ZOOM_STEPS.includes(Number(saved))) setZoomState(Number(saved));
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!gridWrap) return;
+    const measure = () => setAvail(gridWrap.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(gridWrap);
+    return () => ro.disconnect();
+  }, [gridWrap]);
+
+  function setZoom(z: Zoom) {
+    setZoomState(z);
+    try {
+      localStorage.setItem(ZOOM_KEY, String(z));
+    } catch {}
+  }
 
   // ------------------------------------------------------------- autosave
   const latest = useRef({ content, meta });
@@ -158,6 +195,17 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
   }, []);
 
   const round = typeof tab === "number" ? content.rounds[tab] : null;
+
+  const cols = round?.categories.length ?? 0;
+  const naturalWidth = cols * COL_MIN + Math.max(0, cols - 1) * COL_GAP;
+  // Leave a pixel spare so rounding never brings the scrollbar back.
+  const fitScale = avail && naturalWidth ? Math.min(1, Math.max(FIT_FLOOR, Math.floor(((avail - 1) / naturalWidth) * 1000) / 1000)) : 1;
+  const scale = zoom === "fit" ? fitScale : zoom / 100;
+  const scalePct = Math.round(scale * 100);
+  const zoomOut = [...ZOOM_STEPS].reverse().find((s) => s < scalePct);
+  const zoomIn = ZOOM_STEPS.find((s) => s > scalePct);
+  // Boards with many categories use the whole window instead of the usual 1400px column.
+  const pageMax = Math.max(1400, cols * 230 + 32);
 
   const patchClue = (c: number, r: number, patch: Partial<Clue>) =>
     mutate((d) => {
@@ -319,7 +367,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
   const total = content.rounds.reduce((n, r) => n + r.categories.length * r.values.length, 0);
 
   return (
-    <div className="mx-auto flex max-w-[1400px] flex-col gap-3 px-3 py-4 sm:px-4">
+    <div className="mx-auto flex flex-col gap-3 px-3 py-4 sm:px-4" style={{ maxWidth: pageMax }}>
       {/* toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -441,6 +489,27 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
             onAddCategory={addCategory}
             onRemoveRound={() => removeRound(tab)}
             canAddCategory={round.categories.length < MAX_COLS}
+            zoomControl={
+              <div className="ml-auto flex items-center gap-1 max-sm:hidden" role="group" aria-label="Board zoom">
+                <button className="btn-ghost !px-2.5 !py-1.5" onClick={() => zoomOut && setZoom(zoomOut)} disabled={!zoomOut} title="Zoom out" aria-label="Zoom out">
+                  −
+                </button>
+                <span className="w-11 text-center tabular-nums text-white/70" aria-live="polite">
+                  {scalePct}%
+                </span>
+                <button className="btn-ghost !px-2.5 !py-1.5" onClick={() => zoomIn && setZoom(zoomIn)} disabled={!zoomIn} title="Zoom in" aria-label="Zoom in">
+                  +
+                </button>
+                <button
+                  className={`btn-ghost !py-1.5 ${zoom === "fit" ? "!text-gold" : ""}`}
+                  onClick={() => setZoom("fit")}
+                  aria-pressed={zoom === "fit"}
+                  title="Shrink the board so every category fits on screen"
+                >
+                  Fit
+                </button>
+              </div>
+            }
           />
           {narrow && (
             <div style={themeVars(content.theme)}>
@@ -460,10 +529,10 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
               />
             </div>
           )}
-          <div className={`overflow-x-auto pb-2 ${narrow ? "hidden" : ""}`} style={themeVars(content.theme)}>
+          <div ref={setGridWrap} className={`overflow-x-auto pb-2 ${narrow ? "hidden" : ""}`} style={themeVars(content.theme)}>
             {!narrow && <div
               className="grid gap-1.5"
-              style={{ gridTemplateColumns: `repeat(${round.categories.length}, minmax(170px, 1fr))`, minWidth: round.categories.length * 176 }}
+              style={{ gridTemplateColumns: `repeat(${cols}, minmax(${COL_MIN}px, 1fr))`, minWidth: naturalWidth, zoom: scale }}
             >
               {round.categories.map((cat, c) => (
                 <div
@@ -680,7 +749,9 @@ function RoundSettings({
   onAddCategory,
   onRemoveRound,
   canAddCategory,
+  zoomControl,
 }: {
+  zoomControl?: React.ReactNode;
   round: Round;
   onName: (s: string) => void;
   onKind: (k: Round["kind"]) => void;
@@ -725,6 +796,7 @@ function RoundSettings({
       <button className="btn-ghost !py-1.5 text-red-300" onClick={onRemoveRound}>
         Delete round
       </button>
+      {zoomControl}
     </div>
   );
 }
