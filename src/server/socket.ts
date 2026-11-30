@@ -15,6 +15,7 @@ import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
 import { compactDrawing } from "@/shared/strokes";
 import { own, vipOf } from "@/engine/reducer";
+import { deviceOf, logEvent } from "./log";
 
 export const prismaSocketAuthDeps: SocketAuthDeps = {
   async findGame(code) {
@@ -106,6 +107,14 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     } catch (err) {
       next(new Error(err instanceof SocketAuthError ? err.message : "Connection failed"));
       if (!(err instanceof SocketAuthError)) console.error("[socket auth]", err);
+      const auth = (socket.handshake.auth ?? {}) as Record<string, unknown>;
+      logEvent("socket.reject", {
+        reason: err instanceof SocketAuthError ? err.message : "Connection failed",
+        role: typeof auth.role === "string" ? auth.role : undefined,
+        game: typeof auth.code === "string" ? auth.code.slice(0, 12) : undefined,
+        ip,
+        device: deviceOf(socket.handshake.headers["user-agent"]),
+      });
     }
   });
 
@@ -113,6 +122,19 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     const socket = raw as unknown as GameSocket;
     const ip = socketIp(raw.handshake.headers, raw.handshake.address);
     socketsByIp.set(ip, (socketsByIp.get(ip) ?? 0) + 1);
+    const connectedAt = gameNow();
+    const device = deviceOf(raw.handshake.headers["user-agent"]);
+    /** Who a log line is about. The player id is read each time: a phone gets one when it joins. */
+    const who = () => ({
+      game: socket.data.code,
+      sid: raw.id.slice(0, 6),
+      role: socket.data.role === "display" && socket.data.spectator ? "spectator" : socket.data.role,
+      player: socket.data.playerId ?? undefined,
+      ip,
+      device,
+      transport: raw.conn?.transport?.name,
+    });
+    const playerNameOf = (game: LiveGame) => (socket.data.playerId ? own(game.state.players, socket.data.playerId)?.name : undefined);
     // Register listeners synchronously so messages sent immediately after
     // connecting aren't dropped while the game loads from the database.
     const gameP = manager
@@ -129,6 +151,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
       }
       manager.cancelEvict(game.id);
       if (raw.connected) game.attach(socket);
+      logEvent("socket.connect", { ...who(), name: playerNameOf(game), recovered: raw.recovered || undefined, phase: game.state.phase, sockets: game.sockets.size });
       return game;
     });
 
@@ -168,7 +191,13 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
         const game = await gameP;
         if (!game) return reply({ ok: false, error: "Game not found" });
         try {
-          reply(await handler(game, socket, parsed.data as never));
+          const res = await handler(game, socket, parsed.data as never);
+          // A refusal is what the person saw as "nothing happened" or an error message.
+          if (!res.ok && !QUIET_REFUSALS.has(event)) {
+            const type = event === "host:action" ? (parsed.data as { action?: { type?: string } }).action?.type : undefined;
+            logEvent("socket.refused", { ...who(), event, type, error: res.error, phase: game.state.phase, stage: game.state.clue?.stage });
+          }
+          reply(res);
         } catch (err) {
           console.error("[socket %s]", event, err);
           reply({ ok: false, error: "Server error" });
@@ -176,6 +205,13 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
       });
     }
 
+    // The reason says who ended it: "transport close" (the device or network went away),
+    // "ping timeout" (it stopped answering), "client namespace disconnect" (the page closed it).
+    raw.on("disconnect", (reason) => {
+      const sec = Math.round((gameNow() - connectedAt) / 1000);
+      const rttMs = rtts.get(socket)?.value || undefined;
+      void gameP.then((game) => logEvent("socket.disconnect", { ...who(), name: game ? playerNameOf(game) : undefined, reason, sec, rttMs, sockets: game?.sockets.size }));
+    });
     raw.on("disconnect", () => {
       const left = (socketsByIp.get(ip) ?? 1) - 1;
       if (left > 0) socketsByIp.set(ip, left);
@@ -187,6 +223,8 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
 }
 
 const rtts = new WeakMap<object, RttTracker>();
+/** Events whose refusals are routine (tapping fast, a lobby game that just ended): not worth a log line each. */
+const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:react", "player:cheer"]);
 
 function handlersFor(role: "display" | "host" | "player"): Partial<Record<ClientEvent, Handler>> {
   const common: Partial<Record<ClientEvent, Handler>> = {
@@ -306,6 +344,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const token = randomToken();
     await prisma.gamePlayer.create({ data: { gameId: game.id, playerId, tokenHash: sha256(token) } });
     game.bindPlayer(socket, playerId);
+    logEvent("player.seat", { game: game.code, player: playerId, name, how: audience ? "audience" : "new", phase: game.state.phase });
     return { ok: true, data: { playerId, playerToken: token } };
   },
   "player:signature": (game, socket, payload: { signature: import("@/shared/strokes").Drawing | null; avatar?: import("@/shared/strokes").Drawing | null }) => {
@@ -348,6 +387,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const where = { gameId_playerId: { gameId: game.id, playerId: payload.playerId } };
     await prisma.gamePlayer.upsert({ where, update: { tokenHash: sha256(token) }, create: { gameId: game.id, playerId: payload.playerId, tokenHash: sha256(token) } });
     game.bindPlayer(socket, payload.playerId);
+    logEvent("player.seat", { game: game.code, player: payload.playerId, name: own(game.state.players, payload.playerId)?.name, how: "reclaimed", phase: game.state.phase });
     return { ok: true, data: { playerId: payload.playerId, playerToken: token } };
   },
   "player:buzz": async (game, socket) => {
@@ -358,6 +398,8 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const c = game.state.clue;
     const first = c?.answering === pid;
     const locked = (c?.lockouts[pid] ?? 0) > at;
+    // A press that did nothing is the one a player complains about: record why.
+    if (!accepted) logEvent("buzz.ignored", { game: game.code, player: pid, phase: game.state.phase, stage: c?.stage, answering: c?.answering ?? undefined, paused: game.state.paused || undefined, rttMs: rtts.get(socket)?.value || undefined });
     return { ok: true, data: { accepted, first, locked } };
   },
   "player:finalWager": (game, socket, payload: { amount: number }) => {

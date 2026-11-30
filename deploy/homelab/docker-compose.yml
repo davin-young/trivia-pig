@@ -50,8 +50,13 @@ services:
       TRUST_PROXY: "true"
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       UPLOAD_DIR: /data/uploads
+      # The event log (who connected and dropped, refused actions, what phones reported), one
+      # file per day. Kept outside the container so it survives deploys; see the README.
+      LOG_DIR: /data/logs
+      LOG_KEEP_DAYS: ${LOG_KEEP_DAYS:-14}
     volumes:
       - ./data/uploads:/data/uploads
+      - ./data/logs:/data/logs
     depends_on:
       db:
         condition: service_healthy
@@ -74,7 +79,7 @@ services:
     networks: [internal, edge]
 
   # The app image runs as uid 10001 and never as root. Docker creates bind-mounted folders
-  # owned by root, so this one-shot job hands ./data/uploads to the app user, then exits.
+  # owned by root, so this one-shot job hands ./data/uploads and ./data/logs to the app user, then exits.
   uploads-init:
     image: ${APP_IMAGE:-triviapig:local}
     pull_policy: ${APP_PULL_POLICY:-build}
@@ -84,7 +89,7 @@ services:
         NEXT_PUBLIC_APP_NAME: ${APP_NAME:-Trivia Pig}
         APP_VERSION: ${APP_VERSION:-homelab}
     user: "0"
-    entrypoint: ["sh", "-c", "mkdir -p /data/uploads && chown -R 10001:10001 /data/uploads"]
+    entrypoint: ["sh", "-c", "mkdir -p /data/uploads /data/logs && chown -R 10001:10001 /data/uploads /data/logs"]
     restart: "no"
     logging: *logging
     security_opt:
@@ -94,6 +99,7 @@ services:
     network_mode: none
     volumes:
       - ./data/uploads:/data/uploads
+      - ./data/logs:/data/logs
 
   db:
     <<: *defaults

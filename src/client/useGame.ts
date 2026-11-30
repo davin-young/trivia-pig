@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import type { GameView } from "@/engine/views";
 import type { Ack, ClientEvent, ClientPayload, FxEvent, PresenceView, MiniView } from "@/shared/protocol";
+import { report } from "./report";
 
 export type ConnStatus = "connecting" | "online" | "reconnecting" | "offline" | "error";
 
@@ -68,16 +69,30 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     });
     socketRef.current = socket;
 
+    // What a drop looked like from this device, told to the server's event log once the
+    // connection is back (while it is down there is no way to say anything).
+    const down = { at: 0, reason: "", tries: 0, error: "", woke: "" };
     socket.on("connect", () => {
       setStatus("online");
       setError(null);
+      if (down.at) report("socket.back", { role, reason: down.reason, downMs: Date.now() - down.at, tries: down.tries, error: down.error || undefined, woke: down.woke || undefined, recovered: socket.recovered });
+      Object.assign(down, { at: 0, reason: "", tries: 0, error: "", woke: "" });
+    });
+    socket.on("disconnect", (reason) => {
+      if (!down.at) Object.assign(down, { at: Date.now(), reason });
     });
     socket.on("disconnect", () => setMini(null));
     socket.on("disconnect", (reason) => setStatus(reason === "io client disconnect" ? "offline" : "reconnecting"));
-    socket.io.on("reconnect_attempt", () => setStatus("reconnecting"));
+    socket.io.on("reconnect_attempt", () => {
+      down.tries++;
+      setStatus("reconnecting");
+    });
     socket.on("connect_error", (e) => {
       setError(e.message);
+      if (!down.at) Object.assign(down, { at: Date.now(), reason: "could not connect" });
+      down.error = e.message;
       const fatal = /not found|not authorized|bad handshake/i.test(e.message);
+      if (fatal) report("socket.fatal", { role, error: e.message });
       setStatus(fatal ? "error" : "reconnecting");
       if (fatal) socket.disconnect();
     });
@@ -100,7 +115,8 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     // So check for real as soon as the page is back, and start a fresh connection at once.
     let attemptAt = Date.now();
     let probing = false;
-    const fresh = () => {
+    const fresh = (why: string) => {
+      down.woke ||= why;
       attemptAt = Date.now();
       socket.disconnect();
       setStatus("reconnecting");
@@ -110,14 +126,14 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       if (document.visibilityState !== "visible") return;
       if (!socket.connected) {
         // Leave an attempt that only just started alone (several wake events arrive together).
-        if (Date.now() - attemptAt > 3000) fresh();
+        if (Date.now() - attemptAt > 3000) fresh("was down on return");
         return;
       }
       if (probing) return;
       probing = true;
       socket.timeout(1500).emit("presence:ping", {}, (err: Error | null) => {
         probing = false;
-        if (err && document.visibilityState === "visible") fresh();
+        if (err && document.visibilityState === "visible") fresh("no answer on return");
       });
     };
     document.addEventListener("visibilitychange", onWake);

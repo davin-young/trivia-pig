@@ -16,6 +16,7 @@ import { bodyLimitFor, capRequestBody } from "@/server/bodyLimit";
 import { CLIENT_IP_HEADER, resolveClientIp } from "@/server/rateLimit";
 import { prisma } from "@/server/db";
 import { checkDbEncoding, dbReady, startJanitor, startWatchdog, waitForDb, withTimeout } from "@/server/ops";
+import { flushLog, logEvent } from "@/server/log";
 
 const dev = process.env.NODE_ENV !== "production";
 const port = env.port;
@@ -86,6 +87,7 @@ async function main() {
   });
   httpServer.listen(port, hostname, () => {
     console.log(`> Jeppidy ${version} ready on http://${hostname === "0.0.0.0" ? "localhost" : hostname}:${port} (${dev ? "dev" : "production"})`);
+    logEvent("server.start", { version, logDir: process.env.LOG_DIR || undefined });
   });
 
   startJanitor();
@@ -95,6 +97,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n${reason}: saving games and shutting down...`);
+    logEvent("server.stop", { reason, version, ...getManager().stats() });
     // Never hang forever: Docker sends SIGKILL after its grace period anyway.
     const force = setTimeout(() => {
       console.error("Shutdown timed out; exiting.");
@@ -113,15 +116,20 @@ async function main() {
     );
     if (!saved) console.error("Some games could not be saved before exit (they keep their last saved step).");
     await withTimeout(prisma.$disconnect(), 2000, undefined);
+    await withTimeout(flushLog(), 1500, undefined);
     process.exit(code);
   };
   process.on("SIGINT", () => void shutdown("SIGINT received", 0));
   process.on("SIGTERM", () => void shutdown("SIGTERM received", 0));
   // A bug in one request must not take down game night: log and carry on.
-  process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
+  process.on("unhandledRejection", (err) => {
+    console.error("[unhandledRejection]", err);
+    logEvent("server.error", { kind: "unhandledRejection", error: err instanceof Error ? err.message : String(err) });
+  });
   // The process is in an unknown state: save what we have and let the supervisor restart us.
   process.on("uncaughtException", (err) => {
     console.error("[uncaughtException]", err);
+    logEvent("server.error", { kind: "uncaughtException", error: err.message });
     void shutdown("Uncaught exception", 1);
   });
 }

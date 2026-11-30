@@ -15,6 +15,7 @@ import { watchTokenFor } from "./watchToken";
 import { recordResults } from "./playerResults";
 import { LobbyGames } from "./lobbyGames";
 import type { LobbyGameKind, TapInput, TapResult } from "@/shared/minigames";
+import { logEvent } from "./log";
 
 export interface SocketData {
   role: "display" | "host" | "player";
@@ -89,7 +90,16 @@ export class LiveGame {
 
   dispatch(action: GameAction, by: string, at = gameNow()): { ok: boolean; fx: Cue[] } {
     const res = this.history.dispatch(action, by, at);
-    if (!res.ok) return { ok: false, fx: [] };
+    // One line per step, next to the connection lines, so a game reads as a single timeline.
+    // (The full actions are in the database; drawings and text stay out of the log.)
+    const a = action as { playerId?: unknown; contestantId?: unknown; clueId?: unknown; correct?: unknown; delta?: unknown };
+    const ids = { player: a.playerId, contestant: a.contestantId, clue: a.clueId, correct: a.correct, delta: a.delta };
+    if (!res.ok) {
+      // Buzzes that do nothing are logged where they arrive (with the reason); bots are noise.
+      if (action.type !== "player/buzz" && !by.startsWith("player:bot_")) logEvent("action.rejected", { game: this.code, type: action.type, by, ...ids, phase: this.state.phase, stage: this.state.clue?.stage });
+      return { ok: false, fx: [] };
+    }
+    logEvent("action", { game: this.code, seq: res.entry?.seq, type: action.type, by, ...ids });
     this.afterChange(res.fx, action);
     return { ok: true, fx: res.fx };
   }
@@ -666,6 +676,7 @@ export class LiveGame {
         // (1s, 2s, 4s ... capped at 15s) until the write lands.
         this.saveFailures++;
         console.error("[game %s] save failed (attempt %d)", this.code, this.saveFailures, err instanceof Error ? err.message : err);
+        logEvent("game.saveFailed", { game: this.code, attempt: this.saveFailures, error: err instanceof Error ? err.message : String(err) });
         this.dirty = true;
         // Tell the host once it is clearly not a blip, so they are not surprised later.
         if (this.saveFailures === 2) this.broadcastPresence();
@@ -734,6 +745,7 @@ export class GameManager {
       const live = new LiveGame(row.id, row.code, row.ownerId, row.boardId, row.boardTitle, new GameHistory(setup, log), this);
       this.games.set(row.id, live);
       live.restoreAutomation();
+      logEvent("game.load", { game: live.code, title: live.title, phase: live.state.phase, actions: log.length, players: activePlayers(live.state).length });
       return live;
     })().finally(() => this.loading.delete(gameId));
     this.loading.set(gameId, p);
@@ -754,6 +766,7 @@ export class GameManager {
           if (game.unsaved) return this.scheduleEvict(game);
           game.dispose();
           this.games.delete(game.id);
+          logEvent("game.unload", { game: game.code, phase: game.state.phase, actions: game.history.log.length });
         },
         10 * 60_000,
       ),
