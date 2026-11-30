@@ -194,6 +194,7 @@ Run these from `deploy/homelab`.
 | See what the deployer did | `journalctl -u triviapig-deploy -n 50` |
 | Status | `docker compose ps` and `curl -s localhost:3000/readyz` from inside: `docker compose exec app node -e "fetch('http://127.0.0.1:3000/readyz').then(r=>r.text()).then(console.log)"` |
 | Logs | `docker compose logs -f app` (rotated: 5 files of 10 MB per service) |
+| What happened in a game | `./scripts/game-log.sh CODE` prints that game's timeline from the event log in `./data/logs` (one file per day, kept 14 days, survives deploys): every connect and disconnect with the reason and the device, each step of the game, actions and buzzes that were refused, and what the phones reported themselves (dropped connections, pages that had to reload, script errors) |
 | Backups | `./data/backups/daily` (14 days) and `monthly` (6 months): database dump plus an archive of uploaded images, verified after writing |
 | Back up now | `docker compose restart backup` runs one if the last is older than 20 h; or `docker compose exec backup sh -c 'rm /backups/.last-success'` then restart |
 | Restore | `./scripts/restore.sh` (newest) or `./scripts/restore.sh data/backups/daily/<file>.sql.gz [uploads-<file>.tar.gz]` |

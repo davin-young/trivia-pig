@@ -173,6 +173,7 @@ function BetweenClues({ view }: { view: GameView }) {
   const myPick = !!view.controlId && view.controlId === me.contestantId;
   const top = ranked.slice(0, 5);
   const rows = top.some((c) => c.id === me.contestantId) || !me.contestantId ? top : [...top.slice(0, 4), ranked.find((c) => c.id === me.contestantId)!];
+  const [tab, setTab] = usePhoneTab();
   return (
     <div className="flex flex-1 flex-col gap-3">
       {view.paused ? (
@@ -188,6 +189,17 @@ function BetweenClues({ view }: { view: GameView }) {
       ) : (
         <div className="card text-center text-white/70">{view.controlId ? `${contestantName(view, view.controlId)} picks the next clue.` : view.clue ? "Next clue coming up…" : "Waiting for the next clue…"}</div>
       )}
+      {view.board && (
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/5 p-1" role="tablist" aria-label="What to show between clues">
+          {(["scores", "board"] as const).map((t) => (
+            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`rounded-lg py-2 text-sm font-semibold ${tab === t ? "bg-gold text-black" : "text-white/70"}`} onClick={() => setTab(t)}>
+              {t === "scores" ? "🏆 Scores" : "▦ Board"}
+            </button>
+          ))}
+        </div>
+      )}
+      {view.board && tab === "board" ? <PhoneBoard view={view} /> : (
+      <>
       {standing && (
         <div className="text-center">
           <div className="text-xs uppercase tracking-wide text-white/50">Your standing</div>
@@ -212,6 +224,67 @@ function BetweenClues({ view }: { view: GameView }) {
         })}
       </ol>
       {ranked.length > rows.length && <div className="text-center text-xs text-white/40">+{ranked.length - rows.length} more playing</div>}
+      </>
+      )}
+    </div>
+  );
+}
+
+const PHONE_TAB_KEY = "tp:phone-tab";
+type PhoneTab = "scores" | "board";
+
+/** Scores or the board between clues. The phone remembers which one its owner picked. */
+function usePhoneTab(): [PhoneTab, (t: PhoneTab) => void] {
+  const [tab, setTab] = useState<PhoneTab>("scores");
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(PHONE_TAB_KEY) === "board") setTab("board");
+    } catch {}
+  }, []);
+  const choose = useCallback((t: PhoneTab) => {
+    setTab(t);
+    try {
+      localStorage.setItem(PHONE_TAB_KEY, t);
+    } catch {}
+  }, []);
+  return [tab, choose];
+}
+
+/**
+ * The board on a phone: one row per category with its amounts, so even a ten-category board
+ * reads without zooming or scrolling sideways. Clues that are gone are struck out. For players
+ * who cannot see the big screen (playing over a call) or just want to plan their next pick.
+ */
+function PhoneBoard({ view }: { view: GameView }) {
+  const board = view.board;
+  if (!board) return null;
+  const playable = board.categories.flatMap((cat) => cat.clues).filter((q) => q.playable);
+  const left = playable.filter((q) => !q.used).length;
+  return (
+    <div className="flex flex-col gap-2" aria-label="The board">
+      <div className="flex items-baseline justify-between gap-3 text-xs text-white/50">
+        <span className="min-w-0 truncate uppercase tracking-wide">{view.rounds[view.roundIndex]?.name}</span>
+        <span className="shrink-0">{left} of {playable.length} clues left</span>
+      </div>
+      {board.categories.map((cat) => {
+        const done = cat.clues.every((q) => q.used || !q.playable);
+        return (
+          <div key={cat.id} className={`rounded-xl bg-[var(--board)] p-2 ${done ? "opacity-50" : ""}`}>
+            <div className="cat-text text-sm leading-tight">{cat.name}</div>
+            <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${Math.max(1, cat.clues.length)}, minmax(0, 1fr))` }}>
+              {cat.clues.map((q) =>
+                !q.playable ? (
+                  <span key={q.id} />
+                ) : (
+                  <span key={q.id} aria-label={`${formatScore(q.value)}${q.used ? ", played" : ""}`} className={`money rounded-md bg-[var(--board-deep)] py-1.5 text-center text-sm tabular-nums ${q.used ? "line-through opacity-25" : ""}`}>
+                    {formatScore(q.value)}
+                  </span>
+                ),
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -452,6 +525,8 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
   const ranked = [...contestants(view)].sort((a, b) => (view.scores[b.id] ?? 0) - (view.scores[a.id] ?? 0));
   const c = view.clue;
   const f = view.final;
+  const [tab, setTab] = usePhoneTab();
+  const boardUp = !!view.board && (view.phase === "board" || view.phase === "clue");
   async function cheer(id: string) {
     const r = await emit("player:cheer", { contestantId: me.cheerFor === id ? null : id });
     setMsg(r.ok ? null : r.error);
@@ -485,6 +560,15 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
           )}
           {view.phase === "finished" && <p className="text-lg font-semibold">🏁 Game over! {ranked[0] ? `${ranked[0].name} wins.` : ""}</p>}
         </div>
+
+        {boardUp && (
+          <>
+            <button type="button" className="btn-ghost !py-2 text-sm" aria-expanded={tab === "board"} onClick={() => setTab(tab === "board" ? "scores" : "board")}>
+              {tab === "board" ? "Hide the board" : "▦ Show the board"}
+            </button>
+            {tab === "board" && <PhoneBoard view={view} />}
+          </>
+        )}
 
         {ranked.length > 0 && (
           <div>
@@ -888,7 +972,8 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
       {c && !c.dailyDouble && (
         <div className="rounded-xl bg-[var(--board)] p-3 text-center">
           <div className="text-xs uppercase text-white/60">{c.category} · ${c.value}</div>
-          {c.stage === "revealed" ? <div className="clue-text mt-1 text-lg text-gold">{c.answer}</div> : <div className="mt-1 text-base text-white/90">{c.text}</div>}
+          <div className={`mt-1 ${c.stage === "revealed" ? "text-sm text-white/70" : "text-base text-white/90"}`}>{c.text}</div>
+          {c.stage === "revealed" && <div className="clue-text mt-2 text-lg text-gold">{c.answer}</div>}
           {/* Photos only: sound and video play on the big screen, not on every phone at once. */}
           <CluePhoto media={c.stage === "revealed" ? (c.answerMedia ?? c.media) : c.media} />
         </div>
@@ -1050,6 +1135,11 @@ function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () 
   const r = me.contestantId ? f.revealed[me.contestantId] : null;
   return (
     <Center>
+      <div className="w-full max-w-sm rounded-xl bg-[var(--board)] p-3">
+        <div className="text-xs uppercase text-white/60">{f.category}</div>
+        {f.text && <div className="mt-1 text-sm text-white/80">{f.text}</div>}
+        {f.answer && <div className="clue-text mt-2 text-lg text-gold">{f.answer}</div>}
+      </div>
       <div className="text-5xl">{r?.judged === true ? "✅" : r?.judged === false ? "❌" : "🤞"}</div>
       <h2 className="text-xl font-bold">{f.stage === "closed" ? "Pencils down!" : "Watch the big screen"}</h2>
       {me.finalAnswer && <Ink drawing={me.finalAnswer} className="aspect-video w-full max-w-sm rounded-xl bg-[var(--board-deep)]" />}
