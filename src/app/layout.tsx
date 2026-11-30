@@ -30,10 +30,39 @@ export const viewport: Viewport = {
   themeColor: "#0b0f24",
 };
 
+/**
+ * A page whose stylesheet or scripts failed to load stays broken for good: the browser never
+ * retries them. Phones hit this when they come back to the browser from another app (the tab
+ * reloads over a connection the phone has already dropped, so the page arrives but its files do
+ * not), on a weak connection, and when a page from before a deploy asks for files the new
+ * version no longer has.
+ *
+ * A failed stylesheet is fetched once more. If that fails too, or one of the app's scripts fails,
+ * or the app has not started three seconds after the page finished loading, the page reloads
+ * itself, at most three times in two minutes. After that it shows a plain
+ * "tap to reload" bar. This runs inline, so it still works when nothing else has loaded.
+ */
+const PAGE_SELF_HEAL = `(function(){
+var K="tp:heal",busy=false;
+function bar(){if(document.getElementById("tp-heal"))return;var b=document.createElement("button");b.id="tp-heal";b.textContent="This page did not load fully. Tap to reload.";b.setAttribute("style","position:fixed;left:0;right:0;top:0;z-index:99999;padding:14px;border:0;background:#facc15;color:#000;font:600 16px system-ui,sans-serif");b.onclick=function(){location.reload()};(document.body||document.documentElement).appendChild(b)}
+function reload(){if(busy)return;busy=true;var now=Date.now(),a=[];try{a=JSON.parse(sessionStorage.getItem(K)||"[]").filter(function(t){return now-t<120000})}catch(e){}
+if(a.length>=3)return bar();a.push(now);try{sessionStorage.setItem(K,JSON.stringify(a))}catch(e){return bar()}
+setTimeout(function(){location.reload()},a.length*700)}
+function retry(l){if(l.dataset.tpRetry)return reload();l.dataset.tpRetry="1";var n=document.createElement("link");n.rel="stylesheet";n.dataset.tpRetry="1";n.href=l.href+(l.href.indexOf("?")<0?"?":"&")+"r="+Date.now();n.onerror=reload;document.head.appendChild(n)}
+addEventListener("error",function(e){var t=e.target;if(!t||!t.tagName)return;
+if(t.tagName==="LINK"&&t.rel==="stylesheet"){if(!t.dataset.tpRetry)retry(t)}
+else if(t.tagName==="SCRIPT"&&t.src&&t.src.indexOf("/_next/static/")>=0)reload()},true);
+addEventListener("load",function(){setTimeout(function(){if(!window.next)reload()},3000)});
+var ls=document.querySelectorAll('link[rel="stylesheet"]');for(var i=0;i<ls.length;i++)if(!ls[i].sheet&&!ls[i].dataset.tpRetry)retry(ls[i]);
+})();`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${inter.variable} ${oswald.variable} ${lora.variable}`}>
-      <body className="min-h-dvh antialiased" suppressHydrationWarning>{children}</body>
+      <body className="min-h-dvh antialiased" suppressHydrationWarning>
+        <script dangerouslySetInnerHTML={{ __html: PAGE_SELF_HEAL }} />
+        {children}
+      </body>
     </html>
   );
 }

@@ -21,7 +21,7 @@ export default function PlayerClient({ code }: { code: string }) {
   const [kicked, setKicked] = useState<string | null>(null);
   useWakeLock();
   const [flash, setFlash] = useState<string | null>(null);
-  const { view, mini, status, error, emit, now } = useGame({
+  const { view, mini, status, error, emit, now, reconnect } = useGame({
     role: "player",
     code,
     onFx: (fx) => {
@@ -63,7 +63,7 @@ export default function PlayerClient({ code }: { code: string }) {
   if (!view) {
     return (
       <Center>
-        <ConnBanner status={status} error={error} />
+        <ConnBanner status={status} error={error} onRetry={reconnect} />
         {status === "error" ? (
           <>
             <div className="text-5xl">🤔</div>
@@ -83,7 +83,7 @@ export default function PlayerClient({ code }: { code: string }) {
   if (me?.audience) {
     return (
       <main className="flex min-h-dvh flex-col bg-[var(--board-edge)] pb-[env(safe-area-inset-bottom)]">
-        <ConnBanner status={status} error={error} />
+        <ConnBanner status={status} error={error} onRetry={reconnect} />
         <AudienceStage view={view} emit={emit} />
       </main>
     );
@@ -92,7 +92,7 @@ export default function PlayerClient({ code }: { code: string }) {
   if (!me || !myPlayer || myPlayer.removed) {
     return (
       <>
-        <ConnBanner status={status} error={error} />
+        <ConnBanner status={status} error={error} onRetry={reconnect} />
         <JoinForm view={view} emit={emit} code={code} rejoinName={myPlayer?.name} />
       </>
     );
@@ -100,7 +100,7 @@ export default function PlayerClient({ code }: { code: string }) {
 
   return (
     <main className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--board-edge)] pb-[env(safe-area-inset-bottom)]">
-      <ConnBanner status={status} error={error} />
+      <ConnBanner status={status} error={error} onRetry={reconnect} />
       <header className="flex items-center gap-3 border-b border-white/10 bg-[var(--board-deep)] px-4 py-2">
         {myPlayer.avatar && (
           <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full bg-[var(--board-edge)] ring-1 ring-white/30">
