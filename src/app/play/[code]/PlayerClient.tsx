@@ -8,6 +8,7 @@ import { sound } from "@/client/sound";
 import { useWakeLock } from "@/client/useWakeLock";
 import { DrawingPad } from "@/components/DrawingPad";
 import { Ink } from "@/components/Ink";
+import type { Media } from "@/shared/board";
 import { ConnBanner, MediaView, StatusDot, TimerBar, contestantName, contestants, formatDelta, formatScore, ordinal, playerName, useAnimatedNumber, useCountdown, useBoardTheme, useDelta } from "@/components/game";
 import type { GameView } from "@/engine/views";
 import { AVATAR_CANVAS, FINAL_CANVAS, NAME_CANVAS, isEmptyDrawing, type Drawing } from "@/shared/strokes";
@@ -470,6 +471,7 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
             <>
               <div className="text-sm text-white/60">{c.category} · {formatScore(c.value)}</div>
               <p className="mt-1 text-lg font-semibold">{c.text ?? "Daily Double! Waiting for the wager…"}</p>
+              <CluePhoto media={c.media} />
               {c.answer && <p className="mt-2 text-gold">{c.answer}</p>}
             </>
           )}
@@ -477,6 +479,7 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
             <>
               <div className="text-sm text-white/60">Final · {f.category}</div>
               {f.text && <p className="mt-1 text-lg font-semibold">{f.text}</p>}
+              <CluePhoto media={f.media} />
               {f.answer && <p className="mt-2 text-gold">{f.answer}</p>}
             </>
           )}
@@ -810,6 +813,12 @@ function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: MiniView |
   );
 }
 
+/** The clue's picture, sized so the buzzer stays on screen. Other media stays on the big screen. */
+function CluePhoto({ media }: { media: Media | null | undefined }) {
+  if (media?.type !== "image") return null;
+  return <MediaView media={media} className="mx-auto mt-2 max-h-40 rounded" />;
+}
+
 function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now: () => number; onFlash: (s: string) => void }) {
   const me = view.me!;
   const c = view.clue;
@@ -880,6 +889,8 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
         <div className="rounded-xl bg-[var(--board)] p-3 text-center">
           <div className="text-xs uppercase text-white/60">{c.category} · ${c.value}</div>
           {c.stage === "revealed" ? <div className="clue-text mt-1 text-lg text-gold">{c.answer}</div> : <div className="mt-1 text-base text-white/90">{c.text}</div>}
+          {/* Photos only: sound and video play on the big screen, not on every phone at once. */}
+          <CluePhoto media={c.stage === "revealed" ? (c.answerMedia ?? c.media) : c.media} />
         </div>
       )}
       {view.timer && c?.answering && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}
