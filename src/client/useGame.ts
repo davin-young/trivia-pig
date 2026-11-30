@@ -94,13 +94,42 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     socket.on("kicked", ({ reason }: { reason: string }) => cbs.current.onKicked?.(reason));
 
     const ping = setInterval(() => socket.connected && socket.emit("presence:ping", {}), 15_000);
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && !socket.connected) socket.connect();
+    // Coming back from another app (a phone switching between a chat app and the browser):
+    // the phone has usually dropped the connection while the page was frozen, but the socket
+    // can still say "connected" for many seconds, and a retry may be waiting out its delay.
+    // So check for real as soon as the page is back, and start a fresh connection at once.
+    let attemptAt = Date.now();
+    let probing = false;
+    const fresh = () => {
+      attemptAt = Date.now();
+      socket.disconnect();
+      setStatus("reconnecting");
+      socket.connect();
     };
-    document.addEventListener("visibilitychange", onVisible);
+    const onWake = () => {
+      if (document.visibilityState !== "visible") return;
+      if (!socket.connected) {
+        // Leave an attempt that only just started alone (several wake events arrive together).
+        if (Date.now() - attemptAt > 3000) fresh();
+        return;
+      }
+      if (probing) return;
+      probing = true;
+      socket.timeout(1500).emit("presence:ping", {}, (err: Error | null) => {
+        probing = false;
+        if (err && document.visibilityState === "visible") fresh();
+      });
+    };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("pageshow", onWake);
+    window.addEventListener("focus", onWake);
+    window.addEventListener("online", onWake);
     return () => {
       clearInterval(ping);
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("pageshow", onWake);
+      window.removeEventListener("focus", onWake);
+      window.removeEventListener("online", onWake);
       socket.removeAllListeners();
       socket.disconnect();
     };

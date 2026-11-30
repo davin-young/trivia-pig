@@ -31,17 +31,28 @@ export const viewport: Viewport = {
 };
 
 /**
- * A page whose stylesheet failed to load stays unstyled for good: the browser never retries it.
- * That happens on a weak phone connection, and when a page from before a deploy asks for a
- * stylesheet file the new version no longer has. This fetches the stylesheet once more, and if
- * that fails too, reloads the page once (at most once a minute) to pick up the current files.
- * It runs inline, before React, so it works even when the scripts are the next thing to fail.
+ * A page whose stylesheet or scripts failed to load stays broken for good: the browser never
+ * retries them. Phones hit this when they come back to the browser from another app (the tab
+ * reloads over a connection the phone has already dropped, so the page arrives but its files do
+ * not), on a weak connection, and when a page from before a deploy asks for files the new
+ * version no longer has.
+ *
+ * A failed stylesheet is fetched once more. If that fails too, or one of the app's scripts fails,
+ * or the app has not started three seconds after the page finished loading, the page reloads
+ * itself, at most three times in two minutes. After that it shows a plain
+ * "tap to reload" bar. This runs inline, so it still works when nothing else has loaded.
  */
-const STYLE_SELF_HEAL = `(function(){
-var K="tp:css-reload";
-function reloadOnce(){try{var t=+sessionStorage.getItem(K)||0;if(Date.now()-t<60000)return;sessionStorage.setItem(K,String(Date.now()))}catch(e){return}location.reload()}
-function retry(l){if(l.dataset.tpRetry)return reloadOnce();l.dataset.tpRetry="1";var n=document.createElement("link");n.rel="stylesheet";n.dataset.tpRetry="1";n.href=l.href+(l.href.indexOf("?")<0?"?":"&")+"r="+Date.now();n.onerror=reloadOnce;document.head.appendChild(n)}
-addEventListener("error",function(e){var t=e.target;if(t&&t.tagName==="LINK"&&t.rel==="stylesheet"&&!t.dataset.tpRetry)retry(t)},true);
+const PAGE_SELF_HEAL = `(function(){
+var K="tp:heal",busy=false;
+function bar(){if(document.getElementById("tp-heal"))return;var b=document.createElement("button");b.id="tp-heal";b.textContent="This page did not load fully. Tap to reload.";b.setAttribute("style","position:fixed;left:0;right:0;top:0;z-index:99999;padding:14px;border:0;background:#facc15;color:#000;font:600 16px system-ui,sans-serif");b.onclick=function(){location.reload()};(document.body||document.documentElement).appendChild(b)}
+function reload(){if(busy)return;busy=true;var now=Date.now(),a=[];try{a=JSON.parse(sessionStorage.getItem(K)||"[]").filter(function(t){return now-t<120000})}catch(e){}
+if(a.length>=3)return bar();a.push(now);try{sessionStorage.setItem(K,JSON.stringify(a))}catch(e){return bar()}
+setTimeout(function(){location.reload()},a.length*700)}
+function retry(l){if(l.dataset.tpRetry)return reload();l.dataset.tpRetry="1";var n=document.createElement("link");n.rel="stylesheet";n.dataset.tpRetry="1";n.href=l.href+(l.href.indexOf("?")<0?"?":"&")+"r="+Date.now();n.onerror=reload;document.head.appendChild(n)}
+addEventListener("error",function(e){var t=e.target;if(!t||!t.tagName)return;
+if(t.tagName==="LINK"&&t.rel==="stylesheet"){if(!t.dataset.tpRetry)retry(t)}
+else if(t.tagName==="SCRIPT"&&t.src&&t.src.indexOf("/_next/static/")>=0)reload()},true);
+addEventListener("load",function(){setTimeout(function(){if(!window.next)reload()},3000)});
 var ls=document.querySelectorAll('link[rel="stylesheet"]');for(var i=0;i<ls.length;i++)if(!ls[i].sheet&&!ls[i].dataset.tpRetry)retry(ls[i]);
 })();`;
 
@@ -49,7 +60,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${inter.variable} ${oswald.variable} ${lora.variable}`}>
       <body className="min-h-dvh antialiased" suppressHydrationWarning>
-        <script dangerouslySetInnerHTML={{ __html: STYLE_SELF_HEAL }} />
+        <script dangerouslySetInnerHTML={{ __html: PAGE_SELF_HEAL }} />
         {children}
       </body>
     </html>

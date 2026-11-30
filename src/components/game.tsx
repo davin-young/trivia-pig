@@ -55,12 +55,21 @@ export function StatusDot({ status, className }: { status: ConnStatus | Presence
   return <span title={status} className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[status] ?? "bg-neutral-500"} ${className ?? ""}`} />;
 }
 
-export function ConnBanner({ status, error }: { status: ConnStatus; error: string | null }) {
+export function ConnBanner({ status, error, onRetry }: { status: ConnStatus; error: string | null; onRetry?: () => void }) {
   if (status === "online") return null;
   const text =
     status === "error" ? (error ?? "Can't connect") : status === "connecting" ? "Connecting…" : "Connection lost — reconnecting…";
+  const cls = `fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-2 py-1.5 text-sm font-semibold ${status === "error" ? "bg-red-600" : "bg-yellow-500 text-black"}`;
+  // With onRetry the whole bar is a button: one tap starts a fresh connection.
+  if (onRetry && status !== "error" && status !== "connecting") {
+    return (
+      <button type="button" className={cls} onClick={onRetry}>
+        <StatusDot status={status} /> {text} <span className="underline">Tap to retry</span>
+      </button>
+    );
+  }
   return (
-    <div className={`fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-2 py-1.5 text-sm font-semibold ${status === "error" ? "bg-red-600" : "bg-yellow-500 text-black"}`}>
+    <div className={cls}>
       <StatusDot status={status} /> {text}
     </div>
   );
