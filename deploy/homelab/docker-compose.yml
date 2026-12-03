@@ -160,7 +160,7 @@ services:
   #   auth.triviapig.lol   → http://keycloak:8080   (only if you use the keycloak profile)
   cloudflared:
     <<: *defaults
-    image: cloudflare/cloudflared:2026.10.7
+    image: cloudflare/cloudflared:2026.11.2
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN}
