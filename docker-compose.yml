@@ -38,7 +38,7 @@ services:
   # One-shot job: creates the stack's secrets on first start and then exits. Values set in .env
   # win; otherwise each one is generated once and kept in the "secrets" volume.
   secrets-init:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     restart: "no"
     network_mode: none
     environment:
@@ -62,7 +62,7 @@ services:
         chmod 444 db_password auth_secret minio_password database_url
 
   db:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: jeopardy
