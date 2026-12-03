@@ -103,7 +103,7 @@ services:
 
   db:
     <<: *defaults
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: trivia
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -127,7 +127,7 @@ services:
   # See scripts/backup.sh. Restore with scripts/restore.sh.
   backup:
     <<: *defaults
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     entrypoint: ["/bin/sh", "/scripts/backup.sh"]
     environment:
       PGHOST: db
@@ -205,7 +205,7 @@ services:
   keycloak-db:
     <<: *defaults
     profiles: [keycloak]
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: keycloak
       POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
