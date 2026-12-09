@@ -35,13 +35,13 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
         <h1 className="text-2xl font-bold">Admin</h1>
         <section className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-          {[
+          {([
             ["Users", users.length],
-            ["Boards", boardCount],
+            ["Boards", <a key="boards" href="/admin/boards" className="text-gold underline">{boardCount}</a>],
             ["Games", gameCount],
             ["Live games", liveCount],
             ["Media", `${mediaAgg._count} · ${bytes(mediaAgg._sum.size ?? 0)}`],
-          ].map(([label, value]) => (
+          ] as [string, React.ReactNode][]).map(([label, value]) => (
             <div key={label} className="card !p-3">
               <div className="text-xs text-white/50">{label}</div>
               <div className="text-xl font-bold">{value}</div>
@@ -73,7 +73,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       <div className="text-xs text-white/50">{u.email}</div>
                     </td>
                     <td className="px-3 py-2 text-white/60">{u.createdAt.toLocaleDateString()}</td>
-                    <td className="px-3 py-2 text-right">{u._count.boards}</td>
+                    <td className="px-3 py-2 text-right">{u._count.boards ? <a href={`/admin/boards?user=${u.id}`} className="text-gold underline">{u._count.boards}</a> : 0}</td>
                     <td className="px-3 py-2 text-right">{u._count.games}</td>
                     <td className="px-3 py-2 text-right">{use ? `${bytes(use.size)} (${use.count})` : "—"}</td>
                     <td className="px-3 py-2 text-xs text-white/60">{[u.passwordHash && "password", u.oidcSub && "SSO"].filter(Boolean).join(" + ") || "email link"}</td>
