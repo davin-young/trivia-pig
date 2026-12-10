@@ -345,6 +345,27 @@ button:disabled {
 .anim-suspense {
   animation: suspense 0.28s ease-in-out infinite;
 }
+/* Phone: the whole screen flashes green the moment buzzers open. */
+@keyframes open-flash {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  40% {
+    opacity: 0.2;
+  }
+  55% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.anim-open-flash {
+  animation: open-flash 0.9s ease-out both;
+}
 /* Final Jeopardy answer cards flip over as each one is revealed. */
 @keyframes card-flip {
   from {
