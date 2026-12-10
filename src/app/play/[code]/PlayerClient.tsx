@@ -911,6 +911,23 @@ function CluePhoto({ media }: { media: Media | null | undefined }) {
   return <MediaView media={media} className="mx-auto mt-2 max-h-40 rounded" />;
 }
 
+/** "⚡ 257 ms · 2nd of 4": how fast you pressed after the buzzers opened, and your place. */
+function MyBuzzTime({ view }: { view: GameView }) {
+  const c = view.clue;
+  const me = view.me?.playerId;
+  if (!c || c.openedAt === null || !me) return null;
+  const ranked = [...c.buzzes].sort((a, b) => a.at - b.at);
+  const place = ranked.findIndex((b) => b.playerId === me);
+  if (place < 0) return null;
+  const ms = Math.max(0, ranked[place].at - c.openedAt);
+  return (
+    <div className={`anim-pop self-center rounded-full px-4 py-1.5 text-sm font-semibold tabular-nums ${place === 0 ? "bg-gold text-black" : "bg-white/10 text-white"}`}>
+      ⚡ {ms} ms · {ordinal(place + 1)}
+      {ranked.length > 1 && ` of ${ranked.length}`}
+    </div>
+  );
+}
+
 function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now: () => number; onFlash: (s: string) => void }) {
   const me = view.me!;
   const c = view.clue;
@@ -991,6 +1008,7 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
         </div>
       )}
       {view.timer && c?.answering && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}
+      <MyBuzzTime view={view} />
       {/* Nothing to press once the answer is out: show the standings instead of a dead button. */}
       {c?.stage === "revealed" && !c.dailyDouble ? <BetweenClues view={view} /> : (
       <button
