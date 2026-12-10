@@ -39,6 +39,14 @@ export default function PlayerClient({ code }: { code: string }) {
   });
   useBoardTheme(view?.theme);
 
+  // Browsers only allow sound after a tap, so switch audio on with the player's first touch
+  // (joining, drawing their name…). Then the "buzzers are open" alert can play before they ever buzz.
+  useEffect(() => {
+    const unlock = () => void sound().unlock();
+    window.addEventListener("pointerdown", unlock, { once: true, capture: true });
+    return () => window.removeEventListener("pointerdown", unlock, { capture: true });
+  }, []);
+
   useEffect(() => {
     if (!flash) return;
     const t = setTimeout(() => setFlash(null), 1800);
@@ -932,9 +940,13 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
 
   // A tap in the hand when it is time to act: buzzers just opened, or it is your turn to answer.
   const canPress = !!c && !c.dailyDouble && c.stage === "open" && !c.answering && !attempted && !view.paused;
+  const alertSound = view.settings.sound.playerBuzzSound;
   useEffect(() => {
-    if (canPress) navigator.vibrate?.(25);
-  }, [canPress]);
+    if (!canPress) return;
+    // Strong enough to feel in a pocket. iPhones ignore vibrate, so they get the sound alone.
+    navigator.vibrate?.([90, 50, 90]);
+    if (alertSound && sound().unlocked) sound().play("phoneOpen");
+  }, [canPress, alertSound]);
   useEffect(() => {
     if (answeringMe) navigator.vibrate?.([70, 40, 70]);
   }, [answeringMe]);

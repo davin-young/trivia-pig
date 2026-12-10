@@ -299,7 +299,7 @@ export function SoundPanel() {
       <Toggle label="Mute everything" checked={s.muted} onChange={(v) => set({ muted: v })} />
       <Toggle label="Music (Final think music)" checked={s.music} onChange={(v) => set({ music: v })} />
       <Toggle label="Sound effects" checked={s.sfx} onChange={(v) => set({ sfx: v })} />
-      <Toggle label="Buzz sound on players' own phones" checked={s.playerBuzzSound} onChange={(v) => set({ playerBuzzSound: v })} />
+      <Toggle label="Sounds on players' own phones (their buzz, and a ping when buzzers open)" checked={s.playerBuzzSound} onChange={(v) => set({ playerBuzzSound: v })} />
       <section>
         <h3 className="mb-2 font-semibold">Soundboard</h3>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
