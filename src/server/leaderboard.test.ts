@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLeaderboard, type FinishedGame } from "./leaderboard";
+import { buildLeaderboard, summaryReactions, type FinishedGame } from "./leaderboard";
 
 const g = (id: string, standings: [string, number][], mode: "solo" | "team" = "solo"): FinishedGame => ({ id, mode, standings: standings.map(([name, score]) => ({ name, score })) });
 
@@ -32,5 +32,46 @@ describe("season leaderboard", () => {
   it("counts podium finishes for the top three only", () => {
     const rows = buildLeaderboard([g("1", [["A", 4], ["B", 3], ["C", 2], ["D", 1]])]);
     expect(rows.map((r) => [r.key, r.podiums])).toEqual([["a", 1], ["b", 1], ["c", 1], ["d", 0]]);
+  });
+});
+
+describe("leaderboard buzz speed", () => {
+  const timed = (id: string, standings: [string, number, [number, number, number]?][]): FinishedGame => ({
+    id,
+    mode: "solo",
+    standings: standings.map(([name, score, r]) => ({ name, score, reaction: r ? { buzzes: r[0], totalMs: r[1], fastestMs: r[2] } : undefined })),
+  });
+
+  it("takes the best buzz and a per-buzz average across timed games", () => {
+    const rows = buildLeaderboard([
+      timed("1", [["Ann", 500, [2, 1000, 300]], ["Bob", 100, [1, 900, 900]]]),
+      timed("2", [["ann", 200, [3, 1200, 250]], ["Bob", 400]]),
+    ]);
+    expect(rows.find((r) => r.key === "ann")).toMatchObject({ fastestMs: 250, averageMs: 440, buzzes: 5 });
+    expect(rows.find((r) => r.key === "bob")).toMatchObject({ fastestMs: 900, averageMs: 900, buzzes: 1, games: 2 });
+  });
+
+  it("leaves buzz times empty for games played before they were recorded", () => {
+    const rows = buildLeaderboard([g("1", [["Ann", 500], ["Bob", 100]]), timed("2", [["Ann", 1, [0, 0, 0]], ["Bob", 0]])]);
+    for (const r of rows) expect(r).toMatchObject({ fastestMs: null, averageMs: null, buzzes: 0 });
+  });
+});
+
+describe("summaryReactions", () => {
+  const base = { phase: "finished", roundIndex: 0, scores: {}, teams: [] };
+  const players = [
+    { id: "p1", name: "Ann", teamId: "red" },
+    { id: "p2", name: "Bob", teamId: "red" },
+    { id: "p3", name: "Cy", teamId: "blue" },
+  ];
+  const reactions = { p1: { buzzes: 2, totalMs: 800, fastestMs: 300 }, p2: { buzzes: 1, totalMs: 250, fastestMs: 250 } };
+
+  it("reads player times as stored, and nothing from older summaries", () => {
+    expect(summaryReactions({ ...base, mode: "solo", players, reactions })).toEqual(reactions);
+    expect(summaryReactions({ ...base, mode: "solo", players })).toEqual({});
+  });
+
+  it("combines a team's players", () => {
+    expect(summaryReactions({ ...base, mode: "team", players, reactions })).toEqual({ red: { buzzes: 3, totalMs: 1050, fastestMs: 250 } });
   });
 });
