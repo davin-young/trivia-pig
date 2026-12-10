@@ -357,6 +357,19 @@ export function SettingsPanel() {
       <Toggle label="Audience: extra people can join to react and cheer without playing" checked={s.audience} onChange={(v) => set({ audience: v })} />
       {s.audience && <NumField label="Audience limit (0 = up to 5000)" value={s.maxAudience} min={0} max={100000} onSave={(v) => set({ maxAudience: v })} />}
       <span className="text-xs text-white/40">Links for viewers and streaming software are under Display.</span>
+      <h3 className="mt-2 font-semibold">Hands-free</h3>
+      <Toggle label="Auto-host: the game runs itself (players pick clues on their phones, buzzers open, it moves on)" checked={s.autoHost} onChange={(v) => set({ autoHost: v })} />
+      <Field label="Who judges answers">
+        <div className="flex gap-2">
+          {(["host", "vote"] as const).map((j) => (
+            <button key={j} className={`btn-ghost flex-1 ${s.judging === j ? "!border-gold !text-gold" : ""}`} onClick={() => set({ judging: j })}>
+              {j === "host" ? "Me (the host)" : "Players vote 👍/👎"}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs text-white/40">With votes, the other players see the correct response on their phones and vote. You can still overrule.</span>
+      </Field>
+      <Toggle label="Read clues aloud on the big screen (browser voice)" checked={s.readAloud} onChange={(v) => set({ readAloud: v })} />
       <h3 className="mt-2 font-semibold">Accessibility</h3>
       <Field label="Timers">
         <div className="flex gap-2">
@@ -373,6 +386,7 @@ export function SettingsPanel() {
       <NumField label="Answer timer (seconds, 0 = off)" value={s.answerTimerSec} min={0} max={120} onSave={(v) => set({ answerTimerSec: v })} />
       <NumField label="Early-buzz lockout (ms, 0 = off)" value={s.earlyBuzzLockoutMs} min={0} max={5000} onSave={(v) => set({ earlyBuzzLockoutMs: v })} />
       <Toggle label="Players who answered wrong can buzz again" checked={s.allowRebuzz} onChange={(v) => set({ allowRebuzz: v })} />
+      <NumField label="Steal time after a wrong answer (seconds, 0 = no limit)" value={s.stealSec} min={0} max={30} onSave={(v) => set({ stealSec: v })} />
       <Toggle label="Latency-fair buzzing (first press wins, not best Wi-Fi)" checked={s.fairBuzz} onChange={(v) => set({ fairBuzz: v })} />
       <Toggle label="Open buzzers automatically after reading time (lights count down on the display)" checked={s.autoUnlock} onChange={(v) => set({ autoUnlock: v })} />
       <NumField label="All-play writing time (seconds)" value={s.allPlayTimerSec} min={5} max={180} onSave={(v) => set({ allPlayTimerSec: v })} />

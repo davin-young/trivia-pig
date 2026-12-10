@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { TEMPLATES } from "@/shared/board";
+import { BoardCheckNotice } from "@/components/builder/BoardCheckNotice";
 
 export async function call(url: string, method: string, body?: unknown): Promise<{ ok: boolean; data: Record<string, unknown> }> {
   const res = await fetch(url, {
@@ -59,7 +60,18 @@ function alertError(e: unknown) {
 }
 
 /** Start a game (or a rematch) from a board, then offer host + display links. */
-export function StartGameButton({ boardId, rematchOf, label = "▶ Start game" }: { boardId: string; rematchOf?: string; label?: string }) {
+export function StartGameButton({
+  boardId,
+  problems = [],
+  rematchOf,
+  label = "▶ Start game",
+}: {
+  boardId: string;
+  /** From the board check; shown before starting, never blocks. */
+  problems?: string[];
+  rematchOf?: string;
+  label?: string;
+}) {
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
@@ -78,7 +90,7 @@ export function StartGameButton({ boardId, rematchOf, label = "▶ Start game" }
       <button type="button" className="btn-primary !px-3 !py-1.5 text-sm" disabled={busy} onClick={() => (rematchOf ? start() : setChoosing(true))}>
         {busy ? "Starting…" : label}
       </button>
-      {choosing && <GameKindModal busy={busy} onStart={start} onClose={() => setChoosing(false)} />}
+      {choosing && <GameKindModal busy={busy} onStart={start} onClose={() => setChoosing(false)} warning={<BoardCheckNotice problems={problems} boardId={boardId} />} />}
       {code && <StartedModal code={code} onClose={() => setCode(null)} />}
     </>
   );
@@ -101,7 +113,7 @@ function KindChoice({ on, title, hint, onClick }: { on: boolean; title: string; 
 }
 
 /** Pick how to play before the game is made. Everything here can still be changed in the lobby, except the length. */
-function GameKindModal({ busy, onStart, onClose }: { busy: boolean; onStart: (k: GameKind) => void; onClose: () => void }) {
+function GameKindModal({ busy, onStart, onClose, warning }: { busy: boolean; onStart: (k: GameKind) => void; onClose: () => void; warning?: React.ReactNode }) {
   const [kind, setKind] = useState<GameKind>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(KIND_KEY) ?? "null") as Partial<GameKind> | null;
@@ -135,6 +147,7 @@ function GameKindModal({ busy, onStart, onClose }: { busy: boolean; onStart: (k:
             <KindChoice on={kind.quick} title="Quick game" hint="About 15 minutes: first round, three rows, then the final" onClick={() => set({ quick: true })} />
           </div>
         </div>
+        {warning}
         <div className="flex gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
           <button
@@ -333,6 +346,28 @@ export function CopyButton({ text, label = "Copy link" }: { text: string; label?
       })}
     >
       {copied ? "Copied!" : label}
+    </button>
+  );
+}
+
+/** Copy someone else's board into your own account and open the copy in the editor. */
+export function CopyToMineButton({ boardId, className = "btn-ghost !px-3 !py-1.5 text-sm" }: { boardId: string; className?: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className={className}
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        const r = await call(`/api/boards/${boardId}/duplicate`, "POST");
+        setBusy(false);
+        if (!r.ok || typeof r.data.id !== "string") return alertError(r.data.error);
+        router.push(`/boards/${r.data.id}/edit`);
+      }}
+    >
+      {busy ? "Copying…" : "Copy to mine"}
     </button>
   );
 }

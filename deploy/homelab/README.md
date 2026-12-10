@@ -44,6 +44,13 @@ for v in AUTH_SECRET POSTGRES_PASSWORD OIDC_CLIENT_SECRET KEYCLOAK_DB_PASSWORD K
 ```
 Paste those values and your `TUNNEL_TOKEN` into `.env`.
 
+Optional, lock-screen alerts for players (Web Push): generate a key pair once and put it in
+`.env` as `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`, with `VAPID_SUBJECT=mailto:<your email>`.
+Keep the pair: changing it ends every subscription phones already have.
+```bash
+npx web-push generate-vapid-keys   # on any machine with Node; or: docker compose run --rm --no-deps --entrypoint node app node_modules/web-push/src/cli.js generate-vapid-keys
+```
+
 ## 4. Keycloak (sign-in for people who build and save boards)
 Players and the TV display never sign in. Only hosts and board builders use Keycloak.
 

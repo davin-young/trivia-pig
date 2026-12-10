@@ -304,6 +304,68 @@ button:disabled {
 .judge-bad {
   box-shadow: inset 0 0 12vmin 3vmin rgba(239, 68, 68, 0.75);
 }
+/* "Jumped the gun" notices shake in on the TV. */
+@keyframes jump-in {
+  0% {
+    transform: translateY(-2vmin) scale(0.8);
+    opacity: 0;
+  }
+  30% {
+    transform: translateX(-1vmin);
+    opacity: 1;
+  }
+  45% {
+    transform: translateX(1vmin);
+  }
+  60% {
+    transform: translateX(-0.6vmin);
+  }
+  75%,
+  85% {
+    transform: none;
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.anim-jump {
+  animation: jump-in 2.2s ease-out both;
+}
+/* The last Final answer waits face-down while the drum rolls. */
+@keyframes suspense {
+  0%,
+  100% {
+    transform: scale(1) rotate(-4deg);
+  }
+  50% {
+    transform: scale(1.12) rotate(4deg);
+  }
+}
+.anim-suspense {
+  animation: suspense 0.28s ease-in-out infinite;
+}
+/* Phone: the whole screen flashes green the moment buzzers open. */
+@keyframes open-flash {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  40% {
+    opacity: 0.2;
+  }
+  55% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.anim-open-flash {
+  animation: open-flash 0.9s ease-out both;
+}
 /* Final Jeopardy answer cards flip over as each one is revealed. */
 @keyframes card-flip {
   from {
@@ -322,7 +384,8 @@ button:disabled {
   .anim-open,
   .anim-name-in,
   .anim-chip,
-  .anim-card-flip {
+  .anim-card-flip,
+  .anim-suspense {
     animation: none;
   }
 }

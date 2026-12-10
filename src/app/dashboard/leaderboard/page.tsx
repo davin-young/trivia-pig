@@ -4,7 +4,7 @@ import { prisma } from "@/server/db";
 import { requireUser } from "@/server/session";
 import { visibleOwnerIds } from "@/server/access";
 import { gameSummary, summaryStandings } from "@/server/gameAccess";
-import { buildLeaderboard, SEASONS, type SeasonId } from "@/server/leaderboard";
+import { buildLeaderboard, summaryReactions, SEASONS, type SeasonId } from "@/server/leaderboard";
 
 export const metadata = { title: "Leaderboard" };
 export const dynamic = "force-dynamic";
@@ -12,6 +12,8 @@ export const dynamic = "force-dynamic";
 function money(n: number) {
   return (n < 0 ? "-$" : "$") + Math.abs(n).toLocaleString("en-US");
 }
+
+const secs = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixed(2)}s`);
 
 export default async function LeaderboardPage({ searchParams }: { searchParams: Promise<{ season?: string; mode?: string }> }) {
   const sp = await searchParams;
@@ -27,9 +29,12 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
   });
   const finished = games.map((g) => {
     const sum = gameSummary(g);
-    return { id: g.id, mode: sum.mode, standings: summaryStandings(sum) };
+    const reactions = summaryReactions(sum);
+    return { id: g.id, mode: sum.mode, standings: summaryStandings(sum).map((s) => ({ ...s, reaction: reactions[s.id] })) };
   });
   const rows = buildLeaderboard(finished, mode);
+  const timed = rows.flatMap((r) => (r.fastestMs === null ? [] : [r.fastestMs]));
+  const fastest = timed.length ? Math.min(...timed) : null;
   const counted = finished.filter((g) => g.mode === mode && g.standings.length >= 2).length;
   const href = (patch: { season?: string; mode?: string }) => {
     const p = new URLSearchParams({ season: season.id, mode, ...patch });
@@ -63,7 +68,7 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
           <div className="card text-white/60">No finished games in this period yet. Play one and the standings show up here.</div>
         ) : (
           <div className="card overflow-x-auto !p-0">
-            <table className="w-full min-w-[560px] text-sm">
+            <table className="w-full min-w-[720px] text-sm">
               <thead className="bg-panel-2 text-left text-white/60">
                 <tr>
                   <th className="px-3 py-2">#</th>
@@ -75,6 +80,8 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
                   <th className="px-3 py-2 text-right">Total</th>
                   <th className="px-3 py-2 text-right">Average</th>
                   <th className="px-3 py-2 text-right">Best</th>
+                  <th className="px-3 py-2 text-right" title="Quickest press after the buzzers opened">Best buzz</th>
+                  <th className="px-3 py-2 text-right" title="Average time from the buzzers opening to a press">Avg buzz</th>
                 </tr>
               </thead>
               <tbody>
@@ -89,12 +96,15 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
                     <td className={`px-3 py-2 text-right tabular-nums ${r.total < 0 ? "text-red-400" : ""}`}>{money(r.total)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(r.average)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(r.best)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.fastestMs !== null && r.fastestMs === fastest ? "font-semibold text-gold" : r.fastestMs === null ? "text-white/30" : ""}`}>{secs(r.fastestMs)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.averageMs === null ? "text-white/30" : ""}`}>{secs(r.averageMs)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
+        {rows.length > 0 && <p className="text-xs text-white/40">Buzz times run from the buzzers opening to the press. Games played before they were recorded show “—”.</p>}
       </main>
     </>
   );

@@ -12,6 +12,38 @@ import { useHost } from "./HostClient";
 export function MainPane() {
   const { view } = useHost();
   useShortcuts();
+  return (
+    <>
+      {view.settings.autoHost && view.phase !== "lobby" && view.phase !== "finished" && (
+        <div className="mx-auto mb-3 max-w-3xl rounded-xl bg-white/5 px-3 py-2 text-center text-sm text-white/70">
+          🤖 Auto-host is running the game{view.settings.judging === "vote" ? " and players vote on answers" : "; you judge answers"}. Everything below still works if you want to step in.
+        </div>
+      )}
+      {view.vote && <VoteTally />}
+      <Phase />
+    </>
+  );
+}
+
+/** Players are voting: the host sees the tally, and the ✓ / ✗ buttons still decide if pressed. */
+function VoteTally() {
+  const { view, now } = useHost();
+  const v = view.vote!;
+  const left = useCountdown(v.endsAt, now);
+  const who = v.playerId ? playerName(view, v.playerId) : contestantName(view, v.contestantId);
+  return (
+    <div className="mx-auto mb-3 flex max-w-3xl items-center gap-3 rounded-xl border border-gold/40 bg-gold/10 px-3 py-2 text-sm">
+      <span className="text-xl">🗳️</span>
+      <div className="flex-1">
+        <b>Players are voting on {who}</b>: {v.votes} of {v.voters} voted, {v.yes} say right.
+        <div className="text-white/60">Your ✓ or ✗ overrides the vote.{left !== null ? ` ${Math.ceil(left / 1000)}s left.` : ""}</div>
+      </div>
+    </div>
+  );
+}
+
+function Phase() {
+  const { view } = useHost();
   switch (view.phase) {
     case "lobby":
       return <LobbyControl />;
@@ -56,7 +88,7 @@ function useShortcuts() {
 // ------------------------------------------------------------------- lobby
 
 function LobbyControl() {
-  const { view, act, presence, now, mini, emit } = useHost();
+  const { view, act, presence, now, mini, emit, openPanel } = useHost();
   const left = useCountdown(view.startingAt, now);
   const players = view.players.filter((p) => !p.removed);
   const pending = players.filter((p) => p.signatureHidden && (p.signature || p.avatar));
@@ -74,6 +106,10 @@ function LobbyControl() {
         </div>
         <div className="text-sm text-white/70">
           Players go to <b>/join</b> on their phones, or scan the QR on the display.
+          <div className="mt-1">
+            <button className="text-gold underline" onClick={() => openPanel("devices")}>📱 Run the game from your phone</button>
+            <span className="text-white/40"> — scan a code, no password</span>
+          </div>
           <div className="mt-1">
             <a className="text-gold underline" href={`/display/${view.code}`} target="_blank" rel="noreferrer">Open the display ↗</a>
             <span className="text-white/40"> — {presence?.display === "online" ? "connected" : "not connected yet"}</span>

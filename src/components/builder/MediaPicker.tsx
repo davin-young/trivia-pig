@@ -1,8 +1,9 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Media } from "@/shared/board";
 import { MediaView, youtubeId } from "@/components/game";
+import { AudioRecorder, recordingMime } from "./AudioRecorder";
 
 export async function uploadFile(file: File): Promise<Media> {
   const fd = new FormData();
@@ -18,14 +19,15 @@ export function mediaFromUrl(url: string): Media | null {
   const u = url.trim();
   if (!/^(https?:\/\/|\/media\/)/i.test(u)) return null;
   if (youtubeId(u) && /youtu/i.test(u)) return { type: "youtube", url: u };
-  if (/\.(mp3|ogg|wav|m4a|aac)(\?|$)/i.test(u)) return { type: "audio", url: u };
+  if (/\.(mp3|ogg|wav|m4a|aac|weba)(\?|$)/i.test(u)) return { type: "audio", url: u };
   if (/\.(mp4|webm|mov|m4v)(\?|$)/i.test(u)) return { type: "video", url: u };
   return { type: "image", url: u };
 }
 
 /**
  * Media slot for a clue or an answer: drag & drop, paste, or pick an image /
- * audio / video file, or paste a video/audio/YouTube/image URL.
+ * audio / video file, or paste a video/audio/YouTube/image URL. On phones it can also
+ * take a photo or record a sound clip.
  */
 export function MediaPicker({ label, value, onChange }: { label: string; value: Media | null | undefined; onChange: (m: Media | null) => void }) {
   const [busy, setBusy] = useState(false);
@@ -33,6 +35,14 @@ export function MediaPicker({ label, value, onChange }: { label: string; value: 
   const [over, setOver] = useState(false);
   const [url, setUrl] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const [recording, setRecording] = useState(false);
+  // Known only in the browser, so decided after mount.
+  const [can, setCan] = useState({ camera: false, mic: false });
+  useEffect(() => {
+    const camera = "capture" in HTMLInputElement.prototype || matchMedia("(any-pointer: coarse)").matches;
+    setCan({ camera, mic: !!recordingMime() });
+  }, []);
 
   async function handleFile(file: File | undefined | null) {
     if (!file) return;
@@ -91,6 +101,40 @@ export function MediaPicker({ label, value, onChange }: { label: string; value: 
           {busy ? "Uploading…" : "Drop an image, audio or video file — or click, or paste"}
         </div>
       )}
+      {!value && !busy && (can.camera || can.mic) && (
+        <div className="flex flex-wrap gap-2">
+          {can.camera && (
+            <button type="button" className="btn-ghost !px-3 !py-1.5 text-sm" onClick={() => cameraRef.current?.click()}>
+              📷 Take photo
+            </button>
+          )}
+          {can.mic && !recording && (
+            <button type="button" className="btn-ghost !px-3 !py-1.5 text-sm" onClick={() => setRecording(true)}>
+              🎙️ Record audio
+            </button>
+          )}
+        </div>
+      )}
+      {!value && !busy && recording && (
+        <AudioRecorder
+          onCancel={() => setRecording(false)}
+          onUse={(file) => {
+            setRecording(false);
+            void handleFile(file);
+          }}
+        />
+      )}
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          void handleFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
       <input
         ref={fileRef}
         type="file"

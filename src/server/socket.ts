@@ -16,6 +16,8 @@ import { pairing } from "./pairingStore";
 import { compactDrawing } from "@/shared/strokes";
 import { own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
+import { env } from "./env";
+import { isPushEndpoint, type PushSubscriptionJson } from "./push";
 
 export const prismaSocketAuthDeps: SocketAuthDeps = {
   async findGame(code) {
@@ -80,6 +82,7 @@ const COST: Partial<Record<ClientEvent, number>> = {
   "player:react": 2,
   "player:seats": 2,
   "player:reclaim": 6,
+  "player:push": 5,
 };
 
 export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSocketAuthDeps) {
@@ -408,6 +411,24 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const res = game.dispatch({ type: "player/finalWager", playerId: pid, amount: payload.amount }, `player:${pid}`);
     return res.ok ? { ok: true } : { ok: false, error: "Wager must be between 0 and your score" };
   },
+  "player:pick": (game, socket, payload: { clueId: string }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/pick", playerId: pid, clueId: payload.clueId }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "That clue can't be picked right now" };
+  },
+  "player:ddWager": (game, socket, payload: { amount: number }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/ddWager", playerId: pid, amount: payload.amount }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "That wager isn't allowed" };
+  },
+  "player:vote": (game, socket, payload: { correct: boolean }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/vote", playerId: pid, correct: payload.correct }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "Voting has closed" };
+  },
   "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
@@ -446,6 +467,14 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (now - (lastReactAt.get(socket) ?? 0) < 600) return { ok: false, error: "Slow down" };
     lastReactAt.set(socket, now);
     game.emitReaction(pid, payload.emoji);
+    return { ok: true };
+  },
+  "player:push": (game, socket, payload: { subscription: PushSubscriptionJson | null }) => {
+    const pid = socket.data.playerId;
+    if (!pid || !game.state.players[pid] || game.state.players[pid].removed) return { ok: false, error: "Join first" };
+    if (!env.pushEnabled) return { ok: false, error: "Alerts are not set up on this server" };
+    if (payload.subscription && !isPushEndpoint(payload.subscription.endpoint)) return { ok: false, error: "This browser's push service isn't supported" };
+    game.push.subscribe(pid, payload.subscription);
     return { ok: true };
   },
 };

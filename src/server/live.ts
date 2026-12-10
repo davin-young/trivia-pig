@@ -16,6 +16,8 @@ import { recordResults } from "./playerResults";
 import { LobbyGames } from "./lobbyGames";
 import type { LobbyGameKind, TapInput, TapResult } from "@/shared/minigames";
 import { logEvent } from "./log";
+import { serverSteps, type Slot } from "./autoHost";
+import { PushAlerts } from "./push";
 
 export interface SocketData {
   role: "display" | "host" | "player";
@@ -46,13 +48,16 @@ const NOBODY_RETURN_MS = 4_000;
 
 /** Summary stored on the Game row for dashboards/history (full state is rebuilt from the log). */
 export function summarize(s: GameState) {
+  const players = s.playerOrder.map((id) => s.players[id]).filter((p) => !p.removed && !p.audience);
   return {
     phase: s.phase,
     roundIndex: s.roundIndex,
     mode: s.settings.mode,
     scores: s.scores,
-    players: s.playerOrder.map((id) => s.players[id]).filter((p) => !p.removed && !p.audience).map((p) => ({ id: p.id, name: p.name, teamId: p.teamId })),
+    players: players.map((p) => ({ id: p.id, name: p.name, teamId: p.teamId })),
     teams: s.teams,
+    // Kept here so the season leaderboard can show buzz speed without replaying every game.
+    reactions: Object.fromEntries(players.filter((p) => s.reactions?.[p.id]?.buzzes).map((p) => [p.id, s.reactions![p.id]])),
     awards: s.phase === "finished" ? computeAwards(s) : [],
   };
 }
@@ -71,6 +76,8 @@ export class LiveGame {
   /** Stands in for "last seen" for players who have not connected since this process loaded the game. */
   private loadedAt = gameNow();
   private buzzTimer: NodeJS.Timeout | null = null;
+  /** Lock-screen alerts for players whose phone is away (see push.ts). */
+  readonly push: PushAlerts;
 
   constructor(
     public readonly id: string,
@@ -80,7 +87,9 @@ export class LiveGame {
     public title: string,
     public history: GameHistory,
     private manager: GameManager,
-  ) {}
+  ) {
+    this.push = new PushAlerts(code);
+  }
 
   get state() {
     return this.history.state;
@@ -170,6 +179,7 @@ export class LiveGame {
       this.broadcastMini();
     }
     if (action?.type === "settings/update" && !this.state.settings.spectators) this.dropSpectators();
+    this.push.notify(this.state, new Set([...this.sockets.values()].map((s) => s.data.playerId)));
   }
 
   /** Server-driven follow-ups: "nobody got it" returns to the board; Final closes when time's up. */
@@ -224,7 +234,38 @@ export class LiveGame {
         if (this.state.phase === "lobby" && this.state.startingAt === startingAt) this.startNow("system");
       });
     } else this.cancel("start");
+    this.driveSteps();
     this.driveBots();
+  }
+
+  // ----------------------------------------------- steal, vote and auto-host
+
+  /** The situation each slot's timer was armed for, so unrelated changes don't restart it. */
+  private stepKeys: Partial<Record<Slot, string>> = {};
+
+  private onlinePlayers(): Set<string> {
+    return new Set([...this.sockets.values()].filter((s) => s.data.role === "player" && s.data.playerId).map((s) => s.data.playerId!));
+  }
+
+  private driveSteps() {
+    const steps = serverSteps(this.state, this.onlinePlayers(), gameNow());
+    for (const slot of ["steal", "vote", "auto"] as const) {
+      const step = steps[slot];
+      const timer = `step:${slot}`;
+      if (!step) {
+        delete this.stepKeys[slot];
+        this.cancel(timer);
+        continue;
+      }
+      if (this.stepKeys[slot] === step.key) continue;
+      this.stepKeys[slot] = step.key;
+      this.later(timer, step.delayMs, () => {
+        delete this.stepKeys[slot];
+        const now = serverSteps(this.state, this.onlinePlayers(), gameNow())[slot];
+        if (now?.key === step.key) this.dispatch(now.action(), "system");
+        else this.syncTimers();
+      });
+    }
   }
 
   // ------------------------------------------------------------------ start
@@ -579,6 +620,7 @@ export class LiveGame {
     if (socket.data.playerId) this.playerLastSeen.delete(socket.data.playerId);
     this.sendState(socket);
     this.broadcastPresence();
+    this.driveSteps();
   }
 
   detach(socket: GameSocket) {
@@ -589,6 +631,7 @@ export class LiveGame {
       this.later(`presence:${pid}`, RECONNECT_GRACE_MS + 100, () => this.broadcastPresence());
     }
     this.broadcastPresence();
+    this.driveSteps();
     if (this.sockets.size === 0) this.manager.scheduleEvict(this);
   }
 
