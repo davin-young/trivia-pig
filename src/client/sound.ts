@@ -133,6 +133,9 @@ class SoundEngine {
         this.tone(n(19), t, 0.09, { type: "sine", gain: 0.12 });
         this.tone(n(24), t + 0.07, 0.14, { type: "sine", gain: 0.12 });
         break;
+      case "phoneOpen": // the phone's own "buzzers are open" alert: three quick, bright pings
+        [0, 0.11, 0.22].forEach((d, i) => this.tone(n(24 + i * 5), t + d, 0.12, { type: "square", gain: 0.16 }));
+        break;
       case "dailyDouble":
         this.noise(t, 0.8, { filter: "bandpass", freq: 200, freqTo: 5000, q: 3, gain: 0.2 });
         [0, 4, 7, 12].forEach((s, i) => this.tone(n(s + 12), t + 0.25 + i * 0.09, 0.9 - i * 0.09, { type: "sawtooth", gain: 0.09 }));

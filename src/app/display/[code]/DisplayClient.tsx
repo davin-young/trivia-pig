@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import { useGame, useTick } from "@/client/useGame";
 import { readingTimeMs } from "@/engine/reducer";
@@ -22,6 +22,7 @@ import {
   contestants,
   formatDelta,
   formatScore,
+  playerName,
   useAnimatedNumber,
   useCountdown,
   useDelta,
@@ -43,6 +44,9 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
 
   const [reactions, setReactions] = useState<{ key: number; emoji: string; x: number; name: string }[]>([]);
   const reactionKey = useRef(0);
+
+  const [judgeFlash, setJudgeFlash] = useState<{ key: number; good: boolean } | null>(null);
+  const flashKey = useRef(0);
 
   const [caption, setCaption] = useState<{ key: number; text: string } | null>(null);
   const captionKey = useRef(0);
@@ -66,6 +70,11 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
       setReactions((list) => [...list.slice(-40), { key, emoji: fx.id!, x: 4 + Math.random() * 88, name }]);
       setTimeout(() => setReactions((list) => list.filter((r) => r.key !== key)), 3600);
       return;
+    }
+    if (fx.cue === "correct" || fx.cue === "incorrect") {
+      const key = ++flashKey.current;
+      setJudgeFlash({ key, good: fx.cue === "correct" });
+      setTimeout(() => setJudgeFlash((f) => (f?.key === key ? null : f)), 1000);
     }
     const idx = fx.playerId ? (v?.players.find((p) => p.id === fx.playerId)?.index ?? 0) : undefined;
     if (fx.cue === "sfx" && fx.id) sound().play(fx.id);
@@ -141,6 +150,9 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     <Shell hideCursor={obs}>
       <ConnBanner status={status} error={error} />
       <Stage view={view} now={now} presence={presence} mini={mini} />
+      {judgeFlash && (
+        <div key={judgeFlash.key} className={`anim-judge pointer-events-none fixed inset-0 z-20 ${judgeFlash.good ? "judge-good" : "judge-bad"}`} aria-hidden />
+      )}
       {caption && (
         <div key={caption.key} className="anim-pop pointer-events-none fixed bottom-[3vmin] left-1/2 z-30 -translate-x-1/2 rounded-[1vmin] bg-black/85 px-[2.4vmin] py-[1vmin] text-[2.8vmin] font-semibold text-white" role="status" aria-live="polite">
           {caption.text}
@@ -522,9 +534,78 @@ function ClueScreen({ view, now }: { view: GameView; now: () => number }) {
         </>
       )}
       <div className="absolute inset-x-[10vmin] bottom-[3vmin] flex flex-col items-center gap-[1.2vmin]">
-        {c.stage === "open" && !c.allPlay && <div className="rounded-full bg-green-600/90 px-[2.5vmin] py-[0.6vmin] text-[2.4vmin] font-bold">BUZZERS OPEN</div>}
-        {answering && <div className="cat-text text-[3.2vmin] text-gold">{answering.name}</div>}
+        {c.stage === "open" && !c.allPlay && <div className="anim-open rounded-full bg-green-600/90 px-[2.5vmin] py-[0.6vmin] text-[2.4vmin] font-bold">BUZZERS OPEN</div>}
+        {!c.allPlay && <BuzzTimes view={view} />}
+        {answering && c.stage === "answering" && (
+          <div key={answering.id} className="anim-name-in cat-text text-[4.2vmin] text-gold drop-shadow-[0_0_2vmin_rgba(255,207,63,0.6)]">
+            {answering.name}
+          </div>
+        )}
         {view.timer && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} className="h-[1.2vmin] w-full" />}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Everyone who buzzed on this clue, fastest first, with how many milliseconds after the
+ * buzzers opened they pressed (latency-corrected, the same times the server judged by).
+ */
+function BuzzTimes({ view }: { view: GameView }) {
+  const c = view.clue!;
+  if (c.openedAt === null || !c.buzzes.length) return null;
+  const opened = c.openedAt;
+  const ranked = [...c.buzzes].sort((a, b) => a.at - b.at);
+  return (
+    <div className="flex max-w-full flex-wrap justify-center gap-[1vmin] text-[2.2vmin]" aria-label="Buzz times">
+      {ranked.map((b, i) => (
+        <span
+          key={b.playerId}
+          className={`anim-chip flex items-baseline gap-[0.8vmin] rounded-full px-[1.6vmin] py-[0.4vmin] ${i === 0 ? "bg-gold font-bold text-black" : "bg-black/50 text-white"}`}
+          style={{ animationDelay: `${i * 90}ms` }}
+        >
+          <span>{i === 0 ? "⚡" : `${i + 1}.`}</span>
+          <span className="max-w-[22vmin] truncate">{playerName(view, b.playerId)}</span>
+          <span className="tabular-nums">{Math.max(0, b.at - opened)} ms</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Shrinks its content (never below half size) when it is taller than the space it has,
+ * so a long Final clue, a big picture or a long answer never runs off a TV.
+ */
+function FitBox({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  const outer = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState({ scale: 1, height: 0 });
+  useLayoutEffect(() => {
+    const o = outer.current;
+    const i = inner.current;
+    if (!o || !i) return;
+    const measure = () => {
+      const height = i.offsetHeight;
+      const room = o.clientHeight;
+      const scale = height > room && height > 0 ? Math.max(0.5, room / height) : 1;
+      setFit((f) => (Math.abs(f.scale - scale) < 0.005 && f.height === height ? f : { scale, height }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(o);
+    ro.observe(i);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={outer} className={`flex min-h-0 w-full flex-1 flex-col items-center justify-center overflow-hidden ${className}`}>
+      <div
+        ref={inner}
+        className="flex w-full shrink-0 flex-col items-center gap-[2.5vmin]"
+        // The negative margin hands back the space the shrink freed, so centering still works.
+        style={fit.scale < 1 ? { transform: `scale(${fit.scale})`, transformOrigin: "top center", marginBottom: -fit.height * (1 - fit.scale) } : undefined}
+      >
+        {children}
       </div>
     </div>
   );
@@ -731,8 +812,9 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
   const r = current ? f.revealed[current] : null;
   return (
     <div className="flex h-full flex-col">
-      <div className="board-cell relative flex min-h-0 flex-1 flex-col items-center justify-center gap-[2.5vmin] p-[4vmin] text-center">
-        <div className="cat-text text-[3vmin] tracking-widest text-gold">Final Jeopardy!</div>
+      <div className="board-cell relative flex min-h-0 flex-1 flex-col items-center gap-[1.5vmin] p-[3vmin] text-center">
+        <div className="cat-text shrink-0 text-[3vmin] tracking-widest text-gold">Final Jeopardy!</div>
+        <FitBox>
         {f.stage === "category" && (
           <div className="anim-clue">
             <div className="cat-text text-[9vmin]">{f.category}</div>
@@ -743,7 +825,7 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
         {(f.stage === "clue" || f.stage === "writing") && (
           <>
             <div className="cat-text text-[3.5vmin] text-white/70">{f.category}</div>
-            {f.media && <MediaView media={f.media} autoPlay className="max-h-[38vh] rounded-[1vmin]" />}
+            {f.media && <MediaView media={f.media} autoPlay className="max-h-[30vh] rounded-[1vmin]" />}
             <div className="clue-text anim-clue max-w-[90vw]" style={{ fontSize: `${clueSize(f.text ?? "", !!f.media)}vmin` }}>{f.text}</div>
             {f.stage === "writing" && view.timer && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} className="h-[1.2vmin] w-[70%]" />}
             <SubmittedRow view={view} flags={f.hasAnswer} label="answered" />
@@ -758,7 +840,7 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
         {(f.stage === "reveal" || f.stage === "done") && cur && r && (
           <div key={cur.id} className="anim-pop flex w-full flex-col items-center gap-[2vmin]">
             <div className="cat-text text-[5vmin]" style={{ color: cur.color }}>{cur.name}</div>
-            <div className="relative aspect-[16/9] w-[min(70vw,120vh)] rounded-[1.5vmin] bg-[var(--board-deep)] p-[1vmin] shadow-2xl">
+            <div className="anim-card-flip relative aspect-[16/9] w-[min(70vw,62vh)] rounded-[1.5vmin] bg-[var(--board-deep)] p-[1vmin] shadow-2xl">
               {f.answers[cur.id] ? (
                 <Ink drawing={f.answers[cur.id]} className="h-full w-full" />
               ) : (
@@ -772,17 +854,18 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
             </div>
             <div className="flex items-center gap-[4vmin] text-[4vmin]">
               <span className="text-white/60">Wager:</span>
-              <span className="money">{r.wager ? `$${(f.wagers[cur.id] ?? 0).toLocaleString()}` : "???"}</span>
+              <span key={r.wager ? "shown" : "hidden"} className={`money ${r.wager ? "anim-pop" : ""}`}>{r.wager ? `$${(f.wagers[cur.id] ?? 0).toLocaleString()}` : "???"}</span>
               <span className="text-white/60">Score:</span>
               <span className={`money ${(view.scores[cur.id] ?? 0) < 0 ? "!text-red-400" : ""}`}>{formatScore(view.scores[cur.id] ?? 0)}</span>
             </div>
           </div>
         )}
         {f.answer && (f.stage === "done" || f.stage === "reveal") && (
-          <div className="rounded-[1vmin] bg-black/35 px-[3vmin] py-[1vmin] text-[3vmin]">
+          <div className="anim-pop rounded-[1vmin] bg-black/35 px-[3vmin] py-[1vmin] text-[3vmin]">
             Correct response: <span className="clue-text text-gold">{f.answer}</span>
           </div>
         )}
+        </FitBox>
       </div>
       <PodiumRow view={view} list={contestants(view)} />
     </div>

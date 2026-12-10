@@ -69,6 +69,8 @@ export interface ClueView {
   answerMedia: Media | null;
   answering: string | null;
   buzzes: { playerId: string; at: number }[];
+  /** When the buzzers opened (server clock), so screens can show each buzz's reaction time. */
+  openedAt: number | null;
   attempted: string[];
   dailyDouble: null | { contestantId: string; wager: number | null; max: number };
   nobody: boolean;
@@ -228,6 +230,7 @@ export function buildView(
       answerMedia: isHost || revealed ? (found?.clue.answerMedia ?? null) : null,
       answering: c.answering,
       buzzes: c.buzzes,
+      openedAt: c.openedAt,
       attempted: c.attempted,
       dailyDouble: c.dailyDouble
         ? { ...c.dailyDouble, max: c.dailyDouble.contestantId ? maxDailyDoubleWager(s, c.dailyDouble.contestantId) : 0 }
