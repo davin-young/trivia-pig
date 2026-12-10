@@ -146,6 +146,12 @@ export const clientEvents = {
   "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:react": z.object({ emoji: z.enum(REACTIONS) }),
+  /** Lock-screen alerts: this phone's Web Push subscription (null turns them off). */
+  "player:push": z.object({
+    subscription: z
+      .object({ endpoint: z.string().max(1000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) })
+      .nullable(),
+  }),
   "presence:ping": z.object({}),
 } as const;
 export type ClientEvent = keyof typeof clientEvents;

@@ -220,6 +220,7 @@ All settings are environment variables. See [`.env.example`](.env.example).
 | `TRUST_PROXY` | Set `true` when the app sits behind Cloudflare or a reverse proxy (the homelab stack does): client addresses for rate limits then come from `CF-Connecting-IP` / `X-Forwarded-For`. Default `false`: those headers are ignored and the connection's own address is used |
 | `SMTP_URL`, `MAIL_FROM` | Magic links and invites. Without SMTP, links are printed to the log (`MAGIC_LINK_DEV=true` also shows them on the sign-in page, development only) |
 | `ANTHROPIC_API_KEY` | Optional. Enables "Draft with AI" (`ANTHROPIC_MODEL`, `AI_DRAFTS_PER_HOUR` tune it) |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Optional. Lock-screen alerts for players (Web Push). Generate the pair once with `npx web-push generate-vapid-keys`; `VAPID_SUBJECT` is a `mailto:` contact |
 | `STORAGE_DRIVER` | `local` (`UPLOAD_DIR`) or `s3` (`S3_ENDPOINT`, `S3_BUCKET`, keys, `S3_FORCE_PATH_STYLE`) |
 
 ## Deploy

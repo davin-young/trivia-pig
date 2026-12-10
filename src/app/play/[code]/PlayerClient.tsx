@@ -17,6 +17,7 @@ import { fetchProfile, linkSeat, saveProfile, setRemembering, wantsRemembering }
 import { REACTIONS, type MiniView } from "@/shared/protocol";
 import { MiniPad } from "@/components/minigames/MiniPad";
 import { PARTY_KINDS } from "@/shared/minigames";
+import { PushAlerts, useRememberGame } from "@/components/PushAlerts";
 
 export default function PlayerClient({ code }: { code: string }) {
   const [kicked, setKicked] = useState<string | null>(null);
@@ -43,6 +44,7 @@ export default function PlayerClient({ code }: { code: string }) {
   });
   useBoardTheme(view?.theme);
   usePhoneSounds(view);
+  useRememberGame(code, view?.me && !view.me.audience ? view.phase : null);
 
   // Browsers only allow sound after a tap, so switch audio on with the player's touches (joining,
   // drawing their name…). Then the "buzzers are open" alert can play before they ever buzz.
@@ -142,8 +144,10 @@ export default function PlayerClient({ code }: { code: string }) {
           {view.settings.mode === "team" && me.contestantId ? contestantName(view, me.contestantId) : view.title}
         </div>
         {view.phase === "lobby" ? <span className="money text-sm tracking-widest">{view.code}</span> : <MyScore score={view.scores[me.contestantId ?? ""] ?? 0} />}
+        <PushAlerts emit={emit} online={status === "online"} variant="bell" />
         <StatusDot status={status} />
       </header>
+      {view.phase === "lobby" && <PushAlerts emit={emit} online={status === "online"} variant="bar" />}
       <ScoreToast score={view.scores[me.contestantId ?? ""] ?? 0} streak={view.streaks[me.contestantId ?? ""] ?? 0} />
       {flash && <div className="bg-red-600 py-2 text-center font-semibold">{flash}</div>}
       {!soundReady && view.settings.sound.playerBuzzSound && view.phase !== "finished" && (

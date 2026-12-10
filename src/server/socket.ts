@@ -16,6 +16,8 @@ import { pairing } from "./pairingStore";
 import { compactDrawing } from "@/shared/strokes";
 import { own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
+import { env } from "./env";
+import { isPushEndpoint, type PushSubscriptionJson } from "./push";
 
 export const prismaSocketAuthDeps: SocketAuthDeps = {
   async findGame(code) {
@@ -80,6 +82,7 @@ const COST: Partial<Record<ClientEvent, number>> = {
   "player:react": 2,
   "player:seats": 2,
   "player:reclaim": 6,
+  "player:push": 5,
 };
 
 export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSocketAuthDeps) {
@@ -446,6 +449,14 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (now - (lastReactAt.get(socket) ?? 0) < 600) return { ok: false, error: "Slow down" };
     lastReactAt.set(socket, now);
     game.emitReaction(pid, payload.emoji);
+    return { ok: true };
+  },
+  "player:push": (game, socket, payload: { subscription: PushSubscriptionJson | null }) => {
+    const pid = socket.data.playerId;
+    if (!pid || !game.state.players[pid] || game.state.players[pid].removed) return { ok: false, error: "Join first" };
+    if (!env.pushEnabled) return { ok: false, error: "Alerts are not set up on this server" };
+    if (payload.subscription && !isPushEndpoint(payload.subscription.endpoint)) return { ok: false, error: "This browser's push service isn't supported" };
+    game.push.subscribe(pid, payload.subscription);
     return { ok: true };
   },
 };
