@@ -1,5 +1,5 @@
 import type { Game, HostRole, User } from "@prisma/client";
-import type { LogEntry, Setup } from "@/engine/types";
+import type { LogEntry, ReactionStat, Setup } from "@/engine/types";
 import { settingsSchema } from "@/engine/types";
 import { prisma } from "./db";
 import { hostRoleFor } from "./access";
@@ -34,6 +34,8 @@ export interface GameSummary {
   scores: Record<string, number>;
   players: { id: string; name: string; teamId: string | null }[];
   teams: { id: string; name: string; color: string }[];
+  /** Buzz reaction times by player id. Missing on games saved before it was added. */
+  reactions?: Record<string, ReactionStat>;
 }
 
 export function gameSummary(game: Game): GameSummary {
@@ -45,6 +47,7 @@ export function gameSummary(game: Game): GameSummary {
     scores: s.scores ?? {},
     players: s.players ?? [],
     teams: s.teams ?? [],
+    reactions: s.reactions,
   };
 }
 

@@ -6,6 +6,7 @@ import { requireUser } from "@/server/session";
 import { gameForUser, gameLog, gameSetup } from "@/server/gameAccess";
 import { getManager } from "@/server/live";
 import { buildResults } from "@/server/results";
+import { buildHighlights } from "@/server/highlights";
 import { computeAwards } from "@/engine/awards";
 import { replay } from "@/engine/reducer";
 
@@ -27,6 +28,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
   const log = live?.history.log ?? gameLog(game);
   const res = buildResults(setup, log);
   const awards = game.status === "FINISHED" ? computeAwards(live?.state ?? replay(setup, log)) : [];
+  const highlights = game.status === "FINISHED" ? buildHighlights(res.state, { clueText: true }) : [];
   const { standings, contestants, clueRows } = res;
   const top = standings[0]?.score;
   const canRematch = role === "HOST" || role === "COHOST";
@@ -71,6 +73,29 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                   <div className="text-sm font-semibold text-gold">{a.title}</div>
                   <div className="truncate font-semibold">{a.name}</div>
                   <div className="text-xs text-white/50">{a.detail}</div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {highlights.length > 0 && (
+          <section>
+            <h2 className="mb-2 text-lg font-semibold">Highlights</h2>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {highlights.map((h) => (
+                <div key={h.id} className="card !p-3">
+                  <div className="text-sm text-white/60">
+                    {h.emoji} {h.title}
+                  </div>
+                  <div className="truncate text-xl font-bold">{h.value}</div>
+                  <div className="text-xs text-white/50">{h.detail}</div>
+                  {h.clue && (
+                    <div className="mt-1 border-t border-line pt-1 text-xs">
+                      <div className="line-clamp-2 text-white/70">{h.clue.text}</div>
+                      <div className="text-gold/80">{h.clue.answer}</div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

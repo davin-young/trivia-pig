@@ -47,13 +47,16 @@ const NOBODY_RETURN_MS = 4_000;
 
 /** Summary stored on the Game row for dashboards/history (full state is rebuilt from the log). */
 export function summarize(s: GameState) {
+  const players = s.playerOrder.map((id) => s.players[id]).filter((p) => !p.removed && !p.audience);
   return {
     phase: s.phase,
     roundIndex: s.roundIndex,
     mode: s.settings.mode,
     scores: s.scores,
-    players: s.playerOrder.map((id) => s.players[id]).filter((p) => !p.removed && !p.audience).map((p) => ({ id: p.id, name: p.name, teamId: p.teamId })),
+    players: players.map((p) => ({ id: p.id, name: p.name, teamId: p.teamId })),
     teams: s.teams,
+    // Kept here so the season leaderboard can show buzz speed without replaying every game.
+    reactions: Object.fromEntries(players.filter((p) => s.reactions?.[p.id]?.buzzes).map((p) => [p.id, s.reactions![p.id]])),
     awards: s.phase === "finished" ? computeAwards(s) : [],
   };
 }
