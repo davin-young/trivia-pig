@@ -46,6 +46,7 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
   const reactionKey = useRef(0);
 
   const [judgeFlash, setJudgeFlash] = useState<{ key: number; good: boolean } | null>(null);
+  const [jumpers, setJumpers] = useState<{ key: number; name: string }[]>([]);
   const flashKey = useRef(0);
 
   const [caption, setCaption] = useState<{ key: number; text: string } | null>(null);
@@ -70,6 +71,12 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
       setReactions((list) => [...list.slice(-40), { key, emoji: fx.id!, x: 4 + Math.random() * 88, name }]);
       setTimeout(() => setReactions((list) => list.filter((r) => r.key !== key)), 3600);
       return;
+    }
+    if (fx.cue === "earlyBuzz" && v?.phase === "clue") {
+      const key = ++flashKey.current;
+      const name = v.players.find((p) => p.id === fx.playerId)?.name ?? "Someone";
+      setJumpers((list) => [...list.filter((j) => j.name !== name).slice(-2), { key, name }]);
+      setTimeout(() => setJumpers((list) => list.filter((j) => j.key !== key)), 2200);
     }
     if (fx.cue === "correct" || fx.cue === "incorrect") {
       const key = ++flashKey.current;
@@ -150,6 +157,15 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     <Shell hideCursor={obs}>
       <ConnBanner status={status} error={error} />
       <Stage view={view} now={now} presence={presence} mini={mini} />
+      {jumpers.length > 0 && view.phase === "clue" && (
+        <div className="pointer-events-none fixed inset-x-0 top-[7vmin] z-30 flex flex-col items-center gap-[1vmin]" role="status" aria-live="polite">
+          {jumpers.map((j) => (
+            <div key={j.key} className="anim-jump rounded-full bg-red-600/90 px-[2.4vmin] py-[0.8vmin] text-[2.6vmin] font-bold text-white shadow-xl">
+              🚫 {j.name} jumped the gun!
+            </div>
+          ))}
+        </div>
+      )}
       {judgeFlash && (
         <div key={judgeFlash.key} className={`anim-judge pointer-events-none fixed inset-0 z-20 ${judgeFlash.good ? "judge-good" : "judge-bad"}`} aria-hidden />
       )}
@@ -810,6 +826,8 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
   const current = f.current;
   const cur = current ? contestants(view).find((c) => c.id === current) : null;
   const r = current ? f.revealed[current] : null;
+  const isLast = !!cur && f.order.length > 1 && f.order[f.order.length - 1] === cur.id;
+  const suspense = useSuspense(f.stage === "reveal" && isLast ? cur!.id : null);
   return (
     <div className="flex h-full flex-col">
       <div className="board-cell relative flex min-h-0 flex-1 flex-col items-center gap-[1.5vmin] p-[3vmin] text-center">
@@ -839,14 +857,17 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
         )}
         {(f.stage === "reveal" || f.stage === "done") && cur && r && (
           <div key={cur.id} className="anim-pop flex w-full flex-col items-center gap-[2vmin]">
+            {isLast && <div className="cat-text text-[2.6vmin] tracking-widest text-white/70">And finally…</div>}
             <div className="cat-text text-[5vmin]" style={{ color: cur.color }}>{cur.name}</div>
-            <div className="anim-card-flip relative aspect-[16/9] w-[min(70vw,62vh)] rounded-[1.5vmin] bg-[var(--board-deep)] p-[1vmin] shadow-2xl">
-              {f.answers[cur.id] ? (
-                <Ink drawing={f.answers[cur.id]} className="h-full w-full" />
+            <div className="relative aspect-[16/9] w-[min(70vw,56vh)] rounded-[1.5vmin] bg-[var(--board-deep)] p-[1vmin] shadow-2xl">
+              {suspense ? (
+                <div className="anim-suspense grid h-full place-items-center text-[14vmin]" aria-label="Drumroll">🥁</div>
+              ) : f.answers[cur.id] ? (
+                <Ink drawing={f.answers[cur.id]} className="anim-card-flip h-full w-full" />
               ) : (
-                <div className="clue-text grid h-full place-items-center text-[6vmin]">{f.typed[cur.id] || "(no answer)"}</div>
+                <div className="anim-card-flip clue-text grid h-full place-items-center text-[6vmin]">{f.typed[cur.id] || "(no answer)"}</div>
               )}
-              {r.judged !== null && (
+              {!suspense && r.judged !== null && (
                 <div className={`absolute right-[-2vmin] top-[-2vmin] grid h-[10vmin] w-[10vmin] place-items-center rounded-full text-[6vmin] font-black shadow-xl anim-pop ${r.judged ? "bg-green-500" : "bg-red-500"}`}>
                   {r.judged ? "✓" : "✗"}
                 </div>
@@ -856,8 +877,9 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
               <span className="text-white/60">Wager:</span>
               <span key={r.wager ? "shown" : "hidden"} className={`money ${r.wager ? "anim-pop" : ""}`}>{r.wager ? `$${(f.wagers[cur.id] ?? 0).toLocaleString()}` : "???"}</span>
               <span className="text-white/60">Score:</span>
-              <span className={`money ${(view.scores[cur.id] ?? 0) < 0 ? "!text-red-400" : ""}`}>{formatScore(view.scores[cur.id] ?? 0)}</span>
+              <CountingScore score={view.scores[cur.id] ?? 0} />
             </div>
+            <FinalStandings view={view} highlight={cur.id} />
           </div>
         )}
         {f.answer && (f.stage === "done" || f.stage === "reveal") && (
@@ -868,6 +890,67 @@ function FinalScreen({ view, now }: { view: GameView; now: () => number }) {
         </FitBox>
       </div>
       <PodiumRow view={view} list={contestants(view)} />
+    </div>
+  );
+}
+
+/** Hold the last Final answer face-down for a drumroll before it flips over. */
+function useSuspense(id: string | null): boolean {
+  const [held, setHeld] = useState<string | null>(null);
+  const done = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!id || done.current.has(id)) return;
+    done.current.add(id);
+    setHeld(id);
+    sound().play("drumroll");
+    const t = setTimeout(() => setHeld(null), 2600);
+    return () => clearTimeout(t);
+  }, [id]);
+  return !!id && held === id;
+}
+
+/** The score counts up or down to its new value, with the change flashed beside it. */
+function CountingScore({ score }: { score: number }) {
+  const shown = useAnimatedNumber(score, 1400);
+  const delta = useDelta(score);
+  return (
+    <span className="relative inline-flex items-baseline gap-[1.5vmin]">
+      <span className={`money ${shown < 0 ? "!text-red-400" : ""}`}>{formatScore(shown)}</span>
+      {delta && (
+        <span key={delta.key} className={`anim-pop font-sans text-[3vmin] font-black ${delta.amount > 0 ? "text-green-400" : "text-red-400"}`}>
+          {formatDelta(delta.amount)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Everyone in Final as a bar race: bars slide to their new length as each wager lands. */
+function FinalStandings({ view, highlight }: { view: GameView; highlight: string }) {
+  const f = view.final!;
+  const ids = f.order.length ? f.order : f.eligible;
+  if (ids.length < 2) return null;
+  const scores = ids.map((id) => view.scores[id] ?? 0);
+  const max = Math.max(1, ...scores.map((s) => Math.abs(s)));
+  const ranked = [...ids].sort((a, b) => (view.scores[b] ?? 0) - (view.scores[a] ?? 0));
+  return (
+    <div className="flex w-[min(80vw,110vh)] flex-col gap-[0.7vmin]" aria-label="Final standings">
+      {ranked.map((id) => {
+        const score = view.scores[id] ?? 0;
+        const color = contestants(view).find((c) => c.id === id)?.color ?? "var(--gold)";
+        return (
+          <div key={id} className={`flex items-center gap-[1.2vmin] text-[2.2vmin] ${id === highlight ? "font-bold" : "opacity-80"}`}>
+            <span className="w-[22vmin] truncate text-right">{contestantName(view, id)}</span>
+            <div className="h-[2.4vmin] flex-1 overflow-hidden rounded-full bg-black/35">
+              <div
+                className="h-full rounded-full transition-[width] duration-[1400ms] ease-out"
+                style={{ width: `${(Math.max(0, score) / max) * 100}%`, background: score < 0 ? "#f87171" : color }}
+              />
+            </div>
+            <span className={`money w-[14vmin] text-left tabular-nums ${score < 0 ? "!text-red-400" : ""}`}>{formatScore(score)}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }

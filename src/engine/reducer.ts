@@ -57,6 +57,7 @@ export function initialState(setup: Setup): GameState {
     bannedNames: [],
     scoreEvents: [],
     buzzStats: {},
+    reactions: {},
     startingAt: null,
     audiencePicks: {},
     startedAt: null,
@@ -294,6 +295,13 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!s.settings.allowRebuzz && c.attempted.includes(contestant)) return false;
       if (c.buzzes.some((b) => b.playerId === a.playerId)) return false;
       c.buzzes.push({ playerId: a.playerId, at });
+      if (c.openedAt !== null) {
+        const ms = Math.max(0, at - c.openedAt);
+        const r = ((s.reactions ??= {})[a.playerId] ??= { buzzes: 0, totalMs: 0, fastestMs: ms });
+        r.buzzes++;
+        r.totalMs += ms;
+        r.fastestMs = Math.min(r.fastestMs, ms);
+      }
       if (c.stage === "open") {
         c.stage = "answering";
         c.answering = a.playerId;

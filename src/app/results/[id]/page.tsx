@@ -77,6 +77,43 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
           </section>
         )}
 
+        {res.speed.length > 0 && (
+          <section>
+            <h2 className="mb-2 text-lg font-semibold">Buzzer speed</h2>
+            <div className="card overflow-x-auto !p-0">
+              <table className="w-full min-w-[480px] text-sm">
+                <thead className="bg-panel-2 text-left text-white/60">
+                  <tr>
+                    <th className="px-3 py-2">Player</th>
+                    <th className="px-3 py-2 text-right">Fastest</th>
+                    <th className="px-3 py-2 text-right">Average</th>
+                    <th className="px-3 py-2 text-right">Buzzes</th>
+                    <th className="px-3 py-2 text-right">Won the race</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {res.speed.map((p, i) => {
+                    const fastestOverall = Math.min(...res.speed.map((x) => x.fastestMs));
+                    return (
+                      <tr key={p.id} className="border-t border-line">
+                        <td className="px-3 py-2 font-semibold">
+                          {i === 0 && "⚡ "}
+                          {p.name}
+                        </td>
+                        <td className={`px-3 py-2 text-right tabular-nums ${p.fastestMs === fastestOverall ? "font-bold text-gold" : ""}`}>{p.fastestMs} ms</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{p.averageMs} ms</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-white/70">{p.buzzes}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-white/70">{p.wins}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-1 text-xs text-white/40">Time from the buzzers opening to the press, corrected for each phone&apos;s connection lag.</p>
+          </section>
+        )}
+
         {clueRows.length > 0 && (
           <section className="card overflow-x-auto !p-0">
             <table className="w-full min-w-[640px] text-sm">

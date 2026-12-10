@@ -160,6 +160,13 @@ export interface BuzzStat {
   fastestMs: number;
 }
 
+/** Every accepted buzz a player made after the buzzers opened, won or not (for the results page). */
+export interface ReactionStat {
+  buzzes: number;
+  totalMs: number;
+  fastestMs: number;
+}
+
 export type FinalStage = "category" | "clue" | "writing" | "closed" | "reveal" | "done";
 
 export interface FinalState {
@@ -204,6 +211,8 @@ export interface GameState {
   bannedNames: string[];
   scoreEvents: ScoreEvent[];
   buzzStats: Record<string, BuzzStat>;
+  /** Optional: games saved before it existed have none until their log is replayed. */
+  reactions?: Record<string, ReactionStat>;
   /** Lobby countdown: when the game will start by itself (null = not counting down). */
   startingAt: number | null;
   /** audience member id -> the contestant they are cheering for */

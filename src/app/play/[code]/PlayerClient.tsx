@@ -911,6 +911,23 @@ function CluePhoto({ media }: { media: Media | null | undefined }) {
   return <MediaView media={media} className="mx-auto mt-2 max-h-40 rounded" />;
 }
 
+/** "⚡ 257 ms · 2nd of 4": how fast you pressed after the buzzers opened, and your place. */
+function MyBuzzTime({ view }: { view: GameView }) {
+  const c = view.clue;
+  const me = view.me?.playerId;
+  if (!c || c.openedAt === null || !me) return null;
+  const ranked = [...c.buzzes].sort((a, b) => a.at - b.at);
+  const place = ranked.findIndex((b) => b.playerId === me);
+  if (place < 0) return null;
+  const ms = Math.max(0, ranked[place].at - c.openedAt);
+  return (
+    <div className={`anim-pop self-center rounded-full px-4 py-1.5 text-sm font-semibold tabular-nums ${place === 0 ? "bg-gold text-black" : "bg-white/10 text-white"}`}>
+      ⚡ {ms} ms · {ordinal(place + 1)}
+      {ranked.length > 1 && ` of ${ranked.length}`}
+    </div>
+  );
+}
+
 function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now: () => number; onFlash: (s: string) => void }) {
   const me = view.me!;
   const c = view.clue;
@@ -954,6 +971,8 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
   let label = "Waiting for a clue…";
   let tone = "bg-neutral-700 text-white/50";
   let enabled = false;
+  let sub: string | null = null;
+  const myBuzz = !!c && c.buzzes.some((b) => b.playerId === me.playerId);
   if (view.paused) label = "Paused";
   else if (c?.dailyDouble) label = `Daily Double for ${contestantName(view, c.dailyDouble.contestantId)}`;
   else if (c) {
@@ -964,6 +983,14 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
     } else if (answeringOther) {
       label = `Locked — ${playerName(view, c.answering)} buzzed in`;
       tone = "bg-neutral-800 text-white/60";
+      // Still let them press, only to log their time for the TV and the results: the server
+      // never hands the clue to a late press (a wrong answer starts a fresh race).
+      if (!myBuzz && !attempted && c.openedAt !== null) {
+        label = `${playerName(view, c.answering)} was first`;
+        sub = "Tap anyway to log your time";
+        tone = "bg-neutral-700 text-white/80";
+        enabled = true;
+      }
     } else if (attempted) label = "You already answered this one";
     else if (locked) {
       label = "Too early — locked";
@@ -991,6 +1018,7 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
         </div>
       )}
       {view.timer && c?.answering && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}
+      <MyBuzzTime view={view} />
       {/* Nothing to press once the answer is out: show the standings instead of a dead button. */}
       {c?.stage === "revealed" && !c.dailyDouble ? <BetweenClues view={view} /> : (
       <button
@@ -1007,7 +1035,10 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
         onContextMenu={(e) => e.preventDefault()}
         className={`flex min-h-[50vh] flex-1 items-center justify-center rounded-[2rem] border-4 border-black/25 text-center text-4xl font-black uppercase transition-transform duration-75 select-none [touch-action:manipulation] [-webkit-touch-callout:none] ${tone} ${pressed ? "translate-y-1 scale-[0.97] shadow-none" : "shadow-[inset_0_-0.7rem_0_rgba(0,0,0,0.28),inset_0_0.35rem_0_rgba(255,255,255,0.16)]"}`}
       >
-        <span className="px-6">{label}</span>
+        <span className="px-6">
+          {label}
+          {sub && <span className="mt-2 block text-base font-semibold normal-case text-white/60">{sub}</span>}
+        </span>
       </button>
       )}
     </div>
