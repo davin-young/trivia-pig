@@ -6,6 +6,7 @@ import { prisma } from "@/server/db";
 import { requireUser } from "@/server/session";
 import { visibleOwnerIds } from "@/server/access";
 import { boardSummary } from "@/server/boards";
+import { boardProblems } from "@/shared/boardCheck";
 import { gameSummary } from "@/server/gameAccess";
 
 export const metadata = { title: "Dashboard" };
@@ -66,6 +67,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const folders = [...new Set(facets.map((b) => b.folder).filter(Boolean))].sort();
   const rematch = rematchGame && gameOwners.includes(rematchGame.ownerId) ? rematchGame : null;
   const list = boards.map(boardSummary);
+  const problems = new Map(tab === "ACTIVE" ? boards.map((b) => [b.id, boardProblems(b.content)]) : []);
 
   const href = (patch: Partial<Search>) => {
     const next = { ...sp, ...patch };
@@ -215,7 +217,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                   <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
                     {tab === "ACTIVE" && (
                       <>
-                        <StartGameButton boardId={b.id} rematchOf={rematch?.id} label={rematch ? "🔁 Rematch with this" : "▶ Start game"} />
+                        <StartGameButton boardId={b.id} problems={problems.get(b.id)} rematchOf={rematch?.id} label={rematch ? "🔁 Rematch with this" : "▶ Start game"} />
                         <Link className="btn-ghost !px-3 !py-1.5 text-sm" href={`/boards/${b.id}/edit`}>Edit</Link>
                         <Link className="btn-ghost !px-3 !py-1.5 text-sm" href={`/boards/${b.id}/practice`} title="Play this board alone against the clock">Practice</Link>
                         <ActionButton url={`/api/boards/${b.id}/duplicate`}>Duplicate</ActionButton>

@@ -18,8 +18,8 @@ import {
 import { ClueEditor } from "./ClueEditor";
 import { MediaPicker, uploadFile } from "./MediaPicker";
 import { BulkPasteDialog, DetailsDialog, ImportBoardButton, ImportCategoryDialog, ShareDialog, VersionsDialog, type BoardMeta } from "./dialogs";
-import { ChecklistDialog, PhoneRound, ThemeDialog, useNarrow } from "./extras";
-import { checkBoard, type BoardIssue } from "@/shared/boardCheck";
+import { ChecklistDialog, PhoneRound, ThemeDialog, useMissingMedia, useNarrow } from "./extras";
+import { checkBoard, uploadedMedia, type BoardIssue } from "@/shared/boardCheck";
 import { themeVars } from "@/shared/theme";
 
 export interface EditorBoard {
@@ -359,7 +359,8 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
     router.push(`/host/${data.code}`);
   }
 
-  const issues = checkBoard(content);
+  const missingMedia = useMissingMedia(uploadedMedia(content));
+  const issues = checkBoard(content, { missingMedia });
 
   /** Go to the cell (or field) an issue points at. */
   function jump(at: BoardIssue["at"]) {

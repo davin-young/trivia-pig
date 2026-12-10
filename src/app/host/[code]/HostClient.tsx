@@ -8,6 +8,7 @@ import { sound } from "@/client/sound";
 import type { GameView } from "@/engine/views";
 import type { FxEvent, HostIntent, PresenceView } from "@/shared/protocol";
 import { ConnBanner, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
+import { BoardCheckNotice } from "@/components/builder/BoardCheckNotice";
 import { MainPane } from "./main";
 import { DevicesPanel, DisplayPanel, HistoryPanel, PlayersPanel, SettingsPanel, SoundPanel } from "./panels";
 
@@ -45,7 +46,18 @@ export function useHost(): HostCtx {
 
 type Panel = "players" | "display" | "sound" | "settings" | "history" | "devices" | null;
 
-export default function HostClient({ code, gameId, role }: { code: string; gameId: string; role: string }) {
+export default function HostClient({
+  code,
+  gameId,
+  role,
+  boardCheck,
+}: {
+  code: string;
+  gameId: string;
+  role: string;
+  /** Board check problems, worked out when the page loaded in the lobby. */
+  boardCheck?: { problems: string[]; boardId: string | null };
+}) {
   // Game sounds normally come from the big screen. When no display is connected (testing, or
   // a small game around one laptop) this device plays them instead, unless turned off here.
   const live = useRef<{ view: GameView | null; presence: PresenceView | null }>({ view: null, presence: null });
@@ -147,6 +159,14 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
         {mobileTab === "game" && <ScoreStrip onOpen={() => setMobileTab("scores")} />}
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <section className={`min-h-0 flex-1 overflow-y-auto p-3 ${mobileTab === "game" ? "" : "max-md:hidden"}`}>
+            {view.phase === "lobby" && boardCheck && (
+              <BoardCheckNotice
+                className="mb-3"
+                problems={boardCheck.problems}
+                boardId={boardCheck.boardId}
+                note="This game already has its copy of the board: fixes apply to the next game you start from it."
+              />
+            )}
             <MainPane />
           </section>
           <aside
