@@ -17,6 +17,7 @@ import { fetchProfile, linkSeat, saveProfile, setRemembering, wantsRemembering }
 import { REACTIONS, type MiniView } from "@/shared/protocol";
 import { MiniPad } from "@/components/minigames/MiniPad";
 import { PARTY_KINDS } from "@/shared/minigames";
+import { DdWagerCard, VoteCard, WagerSlider } from "./extras";
 
 export default function PlayerClient({ code }: { code: string }) {
   const [kicked, setKicked] = useState<string | null>(null);
@@ -198,6 +199,26 @@ function usePhoneSounds(view: GameView | null) {
     if (clueKey) phoneSound(clueKey.endsWith(":dd") ? "dailyDouble" : "clueOpen");
   }, [clueKey]);
 
+  // Steal chance, your turn to judge, and a hot streak.
+  const stealKey = c?.steal && me?.canBuzz ? c.id : null;
+  useEffect(() => {
+    if (stealKey) {
+      phoneSound("steal");
+      haptic([60, 40, 60]);
+    }
+  }, [stealKey]);
+  const voteKey = view?.vote?.canVote ? `${view.vote.kind}:${view.vote.contestantId}:${view.vote.endsAt}` : null;
+  useEffect(() => {
+    if (voteKey) {
+      phoneSound("vote");
+      haptic([40, 60, 40]);
+    }
+  }, [voteKey]);
+  const myStreak = view?.streaks[me?.contestantId ?? ""] ?? 0;
+  useEffect(() => {
+    if (myStreak >= 3) phoneSound("streak", myStreak);
+  }, [myStreak]);
+
   // You won the buzz: answer now.
   const myTurn = !!c && !!me && c.answering === me.playerId;
   useEffect(() => {
@@ -246,7 +267,7 @@ function ScoreToast({ score, streak }: { score: number; streak: number }) {
  * Between clues there is nothing to press, so show the things players ask out loud:
  * where am I, who is ahead, and whose turn is it to pick.
  */
-function BetweenClues({ view }: { view: GameView }) {
+function BetweenClues({ view, emit }: { view: GameView; emit?: Emit }) {
   const me = view.me!;
   const ranked = [...contestants(view)].sort((a, b) => (view.scores[b.id] ?? 0) - (view.scores[a.id] ?? 0));
   const scoreOf = (id: string) => view.scores[id] ?? 0;
@@ -264,6 +285,8 @@ function BetweenClues({ view }: { view: GameView }) {
   const top = ranked.slice(0, 5);
   const rows = top.some((c) => c.id === me.contestantId) || !me.contestantId ? top : [...top.slice(0, 4), ranked.find((c) => c.id === me.contestantId)!];
   const [tab, setTab] = usePhoneTab();
+  const canPick = myPick && view.settings.autoHost && !!emit && !view.paused && !view.roundComplete;
+  const pick = canPick ? (clueId: string) => void emit!("player:pick", { clueId }) : undefined;
   return (
     <div className="flex flex-1 flex-col gap-3">
       {view.paused ? (
@@ -274,7 +297,7 @@ function BetweenClues({ view }: { view: GameView }) {
         <div className="anim-pop rounded-2xl bg-gold p-4 text-center text-black">
           <div className="text-3xl">🎯</div>
           <div className="text-2xl font-black">Your pick!</div>
-          <div className="text-sm font-medium">Call out a category and an amount.</div>
+          <div className="text-sm font-medium">{canPick ? "Tap a clue below." : "Call out a category and an amount."}</div>
         </div>
       ) : (
         <div className="card text-center text-white/70">{view.controlId ? `${contestantName(view, view.controlId)} picks the next clue.` : view.clue ? "Next clue coming up…" : "Waiting for the next clue…"}</div>
@@ -288,7 +311,7 @@ function BetweenClues({ view }: { view: GameView }) {
           ))}
         </div>
       )}
-      {view.board && tab === "board" ? <PhoneBoard view={view} /> : (
+      {view.board && (tab === "board" || canPick) ? <PhoneBoard view={view} onPick={pick} /> : (
       <>
       {standing && (
         <div className="text-center">
@@ -345,7 +368,7 @@ function usePhoneTab(): [PhoneTab, (t: PhoneTab) => void] {
  * reads without zooming or scrolling sideways. Clues that are gone are struck out. For players
  * who cannot see the big screen (playing over a call) or just want to plan their next pick.
  */
-function PhoneBoard({ view }: { view: GameView }) {
+function PhoneBoard({ view, onPick }: { view: GameView; onPick?: (clueId: string) => void }) {
   const board = view.board;
   if (!board) return null;
   const playable = board.categories.flatMap((cat) => cat.clues).filter((q) => q.playable);
@@ -365,6 +388,10 @@ function PhoneBoard({ view }: { view: GameView }) {
               {cat.clues.map((q) =>
                 !q.playable ? (
                   <span key={q.id} />
+                ) : onPick && !q.used ? (
+                  <button key={q.id} type="button" onClick={() => onPick(q.id)} className="money rounded-md bg-[var(--board-deep)] py-3 text-center text-base tabular-nums ring-1 ring-gold/60 active:scale-95">
+                    {formatScore(q.value)}
+                  </button>
                 ) : (
                   <span key={q.id} aria-label={`${formatScore(q.value)}${q.used ? ", played" : ""}`} className={`money rounded-md bg-[var(--board-deep)] py-1.5 text-center text-sm tabular-nums ${q.used ? "line-through opacity-25" : ""}`}>
                     {formatScore(q.value)}
@@ -702,16 +729,21 @@ function PlayerStage({ view, mini, emit, now, onFlash }: { view: GameView; mini:
     view.phase === "finished" ||
     (view.phase === "clue" && view.clue?.stage === "revealed") ||
     (view.phase === "final" && ["closed", "reveal", "done"].includes(view.final?.stage ?? ""));
+  const c = view.clue;
+  const myDdWager = !!c?.dailyDouble && c.dailyDouble.wager === null && view.settings.autoHost && !!view.me?.contestantId && c.dailyDouble.contestantId === view.me.contestantId;
   return (
     <>
-      {view.phase === "final" ? (
+      {view.vote && <VoteCard key={`${view.vote.kind}:${view.vote.contestantId}:${view.vote.endsAt}`} view={view} emit={emit} now={now} />}
+      {myDdWager ? (
+        <DdWagerCard key={c!.id} view={view} emit={emit} />
+      ) : view.phase === "final" ? (
         <FinalPlayer view={view} emit={emit} now={now} />
       ) : view.phase === "finished" ? (
         <Finished view={view} />
       ) : view.clue?.allPlay ? (
         <AllPlayPlayer key={view.clue.id} view={view} emit={emit} now={now} />
       ) : view.phase === "board" && !view.clue ? (
-        <BetweenClues view={view} />
+        <BetweenClues view={view} emit={emit} />
       ) : (
         <Buzzer view={view} emit={emit} now={now} onFlash={onFlash} />
       )}
@@ -1081,8 +1113,9 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
       label = "Too early — locked";
       tone = "bg-red-900 text-white/70";
     } else if (c.stage === "open") {
-      label = "BUZZ!";
-      tone = "bg-red-600 text-white anim-buzz-ready";
+      label = c.steal ? "STEAL!" : "BUZZ!";
+      if (c.steal) sub = "They got it wrong. Buzz to steal it";
+      tone = c.steal ? "bg-orange-500 text-black anim-buzz-ready" : "bg-red-600 text-white anim-buzz-ready";
       enabled = true;
     } else {
       label = "Get ready…";
@@ -1103,7 +1136,7 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
           <CluePhoto media={c.stage === "revealed" ? (c.answerMedia ?? c.media) : c.media} />
         </div>
       )}
-      {view.timer && c?.answering && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}
+      {view.timer && (c?.answering || c?.steal) && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}
       <MyBuzzTime view={view} />
       {/* Nothing to press once the answer is out: show the standings instead of a dead button. */}
       {c?.stage === "revealed" && !c.dailyDouble ? <BetweenClues view={view} /> : (
@@ -1189,26 +1222,14 @@ function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () 
           <div className="text-sm uppercase text-white/60">Final Jeopardy category</div>
           <div className="cat-text mt-1 text-3xl">{f.category}</div>
         </div>
-        <label className="flex flex-col gap-1">
-          <span className="text-white/70">Your wager (0 – ${me.finalMaxWager.toLocaleString()})</span>
-          <input
-            className="input text-center font-[family-name:var(--f-display)] text-4xl"
-            inputMode="numeric"
-            value={wager}
-            onChange={(e) => setWager(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
-            placeholder="0"
-          />
-        </label>
-        <div className="flex gap-2">
-          <button className="btn-ghost flex-1" onClick={() => setWager(String(me.finalMaxWager))}>All in</button>
-          <button className="btn-ghost flex-1" onClick={() => setWager("0")}>Nothing</button>
-        </div>
+        <div className="text-center text-white/70">Your wager (0 – ${me.finalMaxWager.toLocaleString()})</div>
+        <WagerSlider max={me.finalMaxWager} value={Math.min(Number(wager) || 0, me.finalMaxWager)} onChange={(v) => setWager(String(v))} />
         {msg && <div className="text-red-300">{msg}</div>}
         <button
           className="btn-primary py-4 text-xl"
-          disabled={wager === "" || Number(wager) > me.finalMaxWager}
+          disabled={Number(wager || 0) > me.finalMaxWager}
           onClick={async () => {
-            const r = await emit("player:finalWager", { amount: Number(wager) });
+            const r = await emit("player:finalWager", { amount: Number(wager || 0) });
             setMsg(r.ok ? null : r.error);
           }}
         >

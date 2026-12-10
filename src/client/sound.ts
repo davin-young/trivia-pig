@@ -153,6 +153,20 @@ class SoundEngine {
         this.tone(n(16), t, 0.06, { type: "sine", gain: 0.2 });
         this.tone(n(23), t + 0.05, 0.12, { type: "sine", gain: 0.18 });
         break;
+      case "steal": // a wrong answer: everyone else can steal it. A quick rising two-tone siren.
+        [0, 0.2].forEach((d) => {
+          this.tone(n(12), t + d, 0.18, { type: "square", gain: 0.13, glideTo: n(19) });
+          this.tone(n(19), t + d + 0.09, 0.1, { type: "triangle", gain: 0.1 });
+        });
+        break;
+      case "vote": // your turn to judge: a curious "hm?" up-tick
+        this.tone(n(16), t, 0.12, { type: "sine", gain: 0.18 });
+        this.tone(n(21), t + 0.12, 0.22, { type: "sine", gain: 0.18, glideTo: n(23) });
+        break;
+      case "streak": // on fire: a whoosh and a climbing arpeggio that gets longer with the streak
+        this.noise(t, 0.45, { filter: "bandpass", freq: 300, freqTo: 4000, q: 1.5, gain: 0.1 });
+        for (let i = 0; i < Math.min(7, 2 + (arg ?? 3)); i++) this.tone(n(19 + i * 3), t + 0.08 + i * 0.05, 0.14, { type: "triangle", gain: 0.12 });
+        break;
       case "phoneOpen": // the phone's own "buzzers are open" alert: three quick, bright pings
         [0, 0.11, 0.22].forEach((d, i) => this.tone(n(24 + i * 5), t + d, 0.12, { type: "square", gain: 0.16 }));
         break;
