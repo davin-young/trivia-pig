@@ -96,6 +96,19 @@ describe("buzzer ordering", () => {
     expect(g.state.clue?.buzzes.map((b) => b.playerId)).toEqual(["c", "a", "b"]);
   });
 
+  it("records every buzzer's reaction time, not only the winner's", () => {
+    const { g, host, player, clue, now } = withPlayers();
+    host({ type: "clue/open", clueId: clue(0, 0, 0) });
+    host({ type: "buzzers/unlock" });
+    const opened = now();
+    player({ type: "player/buzz", playerId: "c" }, opened + 150);
+    player({ type: "player/buzz", playerId: "a" }, opened + 240);
+    expect(g.state.reactions?.c).toEqual({ buzzes: 1, totalMs: 150, fastestMs: 150 });
+    expect(g.state.reactions?.a).toEqual({ buzzes: 1, totalMs: 240, fastestMs: 240 });
+    expect(g.state.reactions?.b).toBeUndefined();
+    expect(g.state.buzzStats.a).toBeUndefined(); // the awards still count only wins
+  });
+
   it("buzzes before unlock are rejected and trigger an early-buzz lockout", () => {
     const { g, host, player, clue, now } = withPlayers({ earlyBuzzLockoutMs: 500 });
     host({ type: "clue/open", clueId: clue(0, 0, 0) });
