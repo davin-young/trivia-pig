@@ -16,7 +16,8 @@ export const metadata: Metadata = {
   description: DESCRIPTION,
   applicationName: APP_NAME,
   keywords: ["trivia game", "quiz show game", "trivia night", "game night", "phone buzzer", "buzzer app", "classroom quiz", "self-hosted", "open source"],
-  icons: { icon: "/favicon.svg" },
+  // apple: the PNG from app/apple-icon.tsx (iOS ignores SVG icons on the Home Screen).
+  icons: { icon: "/favicon.svg", apple: "/apple-icon" },
   openGraph: { type: "website", siteName: APP_NAME, title: SITE_TITLE, description: DESCRIPTION, locale: "en_US" },
   twitter: { card: "summary_large_image", title: SITE_TITLE, description: DESCRIPTION },
   robots: { index: true, follow: true },

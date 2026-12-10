@@ -17,6 +17,7 @@ import { LobbyGames } from "./lobbyGames";
 import type { LobbyGameKind, TapInput, TapResult } from "@/shared/minigames";
 import { logEvent } from "./log";
 import { serverSteps, type Slot } from "./autoHost";
+import { PushAlerts } from "./push";
 
 export interface SocketData {
   role: "display" | "host" | "player";
@@ -75,6 +76,8 @@ export class LiveGame {
   /** Stands in for "last seen" for players who have not connected since this process loaded the game. */
   private loadedAt = gameNow();
   private buzzTimer: NodeJS.Timeout | null = null;
+  /** Lock-screen alerts for players whose phone is away (see push.ts). */
+  readonly push: PushAlerts;
 
   constructor(
     public readonly id: string,
@@ -84,7 +87,9 @@ export class LiveGame {
     public title: string,
     public history: GameHistory,
     private manager: GameManager,
-  ) {}
+  ) {
+    this.push = new PushAlerts(code);
+  }
 
   get state() {
     return this.history.state;
@@ -174,6 +179,7 @@ export class LiveGame {
       this.broadcastMini();
     }
     if (action?.type === "settings/update" && !this.state.settings.spectators) this.dropSpectators();
+    this.push.notify(this.state, new Set([...this.sockets.values()].map((s) => s.data.playerId)));
   }
 
   /** Server-driven follow-ups: "nobody got it" returns to the board; Final closes when time's up. */
