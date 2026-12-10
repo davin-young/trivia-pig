@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { LOBBY_GAMES } from "./minigames";
 import { drawingSchema } from "./strokes";
-import { settingsSchema } from "@/engine/types";
+import { settingsPatchSchema, settingsSchema } from "@/engine/types";
 
 /**
  * Every socket message is validated against these schemas.
@@ -27,7 +27,7 @@ export const REACTIONS = ["👏", "😂", "🔥", "😱", "🤔", "💀", "🎉"
 export const BOT_NAMES = ["Botty McBuzz", "Ada Bot", "Sir Buzzalot", "Robo Trebek", "Quizzy", "Beep Boop", "Dot Matrix", "Captain Clue"];
 
 export const hostIntentSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("settings/update"), settings: settingsSchema.partial().extend({ sound: settingsSchema.shape.sound.unwrap().partial().optional() }) }),
+  z.object({ type: z.literal("settings/update"), settings: settingsPatchSchema }),
   z.object({ type: z.literal("lobby/lock"), locked: z.boolean() }),
   z.object({ type: z.literal("player/rename"), playerId: id, name: z.string().min(1).max(40) }),
   z.object({ type: z.literal("player/resetSignature"), playerId: id }),

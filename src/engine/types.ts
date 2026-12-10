@@ -80,6 +80,22 @@ export const settingsSchema = z.object({
 export type Settings = z.infer<typeof settingsSchema>;
 export const DEFAULT_SETTINGS: Settings = settingsSchema.parse({});
 
+/** The same fields, all optional and with no defaults: zod 4's .partial() still fills in defaults. */
+function withoutDefaults<T extends z.ZodRawShape>(shape: T) {
+  const out: Record<string, z.ZodType> = {};
+  for (const [k, v] of Object.entries(shape)) out[k] = ((v instanceof z.ZodDefault ? v.unwrap() : v) as z.ZodType).optional();
+  return out as { [K in keyof T]: z.ZodOptional<T[K] extends z.ZodDefault<infer I> ? I : T[K]> };
+}
+
+/**
+ * A change to some settings. Only the fields sent are present after parsing, so changing one
+ * setting (or starting a game with a few) never resets the others to their defaults.
+ */
+export const settingsPatchSchema = z.object({
+  ...withoutDefaults(settingsSchema.shape),
+  sound: z.object(withoutDefaults(settingsSchema.shape.sound.unwrap().shape)).optional(),
+});
+
 export interface Setup {
   board: BoardContent;
   settings: Settings;

@@ -76,7 +76,7 @@ export function StreakCallout({ view }: { view: GameView }) {
   }, [view]);
   if (!shout) return null;
   return (
-    <div key={shout.key} className="anim-name-in pointer-events-none fixed left-1/2 top-[40vh] z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-gradient-to-r from-orange-600 to-red-600 px-[3vmin] py-[1vmin] text-[3.4vmin] font-black text-white shadow-2xl" role="status">
+    <div key={shout.key} className="anim-name-in pointer-events-none fixed left-1/2 top-[18vh] z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-gradient-to-r from-orange-600 to-red-600 px-[3vmin] py-[1vmin] text-[3.4vmin] font-black text-white shadow-2xl" role="status">
       {shout.text}
     </div>
   );

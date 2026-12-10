@@ -748,7 +748,7 @@ function PlayerStage({ view, mini, emit, now, onFlash }: { view: GameView; mini:
         <AllPlayPlayer key={view.clue.id} view={view} emit={emit} now={now} />
       ) : view.phase === "board" && !view.clue ? (
         <BetweenClues view={view} emit={emit} />
-      ) : (
+      ) : view.vote?.canVote ? null : (
         <Buzzer view={view} emit={emit} now={now} onFlash={onFlash} />
       )}
       {view.settings.reactions && quiet && <ReactionBar emit={emit} />}
@@ -1160,7 +1160,7 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
       >
         <span className="px-6">
           {label}
-          {sub && <span className="mt-2 block text-base font-semibold normal-case text-white/60">{sub}</span>}
+          {sub && <span className="mt-2 block text-base font-semibold normal-case opacity-75">{sub}</span>}
         </span>
       </button>
       )}

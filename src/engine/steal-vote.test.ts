@@ -172,3 +172,15 @@ describe("auto-host", () => {
     expect(serverSteps(g.state, everyone, now()).vote!.action()).toEqual({ type: "final/judge", contestantId: "a", correct: true });
   });
 });
+
+describe("settings changes", () => {
+  it("only change the fields that were sent (zod 4 partial would fill in every default)", async () => {
+    const { hostIntentSchema } = await import("@/shared/protocol");
+    const r = hostIntentSchema.parse({ type: "settings/update", settings: { judging: "vote", sound: { muted: true } } });
+    expect(r).toEqual({ type: "settings/update", settings: { judging: "vote", sound: { muted: true } } });
+    const { g, host } = setup({ autoHost: true, answerTimerSec: 12 });
+    host(r as GameAction);
+    expect(g.state.settings).toMatchObject({ autoHost: true, answerTimerSec: 12, judging: "vote" });
+    expect(g.state.settings.sound.master).toBe(DEFAULT_SETTINGS.sound.master);
+  });
+});
