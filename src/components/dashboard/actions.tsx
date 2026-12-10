@@ -336,3 +336,25 @@ export function CopyButton({ text, label = "Copy link" }: { text: string; label?
     </button>
   );
 }
+
+/** Copy someone else's board into your own account and open the copy in the editor. */
+export function CopyToMineButton({ boardId, className = "btn-ghost !px-3 !py-1.5 text-sm" }: { boardId: string; className?: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className={className}
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        const r = await call(`/api/boards/${boardId}/duplicate`, "POST");
+        setBusy(false);
+        if (!r.ok || typeof r.data.id !== "string") return alertError(r.data.error);
+        router.push(`/boards/${r.data.id}/edit`);
+      }}
+    >
+      {busy ? "Copying…" : "Copy to mine"}
+    </button>
+  );
+}

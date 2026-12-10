@@ -11,12 +11,13 @@ import {
   newId,
   normalizeRound,
   type BoardContent,
+  type Category,
   type Clue,
   type Round,
 } from "@/shared/board";
 import { ClueEditor } from "./ClueEditor";
 import { MediaPicker, uploadFile } from "./MediaPicker";
-import { BulkPasteDialog, DetailsDialog, ImportBoardButton, ShareDialog, VersionsDialog, type BoardMeta } from "./dialogs";
+import { BulkPasteDialog, DetailsDialog, ImportBoardButton, ImportCategoryDialog, ShareDialog, VersionsDialog, type BoardMeta } from "./dialogs";
 import { ChecklistDialog, PhoneRound, ThemeDialog, useNarrow } from "./extras";
 import { checkBoard, type BoardIssue } from "@/shared/boardCheck";
 import { themeVars } from "@/shared/theme";
@@ -66,7 +67,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
   const [meta, setMeta] = useState<BoardMeta>({ title: board.title, description: board.description, tags: board.tags, folder: board.folder });
   const [tab, setTab] = useState<Tab>(board.content.rounds.length ? 0 : "final");
   const [editing, setEditing] = useState<{ c: number; r: number } | null>(null);
-  const [dialog, setDialog] = useState<"bulk" | "details" | "share" | "versions" | "theme" | "check" | "check-play" | null>(null);
+  const [dialog, setDialog] = useState<"bulk" | "details" | "share" | "versions" | "theme" | "check" | "check-play" | "category" | null>(null);
   const narrow = useNarrow();
   const [phoneCat, setPhoneCat] = useState(0);
   const [status, setStatus] = useState<SaveStatus>("saved");
@@ -262,6 +263,16 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
     });
   }
 
+  /** A category copied from another board: its clues fill this round's rows top to bottom. */
+  function addCopiedCategory(cat: Category) {
+    if (typeof tab !== "number" || !round || round.categories.length >= MAX_COLS) return;
+    mutate((d) => {
+      const r = d.rounds[tab as number];
+      r.categories.push({ ...cat, clues: r.values.map((_, i) => cat.clues[i] ?? emptyClue()) });
+    });
+    setDialog(null);
+  }
+
   function removeCategory(c: number) {
     if (typeof tab !== "number" || !round) return;
     const cat = round.categories[c];
@@ -433,6 +444,16 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
         {!guest && (
           <button className="btn-ghost !py-2" onClick={() => setDialog("versions")}>
             🕘 History
+          </button>
+        )}
+        {round && !guest && (
+          <button
+            className="btn-ghost !py-2"
+            onClick={() => setDialog("category")}
+            disabled={round.categories.length >= MAX_COLS}
+            title={round.categories.length >= MAX_COLS ? `A round holds at most ${MAX_COLS} categories` : "Copy a category from one of your boards or your team's"}
+          >
+            📥 Copy a category
           </button>
         )}
         {round && (
@@ -704,6 +725,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
       {dialog === "bulk" && round && typeof tab === "number" && (
         <BulkPasteDialog round={round} onClose={() => setDialog(null)} onApply={(r) => mutate((d) => void (d.rounds[tab] = r))} />
       )}
+      {dialog === "category" && round && <ImportCategoryDialog rows={round.values.length} onApply={addCopiedCategory} onClose={() => setDialog(null)} />}
       {dialog === "theme" && <ThemeDialog theme={content.theme} onChange={(t) => mutate((d) => void (d.theme = t))} onClose={() => setDialog(null)} />}
       {(dialog === "check" || dialog === "check-play") && (
         <ChecklistDialog issues={issues} filled={filled} total={total} aboutToPlay={dialog === "check-play"} onJump={jump} onPlay={() => void startGame(true)} onClose={() => setDialog(null)} />
