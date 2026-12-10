@@ -5,6 +5,7 @@ import Link from "next/link";
 import confetti from "canvas-confetti";
 import { getPlayerToken, setPlayerToken, clearPlayerToken, useGame } from "@/client/useGame";
 import { sound } from "@/client/sound";
+import { haptic } from "@/client/haptics";
 import { useWakeLock } from "@/client/useWakeLock";
 import { DrawingPad } from "@/components/DrawingPad";
 import { Ink } from "@/components/Ink";
@@ -25,7 +26,10 @@ export default function PlayerClient({ code }: { code: string }) {
     role: "player",
     code,
     onFx: (fx) => {
-      if (fx.cue === "earlyBuzz") setFlash("Too early! Locked out for a moment");
+      if (fx.cue === "earlyBuzz") {
+        setFlash("Too early! Locked out for a moment");
+        phoneSound("lockout");
+      }
     },
     onRedirect: (next) => {
       const token = getPlayerToken(code);
@@ -38,13 +42,29 @@ export default function PlayerClient({ code }: { code: string }) {
     },
   });
   useBoardTheme(view?.theme);
+  usePhoneSounds(view);
 
-  // Browsers only allow sound after a tap, so switch audio on with the player's first touch
-  // (joining, drawing their name…). Then the "buzzers are open" alert can play before they ever buzz.
+  // Browsers only allow sound after a tap, so switch audio on with the player's touches (joining,
+  // drawing their name…). Then the "buzzers are open" alert can play before they ever buzz.
+  // Safari counts a tap only when the finger lifts (touchend / click, not touchstart), and iOS
+  // suspends audio again when the page is backgrounded, so keep trying on every tap until it runs.
   useEffect(() => {
-    const unlock = () => void sound().unlock();
-    window.addEventListener("pointerdown", unlock, { once: true, capture: true });
-    return () => window.removeEventListener("pointerdown", unlock, { capture: true });
+    const unlock = () => {
+      if (!sound().unlocked) void sound().unlock();
+    };
+    const events = ["pointerup", "touchend", "click", "keydown"] as const;
+    for (const e of events) window.addEventListener(e, unlock, { capture: true, passive: true });
+    const onShow = () => document.visibilityState === "visible" && unlock();
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      for (const e of events) window.removeEventListener(e, unlock, { capture: true });
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, []);
+  const [soundReady, setSoundReady] = useState(false);
+  useEffect(() => {
+    const t = setInterval(() => setSoundReady(sound().unlocked), 1000);
+    return () => clearInterval(t);
   }, []);
 
   useEffect(() => {
@@ -126,6 +146,9 @@ export default function PlayerClient({ code }: { code: string }) {
       </header>
       <ScoreToast score={view.scores[me.contestantId ?? ""] ?? 0} streak={view.streaks[me.contestantId ?? ""] ?? 0} />
       {flash && <div className="bg-red-600 py-2 text-center font-semibold">{flash}</div>}
+      {!soundReady && view.settings.sound.playerBuzzSound && view.phase !== "finished" && (
+        <div className="bg-[var(--board)] py-2 text-center text-sm font-semibold text-white/90">🔇 Tap anywhere to turn on buzzer sounds</div>
+      )}
       <div className="flex flex-1 flex-col p-4">
         <PlayerStage view={view} mini={mini} emit={emit} now={now} onFlash={setFlash} />
       </div>
@@ -134,6 +157,64 @@ export default function PlayerClient({ code }: { code: string }) {
 }
 
 type Emit = ReturnType<typeof useGame>["emit"];
+
+/** Host setting "sounds on players' own phones"; read by every phone sound below. */
+let phoneSoundsOn = true;
+
+/** Play a sound on this phone, if the host allows phone sounds and the browser has let audio start. */
+function phoneSound(cue: string, arg?: number) {
+  if (phoneSoundsOn && sound().unlocked) sound().play(cue, arg);
+}
+
+/** Sounds for the moments a player should notice without looking at the TV. */
+function usePhoneSounds(view: GameView | null) {
+  const allowed = view?.settings.sound.playerBuzzSound ?? true;
+  useEffect(() => {
+    phoneSoundsOn = allowed;
+  }, [allowed]);
+  const me = view?.me ?? null;
+  const c = view?.clue ?? null;
+  const phase = view?.phase ?? null;
+
+  // You are in the game.
+  const joined = !!me?.contestantId;
+  useEffect(() => {
+    if (joined) phoneSound("join", 3);
+  }, [joined]);
+
+  // The game starts, a new round, Final Jeopardy.
+  const lastPhase = useRef(phase);
+  useEffect(() => {
+    const was = lastPhase.current;
+    lastPhase.current = phase;
+    if (!was || was === phase) return;
+    if (phase === "board" && was === "lobby") phoneSound("boardFill");
+    else if (phase === "final") phoneSound("finalStart");
+  }, [phase]);
+
+  // A clue opens (a Daily Double gets its own fanfare).
+  const clueKey = phase === "clue" && c ? `${c.id}:${c.dailyDouble ? "dd" : "q"}` : null;
+  useEffect(() => {
+    if (clueKey) phoneSound(clueKey.endsWith(":dd") ? "dailyDouble" : "clueOpen");
+  }, [clueKey]);
+
+  // You won the buzz: answer now.
+  const myTurn = !!c && !!me && c.answering === me.playerId;
+  useEffect(() => {
+    if (myTurn) phoneSound("yourTurn");
+  }, [myTurn]);
+
+  // Wager / Final answer locked in.
+  const myId = me?.contestantId ?? "";
+  const wagered = !!view?.final?.hasWager[myId];
+  const answered = !!view?.final?.hasAnswer[myId];
+  useEffect(() => {
+    if (wagered) phoneSound("submit");
+  }, [wagered]);
+  useEffect(() => {
+    if (answered) phoneSound("submit");
+  }, [answered]);
+}
 
 /** Your score in the header: it counts to the new value instead of jumping. */
 function MyScore({ score }: { score: number }) {
@@ -148,7 +229,8 @@ function ScoreToast({ score, streak }: { score: number; streak: number }) {
   const up = (delta?.amount ?? 0) > 0;
   useEffect(() => {
     if (key === undefined) return;
-    navigator.vibrate?.(up ? [40, 50, 90] : [160]);
+    haptic(up ? [40, 50, 90] : [160]);
+    phoneSound(up ? "correct" : "incorrect");
   }, [key, up]);
   if (!delta) return null;
   return (
@@ -922,7 +1004,7 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
     const t = Date.now();
     if (t - lastBuzz.current < 150) return;
     lastBuzz.current = t;
-    navigator.vibrate?.(35);
+    haptic(35);
     if (view.settings.sound.playerBuzzSound) {
       void sound().unlock().then(() => sound().play("buzz", view.players.find((p) => p.id === me.playerId)?.index ?? 0));
     }
@@ -941,14 +1023,17 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
   // A tap in the hand when it is time to act: buzzers just opened, or it is your turn to answer.
   const canPress = !!c && !c.dailyDouble && c.stage === "open" && !c.answering && !attempted && !view.paused;
   const alertSound = view.settings.sound.playerBuzzSound;
+  const [openFlash, setOpenFlash] = useState(0);
   useEffect(() => {
     if (!canPress) return;
-    // Strong enough to feel in a pocket. iPhones ignore vibrate, so they get the sound alone.
-    navigator.vibrate?.([90, 50, 90]);
-    if (alertSound && sound().unlocked) sound().play("phoneOpen");
+    // Strong enough to feel in a pocket (Android), a system tap on iPhone (iOS 18+), the ping,
+    // and a full-screen green flash that every phone can show even when muted.
+    haptic([90, 50, 90]);
+    if (alertSound) phoneSound("phoneOpen");
+    setOpenFlash(Date.now());
   }, [canPress, alertSound]);
   useEffect(() => {
-    if (answeringMe) navigator.vibrate?.([70, 40, 70]);
+    if (answeringMe) haptic([70, 40, 70]);
   }, [answeringMe]);
 
   let label = "Waiting for a clue…";
@@ -981,6 +1066,7 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
 
   return (
     <div className="flex flex-1 flex-col gap-4">
+      {openFlash > 0 && <div key={openFlash} className="anim-open-flash pointer-events-none fixed inset-0 z-40 bg-green-400" aria-hidden />}
       {c && !c.dailyDouble && (
         <div className="rounded-xl bg-[var(--board)] p-3 text-center">
           <div className="text-xs uppercase text-white/60">{c.category} · ${c.value}</div>
@@ -1167,8 +1253,11 @@ function Finished({ view }: { view: GameView }) {
   const place = me.contestantId ? ranked.indexOf(me.contestantId) + 1 : 0;
   const won = place === 1;
   useEffect(() => {
+    phoneSound(won ? "fanfare" : "applause");
+  }, [won]);
+  useEffect(() => {
     if (!won || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    navigator.vibrate?.([60, 60, 60, 60, 200]);
+    haptic([60, 60, 60, 60, 200]);
     void confetti({ particleCount: 140, spread: 80, origin: { y: 0.35 } });
     const t = setTimeout(() => void confetti({ particleCount: 90, spread: 110, origin: { y: 0.5 } }), 700);
     return () => clearTimeout(t);
