@@ -11,6 +11,7 @@ import { TEAM_COLORS, type FxEvent, type MiniView, type PresenceView } from "@/s
 import { MiniScreen } from "@/components/minigames/MiniScreen";
 import { LOBBY_GAME_INFO, PARTY_KINDS } from "@/shared/minigames";
 import { Ink } from "@/components/Ink";
+import { AwayBadge, AwayBanner, PresenceContext, StreakCallout, VoteBanner, useReadAloud } from "./extras";
 import {
   APP_NAME,
   ConnBanner,
@@ -155,8 +156,13 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
 
   return (
     <Shell hideCursor={obs}>
+      <PresenceContext.Provider value={presence}>
+      <ReadAloud view={view} enabled={soundOn && !watching} />
       <ConnBanner status={status} error={error} />
       <Stage view={view} now={now} presence={presence} mini={mini} />
+      {view.vote && (view.phase === "clue" || view.phase === "final") && <VoteBanner key={view.vote.endsAt} view={view} now={now} />}
+      {view.phase !== "lobby" && view.phase !== "finished" && <AwayBanner view={view} />}
+      {view.phase !== "lobby" && <StreakCallout view={view} />}
       {jumpers.length > 0 && view.phase === "clue" && (
         <div className="pointer-events-none fixed inset-x-0 top-[7vmin] z-30 flex flex-col items-center gap-[1vmin]" role="status" aria-live="polite">
           {jumpers.map((j) => (
@@ -212,6 +218,7 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
         />
       )}
       {!obs && <FullscreenButton />}
+      </PresenceContext.Provider>
     </Shell>
   );
 }
@@ -232,7 +239,14 @@ const CAPTIONS: Record<string, string> = {
   finalWager: "[rising tones] Wager",
   gameOver: "[fanfare] Game over",
   announce: "[chime] Announcement",
+  steal: "[siren] Steal! Anyone can buzz",
+  vote: "[tone] Vote on your phones",
 };
+
+function ReadAloud({ view, enabled }: { view: GameView; enabled: boolean }) {
+  useReadAloud(view, enabled);
+  return null;
+}
 
 function Shell({ children, hideCursor }: { children: React.ReactNode; hideCursor?: boolean }) {
   return <main className={`relative h-dvh w-screen select-none overflow-hidden bg-[var(--board-edge)] text-white ${hideCursor ? "cursor-none" : ""}`}>{children}</main>;
@@ -550,7 +564,11 @@ function ClueScreen({ view, now }: { view: GameView; now: () => number }) {
         </>
       )}
       <div className="absolute inset-x-[10vmin] bottom-[3vmin] flex flex-col items-center gap-[1.2vmin]">
-        {c.stage === "open" && !c.allPlay && <div className="anim-open rounded-full bg-green-600/90 px-[2.5vmin] py-[0.6vmin] text-[2.4vmin] font-bold">BUZZERS OPEN</div>}
+        {c.stage === "open" && !c.allPlay && (c.steal ? (
+          <div key="steal" className="anim-open rounded-full bg-orange-500 px-[3vmin] py-[0.8vmin] text-[3.4vmin] font-black text-black">STEAL! Anyone else can buzz</div>
+        ) : (
+          <div className="anim-open rounded-full bg-green-600/90 px-[2.5vmin] py-[0.6vmin] text-[2.4vmin] font-bold">BUZZERS OPEN</div>
+        ))}
         {!c.allPlay && <BuzzTimes view={view} />}
         {answering && c.stage === "answering" && (
           <div key={answering.id} className="anim-name-in cat-text text-[4.2vmin] text-gold drop-shadow-[0_0_2vmin_rgba(255,207,63,0.6)]">
@@ -741,7 +759,7 @@ function PodiumScore({ score, streak }: { score: number; streak: number }) {
     <div className={`money relative grid h-[36%] place-items-center overflow-hidden bg-[var(--board)] text-[3.6vmin] ${shown < 0 ? "!text-red-400" : ""}`}>
       {formatScore(shown)}
       {streak >= 3 && (
-        <span className="absolute right-[0.5vmin] top-[0.2vmin] rounded-full bg-black/45 px-[0.6vmin] font-sans text-[1.7vmin] font-bold text-white" title={`${streak} right in a row`}>
+        <span key={streak} className="anim-pop absolute right-[0.5vmin] top-[0.2vmin] rounded-full bg-black/45 px-[0.6vmin] font-sans text-[1.7vmin] font-bold text-white" title={`${streak} right in a row`}>
           🔥{streak}
         </span>
       )}
@@ -793,6 +811,7 @@ function PodiumRow({ view, list: everyone }: { view: GameView; list: Contestant[
           >
             <PodiumScore score={score} streak={view.streaks[c.id] ?? 0} />
             <div className="relative min-h-0 flex-1 p-[0.5vmin] text-[2.4vmin]">
+              {!isTeam && <AwayBadge playerId={c.id} />}
               {isTeam ? (
                 <div className="flex h-full flex-col items-center justify-center">
                   <div className="cat-text text-[2.6vmin]" style={{ color: c.color }}>{c.name}</div>

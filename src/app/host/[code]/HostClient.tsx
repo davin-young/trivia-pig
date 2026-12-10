@@ -21,6 +21,8 @@ export interface HostCtx {
   gameId: string;
   role: string;
   toast: (msg: string) => void;
+  /** Open one of the side sheets (Devices, Settings…). */
+  openPanel: (p: Exclude<Panel, null>) => void;
 }
 const Ctx = createContext<HostCtx | null>(null);
 
@@ -117,7 +119,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
     );
   }
 
-  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast };
+  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast, openPanel: setPanel };
   const scorekeeper = role === "SCOREKEEPER";
 
   return (

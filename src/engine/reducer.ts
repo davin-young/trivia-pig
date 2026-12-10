@@ -166,6 +166,9 @@ export function readingTimeMs(text: string): number {
   return Math.min(15_000, Math.max(2_000, 1_200 + words * 330));
 }
 
+/** Read-aloud says the category and value first, and a voice is slower than reading. */
+export const READ_ALOUD_EXTRA_MS = 2_500;
+
 function clueInCurrentRound(s: GameState, clueId: string) {
   const found = findClue(s.board, clueId);
   if (!found || found.round !== s.roundIndex) return null;
@@ -558,7 +561,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         fx.push({ cue: "clueOpen" }, { cue: "think" });
         return true;
       }
-      if ((s.settings.autoUnlock || s.settings.autoHost) && !isDD) clue.autoUnlockAt = at + scaled(s, readingTimeMs(found.clue.text));
+      if ((s.settings.autoUnlock || s.settings.autoHost) && !isDD) clue.autoUnlockAt = at + scaled(s, readingTimeMs(found.clue.text) + (s.settings.readAloud ? READ_ALOUD_EXTRA_MS : 0));
       fx.push(isDD ? { cue: "dailyDouble" } : { cue: "clueOpen" });
       return true;
     }
