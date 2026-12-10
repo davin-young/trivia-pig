@@ -141,6 +141,12 @@ export function describeAction(a: GameAction, state: GameState): string {
       return `All-play: ${cname(a.contestantId)} ${a.correct ? "correct" : "incorrect"}`;
     case "player/allPlayAnswer":
       return `${pname(a.playerId)} answered`;
+    case "player/pick":
+      return `${pname(a.playerId)} picked a clue`;
+    case "player/ddWager":
+      return `${pname(a.playerId)} wagered $${a.amount.toLocaleString()} on the Daily Double`;
+    case "player/vote":
+      return `${pname(a.playerId)} voted ${a.correct ? "right" : "wrong"}`;
     case "buzzers/unlock":
       return "Unlocked buzzers";
     case "buzzers/lock":

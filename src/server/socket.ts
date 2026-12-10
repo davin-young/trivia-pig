@@ -408,6 +408,24 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const res = game.dispatch({ type: "player/finalWager", playerId: pid, amount: payload.amount }, `player:${pid}`);
     return res.ok ? { ok: true } : { ok: false, error: "Wager must be between 0 and your score" };
   },
+  "player:pick": (game, socket, payload: { clueId: string }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/pick", playerId: pid, clueId: payload.clueId }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "That clue can't be picked right now" };
+  },
+  "player:ddWager": (game, socket, payload: { amount: number }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/ddWager", playerId: pid, amount: payload.amount }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "That wager isn't allowed" };
+  },
+  "player:vote": (game, socket, payload: { correct: boolean }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/vote", playerId: pid, correct: payload.correct }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "Voting has closed" };
+  },
   "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };

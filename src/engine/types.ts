@@ -19,6 +19,8 @@ export const settingsSchema = z.object({
   earlyBuzzLockoutMs: z.number().int().min(0).max(5000).default(250),
   /** Can a player/team that answered wrong buzz again on the same clue? */
   allowRebuzz: z.boolean().default(false),
+  /** After a wrong answer, everyone else gets this many seconds to steal before the answer is shown (0 = no limit). */
+  stealSec: z.number().int().min(0).max(30).default(6),
   /** Compensate for each phone's network latency so the first *press* wins, not the first packet. */
   fairBuzz: z.boolean().default(true),
   /** Open the buzzers automatically once the clue has had time to be read aloud. */
@@ -57,6 +59,12 @@ export const settingsSchema = z.object({
   timerScale: z.number().min(1).max(3).default(1),
   /** Show a text caption on the big screen for each sound cue. */
   captions: z.boolean().default(false),
+  /** The big screen reads each clue aloud in the browser's voice. */
+  readAloud: z.boolean().default(false),
+  /** The server runs the game by itself: clues get picked, buzzers open, the game moves on. */
+  autoHost: z.boolean().default(false),
+  /** Who decides right or wrong: the host, or the other players voting on their phones. */
+  judging: z.enum(["host", "vote"]).default("host"),
   /** Streamer mode: keep the room code and QR off the big screen. */
   hideCode: z.boolean().default(false),
   sound: z
@@ -142,6 +150,20 @@ export interface ActiveClue {
   autoUnlockAt: number | null;
   /** All-play clue: every contestant writes an answer instead of buzzing. */
   allPlay: AllPlayState | null;
+  /** Someone answered wrong and the others may steal (optional: older saved states lack it). */
+  steal?: boolean;
+}
+
+/** Players judging an answer on their phones (the "vote" judging setting). */
+export interface Vote {
+  kind: "clue" | "final";
+  /** The contestant being judged. */
+  contestantId: string;
+  /** The player who buzzed in (clue votes; null for Daily Doubles and Final). */
+  playerId: string | null;
+  endsAt: number;
+  /** playerId -> voted "right" */
+  votes: Record<string, boolean>;
 }
 
 export interface AllPlayState {
@@ -213,6 +235,8 @@ export interface GameState {
   buzzStats: Record<string, BuzzStat>;
   /** Optional: games saved before it existed have none until their log is replayed. */
   reactions?: Record<string, ReactionStat>;
+  /** An answer being judged by vote (optional: older saved states lack it). */
+  vote?: Vote | null;
   /** Lobby countdown: when the game will start by itself (null = not counting down). */
   startingAt: number | null;
   /** audience member id -> the contestant they are cheering for */
@@ -237,6 +261,12 @@ export type GameAction =
   | { type: "player/finalWager"; playerId: string; amount: number }
   | { type: "player/finalAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
   | { type: "player/allPlayAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
+  /** Auto-host: the player in control picks the next clue on their phone. */
+  | { type: "player/pick"; playerId: string; clueId: string }
+  /** Auto-host: the Daily Double player wagers on their phone. */
+  | { type: "player/ddWager"; playerId: string; amount: number }
+  /** Vote judging: right or wrong. */
+  | { type: "player/vote"; playerId: string; correct: boolean }
   // lobby & management
   | { type: "settings/update"; settings: Partial<Settings> }
   | { type: "lobby/lock"; locked: boolean }
@@ -312,4 +342,7 @@ export const PLAYER_ACTIONS: ReadonlySet<ActionType> = new Set([
   "player/finalAnswer",
   "player/allPlayAnswer",
   "player/cheer",
+  "player/pick",
+  "player/ddWager",
+  "player/vote",
 ]);

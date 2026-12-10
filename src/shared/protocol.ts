@@ -143,6 +143,12 @@ export const clientEvents = {
     ink: drawingSchema.optional(),
   }),
   "player:finalWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
+  /** Auto-host: the player in control picks a clue. */
+  "player:pick": z.object({ clueId: id }),
+  /** Auto-host: the Daily Double wager, from the player who found it. */
+  "player:ddWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
+  /** Vote judging: was the answer right? */
+  "player:vote": z.object({ correct: z.boolean() }),
   "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:react": z.object({ emoji: z.enum(REACTIONS) }),

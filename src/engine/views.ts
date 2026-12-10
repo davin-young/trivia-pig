@@ -4,7 +4,7 @@ import type { Drawing } from "@/shared/strokes";
 import type { BoardTheme } from "@/shared/theme";
 import { describeAction } from "./history";
 import { computeAwards, currentStreaks, type Award } from "./awards";
-import { audienceMembers, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf } from "./reducer";
+import { audienceMembers, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf, voters } from "./reducer";
 import { PLAYER_ACTIONS, type FinalStage, type GameState, type LogEntry, type Settings, type Team, type Timer, type Screen, type ClueStage } from "./types";
 
 /**
@@ -77,6 +77,25 @@ export interface ClueView {
   /** When buzzers will open on their own (autoUnlock setting), else null. */
   autoUnlockAt: number | null;
   allPlay: AllPlayView | null;
+  /** Buzzers reopened after a wrong answer: the others can steal until the timer runs out. */
+  steal: boolean;
+}
+
+export interface VoteView {
+  kind: "clue" | "final";
+  contestantId: string;
+  playerId: string | null;
+  endsAt: number;
+  /** How many have voted, and how many of those said right (values only, never who). */
+  votes: number;
+  yes: number;
+  /** How many people may vote. */
+  voters: number;
+  /** player audience: may this phone vote, and what it voted. */
+  canVote: boolean;
+  myVote: boolean | null;
+  /** The correct response: for the people judging and the host only. */
+  answer: string | null;
 }
 
 export interface FinalView {
@@ -167,6 +186,8 @@ export interface GameView {
   awards: Award[] | null;
   /** contestant id -> right answers in a row right now (2 or more only). */
   streaks: Record<string, number>;
+  /** An answer being judged by the players (vote judging). */
+  vote: VoteView | null;
   /** host audience only */
   host?: {
     history: HistoryItemView[];
@@ -238,6 +259,7 @@ export function buildView(
       nobody: c.nobody,
       autoUnlockAt: c.stage === "reading" ? (c.autoUnlockAt ?? null) : null,
       allPlay: null,
+      steal: !!c.steal && c.stage === "open" && s.timer?.label === "steal",
     };
     if (c.allPlay) {
       const ap = c.allPlay;
@@ -356,7 +378,28 @@ export function buildView(
     serverNow: ctx.now ?? gameNow(),
     awards: s.phase === "finished" ? computeAwards(s) : null,
     streaks: currentStreaks(s),
+    vote: null,
   };
+
+  if (s.vote) {
+    const v = s.vote;
+    const who = voters(s, v);
+    const canVote = ctx.audience === "player" && !!ctx.playerId && who.includes(ctx.playerId);
+    const all = Object.values(v.votes);
+    const answer = v.kind === "final" ? (s.board.final?.answer ?? "") : s.clue ? (findClue(s.board, s.clue.id)?.clue.answer ?? "") : "";
+    view.vote = {
+      kind: v.kind,
+      contestantId: v.contestantId,
+      playerId: v.playerId,
+      endsAt: v.endsAt,
+      votes: all.length,
+      yes: all.filter(Boolean).length,
+      voters: who.length,
+      canVote,
+      myVote: canVote ? (v.votes[ctx.playerId!] ?? null) : null,
+      answer: isHost || canVote ? answer : null,
+    };
+  }
 
   if (ctx.audience === "player" && ctx.playerId) {
     const pid = ctx.playerId;
