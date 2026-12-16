@@ -321,6 +321,12 @@ function ClueControl() {
   const c = view.clue!;
   const [editing, setEditing] = useState(false);
   const [timerSecs, setTimerSecs] = useState(10);
+  const [opening, setOpening] = useState(false);
+  const openBuzzers = async () => {
+    setOpening(true); // the server waits a random 0.3 to 1 s, then answers
+    await act({ type: "buzzers/unlock" });
+    setOpening(false);
+  };
   const answering = c.answering;
   const revealed = c.stage === "revealed";
 
@@ -352,8 +358,8 @@ function ClueControl() {
           {!revealed && (
             <div className="grid grid-cols-2 gap-2">
               {c.stage === "reading" && (
-                <button className="btn-ok col-span-2 py-5 text-2xl" onClick={() => act({ type: "buzzers/unlock" })}>
-                  🔓 Open buzzers{c.autoUnlockAt ? <AutoUnlockCountdown at={c.autoUnlockAt} /> : null}
+                <button className="btn-ok col-span-2 py-5 text-2xl" disabled={opening} onClick={openBuzzers}>
+                  {opening ? "🔓 Opening…" : <>🔓 Open buzzers{c.autoUnlockAt ? <AutoUnlockCountdown at={c.autoUnlockAt} /> : null}</>}
                 </button>
               )}
               {c.stage === "open" && (

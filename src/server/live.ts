@@ -43,6 +43,9 @@ export const MAX_PROFILE_CHANGES = 20;
 export const MAX_ANSWER_ENTRIES = 300;
 const BOT_GUESSES = ["What is... 42?", "Who is Beep Boop?", "What is electricity?", "I was told there would be no math", "What is a toaster?", "Who is my creator?"];
 const NOBODY_RETURN_MS = 4_000;
+/** The host's "open buzzers" takes effect after a random wait in this range, so nobody can time the press. */
+export const OPEN_DELAY_MIN_MS = 300;
+export const OPEN_DELAY_MAX_MS = 1_000;
 
 /** Summary stored on the Game row for dashboards/history (full state is rebuilt from the log). */
 export function summarize(s: GameState) {
@@ -120,6 +123,34 @@ export class LiveGame {
       this.pendingBuzzes.push({ playerId, arrivedAt: now, rttMs, order: this.pendingBuzzes.length, payload: resolve });
       this.buzzTimer ??= setTimeout(() => this.flushBuzzes(), BUZZ_WINDOW_MS);
     });
+  }
+
+  /** The host pressed "open buzzers" and the random wait is running. */
+  private opening: Promise<boolean> | null = null;
+
+  /**
+   * Open the buzzers a random moment after the host asks, so players react to the buzzers and
+   * not to the host's hand or voice. Nothing is sent to players or the display during the wait,
+   * and a press in it is an early buzz. Resolves once they are open (or the moment has passed,
+   * e.g. the host closed the clue); a second press during the wait joins the first.
+   */
+  openBuzzers(by: string): Promise<boolean> {
+    if (this.opening) return this.opening;
+    const c = this.state.clue;
+    // Not a moment when buzzers can open: let the engine turn it down right away.
+    if (!c || c.stage !== "reading" || c.dailyDouble || c.allPlay) return Promise.resolve(this.dispatch({ type: "buzzers/unlock" }, by).ok);
+    const id = c.id;
+    const wasPaused = this.state.paused;
+    const delay = OPEN_DELAY_MIN_MS + Math.random() * (OPEN_DELAY_MAX_MS - OPEN_DELAY_MIN_MS);
+    this.opening = new Promise((resolve) => {
+      this.later("openBuzzers", delay, () => {
+        this.opening = null;
+        const cur = this.state.clue;
+        const still = cur?.id === id && cur.stage === "reading" && (wasPaused || !this.state.paused);
+        resolve(still ? this.dispatch({ type: "buzzers/unlock" }, by).ok : true);
+      });
+    });
+    return this.opening;
   }
 
   private flushBuzzes() {
@@ -209,6 +240,7 @@ export class LiveGame {
       const id = c.id;
       this.later("autoUnlock", Math.max(0, c.autoUnlockAt - gameNow()), () => {
         const cur = this.state.clue;
+        if (this.opening) return; // the host just pressed "open": their random wait decides
         if (cur?.id === id && cur.stage === "reading" && cur.autoUnlockAt && !this.state.paused) this.dispatch({ type: "buzzers/unlock" }, "system");
       });
     } else this.cancel("autoUnlock");
