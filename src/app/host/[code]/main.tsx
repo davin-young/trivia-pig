@@ -8,6 +8,7 @@ import { Ink } from "@/components/Ink";
 import { MediaView, Signature, TimerBar, contestantName, contestants, formatScore, playerName, useCountdown } from "@/components/game";
 import { useTick } from "@/client/useGame";
 import { useHost } from "./HostClient";
+import { Peek } from "./Peek";
 
 export function MainPane() {
   const { view } = useHost();
@@ -171,7 +172,7 @@ function LobbyControl() {
 // ------------------------------------------------------------------- board
 
 function BoardControl() {
-  const { view, act, emit } = useHost();
+  const { view, act, emit, privacy } = useHost();
   const [lobbyErr, setLobbyErr] = useState<string | null>(null);
   const [sel, setSel] = useState<{ cell: BoardCellView; cat: string } | null>(null);
   const board = view.board;
@@ -232,8 +233,8 @@ function BoardControl() {
                 } disabled:opacity-20`}
               >
                 <span className={`money text-lg sm:text-2xl ${cell.used ? "!text-white/30" : ""}`}>${cell.value}</span>
-                {cell.dailyDouble && <span className="absolute right-0.5 top-0.5 rounded bg-gold px-1 text-[9px] font-bold text-black">DD</span>}
-                <span className="line-clamp-2 hidden text-[10px] leading-tight text-white/60 lg:block">{cell.answer}</span>
+                {cell.dailyDouble && !privacy && <span className="absolute right-0.5 top-0.5 rounded bg-gold px-1 text-[9px] font-bold text-black">DD</span>}
+                {!privacy && <span className="line-clamp-2 hidden text-[10px] leading-tight text-white/60 lg:block">{cell.answer}</span>}
               </button>
             ))}
           </div>
@@ -245,25 +246,30 @@ function BoardControl() {
 }
 
 function CellSheet({ sel, onClose }: { sel: { cell: BoardCellView; cat: string }; onClose: () => void }) {
-  const { act } = useHost();
+  const { act, privacy } = useHost();
   const { cell } = sel;
   const [editing, setEditing] = useState(false);
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={onClose}>
       <div className="card w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-        <div className="mb-1 text-sm text-white/60">{sel.cat} · ${cell.value} {cell.dailyDouble && <b className="text-gold">· Daily Double</b>} {cell.used && "· used"}</div>
+        <div className="mb-1 text-sm text-white/60">{sel.cat} · ${cell.value} {cell.dailyDouble && !privacy && <b className="text-gold">· Daily Double</b>} {cell.used && "· used"}</div>
         {editing ? (
           <ClueEditor clueId={cell.id} text={cell.text ?? ""} answer={cell.answer ?? ""} onDone={() => setEditing(false)} />
         ) : (
           <>
-            <div className="clue-text mb-2 text-lg">{cell.text}</div>
-            {cell.media && <MediaView media={cell.media} className="mb-2 max-h-40 rounded" />}
-            <div className="mb-4 rounded-lg bg-black/30 p-2 text-gold">{cell.answer}</div>
+            {/* Not on the big screen yet, so the clue is as secret as its answer. */}
+            <Peek label="clue and answer" className="mb-4">
+              {cell.dailyDouble && privacy && <div className="mb-1 text-sm font-bold text-gold">Daily Double</div>}
+              <div className="clue-text mb-2 text-lg">{cell.text}</div>
+              {cell.media && <MediaView media={cell.media} className="mb-2 max-h-40 rounded" />}
+              <div className="mb-4 rounded-lg bg-black/30 p-2 text-gold">{cell.answer}</div>
+            </Peek>
             <div className="grid grid-cols-2 gap-2">
               <button className="btn-primary col-span-2 py-3 text-lg" onClick={async () => (await act({ type: "clue/open", clueId: cell.id })) && onClose()}>
                 {cell.used ? "Re-open clue" : "Open on display"}
               </button>
-              {!cell.dailyDouble && (
+              {/* A missing button would give a Daily Double away; it opens as one either way. */}
+              {(!cell.dailyDouble || privacy) && (
                 <button
                   className="btn-ghost col-span-2"
                   title="Everyone writes an answer on their phone. Right answers score, wrong answers cost nothing."
@@ -343,12 +349,17 @@ function ClueControl() {
           <ClueEditor clueId={c.id} text={c.text ?? ""} answer={c.answer ?? ""} onDone={() => setEditing(false)} />
         ) : (
           <>
-            <div className="clue-text text-xl">{c.text}</div>
-            {c.media && <MediaView media={c.media} className="mt-2 max-h-40 rounded" />}
-            <div className="mt-3 rounded-lg border border-gold/40 bg-gold/10 p-3">
-              <div className="text-xs uppercase text-gold/70">Answer</div>
-              <div className="text-xl font-semibold text-gold">{c.answer}</div>
-            </div>
+            {/* A Daily Double's clue is not on the big screen until the wager is in. */}
+            <Peek key={`clue:${c.id}`} label="clue" open={c.dailyDouble?.wager !== null}>
+              <div className="clue-text text-xl">{c.text}</div>
+              {c.media && <MediaView media={c.media} className="mt-2 max-h-40 rounded" />}
+            </Peek>
+            <Peek key={`answer:${c.id}`} open={revealed} className="mt-3">
+              <div className="mt-3 rounded-lg border border-gold/40 bg-gold/10 p-3">
+                <div className="text-xs uppercase text-gold/70">Answer</div>
+                <div className="text-xl font-semibold text-gold">{c.answer}</div>
+              </div>
+            </Peek>
           </>
         )}
       </div>
@@ -427,7 +438,7 @@ function AutoUnlockCountdown({ at }: { at: number }) {
 
 /** All-play clue: watch answers come in, then rule on each one. */
 function AllPlayControl() {
-  const { view, act, now } = useHost();
+  const { view, act, now, privacy } = useHost();
   const c = view.clue!;
   const ap = c.allPlay!;
   const list = contestants(view);
@@ -452,7 +463,9 @@ function AllPlayControl() {
                 <span className="text-white/50">{judged === true ? `✓ +$${c.value}` : judged === false ? "✗" : has ? "answered" : "no answer"}</span>
               </div>
               <div className="aspect-[16/9] rounded bg-[var(--board-deep)]">
-                {ap.answers[x.id] ? (
+                {privacy && writing ? (
+                  <div className="grid h-full place-items-center text-sm text-white/50">{has ? "🙈 hidden until time is up" : "—"}</div>
+                ) : ap.answers[x.id] ? (
                   <Ink drawing={ap.answers[x.id]} className="h-full w-full" />
                 ) : (
                   <div className="clue-text grid h-full place-items-center px-2 text-center text-lg">{ap.typed[x.id] || <span className="text-white/30">—</span>}</div>
@@ -557,11 +570,13 @@ function DailyDoubleControl() {
 // ------------------------------------------------------------------- final
 
 function FinalControl() {
-  const { view, act, now } = useHost();
+  const { view, act, now, privacy } = useHost();
   const f = view.final!;
   const [editing, setEditing] = useState(false);
   const [hostWager, setHostWager] = useState<Record<string, string>>({});
   const order = f.order.length ? f.order : f.eligible;
+  // The big screen shows the answer once someone is ruled right, or at the end.
+  const answerOut = f.stage === "done" || Object.values(f.revealed).some((r) => r.judged === true);
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-3">
       <div className="card">
@@ -573,8 +588,12 @@ function FinalControl() {
           <FinalEditor onDone={() => setEditing(false)} />
         ) : (
           <>
-            <div className="clue-text text-lg">{f.text}</div>
-            <div className="mt-2 rounded-lg border border-gold/40 bg-gold/10 p-2 text-gold">{f.answer}</div>
+            <Peek label="clue" open={f.stage !== "category"}>
+              <div className="clue-text text-lg">{f.text}</div>
+            </Peek>
+            <Peek open={answerOut} className="mt-2">
+              <div className="mt-2 rounded-lg border border-gold/40 bg-gold/10 p-2 text-gold">{f.answer}</div>
+            </Peek>
           </>
         )}
       </div>
@@ -606,7 +625,7 @@ function FinalControl() {
               <div className="flex flex-wrap items-center gap-2">
                 <b style={{ color: c?.color }}>{contestantName(view, id)}</b>
                 <span className="text-sm text-white/50">{formatScore(view.scores[id] ?? 0)}</span>
-                <span className="text-xs">{f.hasWager[id] ? `✓ wager $${(f.wagers[id] ?? 0).toLocaleString()}` : "⏳ no wager"}</span>
+                <span className="text-xs">{!f.hasWager[id] ? "⏳ no wager" : privacy && !r?.wager ? "✓ wager in" : `✓ wager $${(f.wagers[id] ?? 0).toLocaleString()}`}</span>
                 <span className="text-xs">{f.hasAnswer[id] ? "✓ answered" : "⏳ no answer"}</span>
               </div>
               {(f.stage === "category" || f.stage === "clue" || f.stage === "writing") && !f.hasWager[id] && (

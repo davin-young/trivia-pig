@@ -9,6 +9,7 @@ import type { GameView } from "@/engine/views";
 import type { FxEvent, HostIntent, PresenceView } from "@/shared/protocol";
 import { ConnBanner, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
 import { MainPane } from "./main";
+import { usePrivacyMode } from "./Peek";
 import { DevicesPanel, DisplayPanel, HistoryPanel, PlayersPanel, SettingsPanel, SoundPanel } from "./panels";
 
 export interface HostCtx {
@@ -21,6 +22,9 @@ export interface HostCtx {
   gameId: string;
   role: string;
   toast: (msg: string) => void;
+  /** Answers stay hidden on this device until the host holds to peek. */
+  privacy: boolean;
+  setPrivacy: (on: boolean) => void;
 }
 const Ctx = createContext<HostCtx | null>(null);
 
@@ -79,6 +83,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
     if (soundSettings) sound().apply(soundSettings);
   }, [soundSettings]);
   const [panel, setPanel] = useState<Panel>(null);
+  const [privacy, setPrivacy] = usePrivacyMode();
   useWakeLock();
   const [mobileTab, setMobileTab] = useState<"game" | "scores">("game");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -117,7 +122,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
     );
   }
 
-  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast };
+  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast, privacy, setPrivacy };
   const scorekeeper = role === "SCOREKEEPER";
 
   return (
@@ -193,7 +198,7 @@ const PANEL_TITLES: Record<Exclude<Panel, null>, string> = {
 };
 
 function TopBar({ onPanel, status }: { onPanel: (p: Panel) => void; status: ReturnType<typeof useGame>["status"] }) {
-  const { view, presence, act, emit, toast, role } = useHost();
+  const { view, presence, act, emit, toast, role, privacy, setPrivacy } = useHost();
   const scorekeeper = role === "SCOREKEEPER";
   const players = view.players.filter((p) => !p.removed);
   const online = players.filter((p) => presence?.players[p.id] === "online").length;
@@ -216,6 +221,16 @@ function TopBar({ onPanel, status }: { onPanel: (p: Panel) => void; status: Retu
         </div>
       </div>
       <div className="ml-auto flex flex-wrap items-center gap-1.5">
+        {!scorekeeper && (
+          <button
+            className={`btn-ghost !px-3 !py-1.5 text-sm ${privacy ? "!border-gold !text-gold" : ""}`}
+            aria-pressed={privacy}
+            title="Hide answers and Daily Doubles on this device until you press and hold to peek"
+            onClick={() => setPrivacy(!privacy)}
+          >
+            {privacy ? "🙈 Answers hidden" : "👁 Hide answers"}
+          </button>
+        )}
         {!scorekeeper && view.phase !== "lobby" && (
           <>
             {view.rounds.map((r, i) => (
