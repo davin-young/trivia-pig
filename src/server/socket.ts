@@ -254,6 +254,9 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (intent.type === "bots/remove") {
       return game.removeBots(`host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "No bots in this game" };
     }
+    if (intent.type === "buzzers/unlock") {
+      return game.openBuzzers(`host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+    }
     const action = game.resolveIntent(intent);
     if (!action) return { ok: false, error: "Nothing to do" };
     const res = game.dispatch(action, `host:${socket.data.userId}`);
