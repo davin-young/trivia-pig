@@ -99,6 +99,9 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
   wrong answerers can buzz again.
 - **No timing the host.** When the host opens the buzzers they open a random 0.3 to 1 second later,
   so players have to react to the buzzers, not to the host's hand.
+- **Hide answers on the host's screen.** One button keeps answers, unopened clues, Daily Doubles and
+  Final wagers off this device, so nobody can read them over the host's shoulder. Press and hold to
+  peek; they go away on release.
 - **Live controls.** Open, reveal, and close clues. "Nobody got it" auto-returns to the board.
   Daily Double wagers, the full Final Jeopardy reveal flow, manual score edits, and passing control.
   Skip, re-open, or mark clues used. Fix a typo mid-game. Pause, BRB or blank screen, scoreboard
