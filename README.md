@@ -181,7 +181,7 @@ and live games. Details: [`deploy/homelab/README.md`](deploy/homelab/README.md#r
 ```bash
 docker compose up --build        # app + Postgres at http://localhost:3000
 ```
-`SEED_DEMO=true` creates **demo@example.com** with the "Kava & Kratom" board. Its password is
+`SEED_DEMO=true` creates **demo@example.com** with the "Pig Trivia" demo board. Its password is
 random and printed once, on the first start: `docker compose logs app | grep Seeded`.
 
 The compose file holds no passwords: the first start generates a random database password and
@@ -247,9 +247,9 @@ sequencer). The repo bundles no audio files. They are not based on, and do not i
 Jeopardy! theme or its official sound effects. You may use them under this project's license.
 
 ## Seed data
-`prisma/seed.ts` (and every new account) gets the **Kava & Kratom** demo board: one category per
-round, 5 clues each in Jeopardy and Double Jeopardy, plus Final Jeopardy (“The calming brain system
-that kava affects” → *What is GABA?*).
+`prisma/seed.ts` (and every new account) gets the **Pig Trivia** demo board: one category per
+round, 5 clues each in Jeopardy and Double Jeopardy, plus Final Jeopardy (“In the nursery tale, the
+third little pig builds his house out of these” → *What are bricks?*).
 
 ## Legal
 Jeopardy! is a trademark of Jeopardy Productions, Inc. This is an independent hobby project for

@@ -77,6 +77,11 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("final/judge"), contestantId: id, correct: z.boolean() }),
   z.object({ type: z.literal("final/showWager"), contestantId: id }),
   z.object({ type: z.literal("final/hostWager"), contestantId: id, amount: int }),
+  z.object({ type: z.literal("final/revealAll") }),
+  /** Reveal the wager of everyone already ruled on, and update their scores. */
+  z.object({ type: z.literal("final/showWagerAll") }),
+  z.object({ type: z.literal("final/showAnswer"), show: z.boolean() }),
+  z.object({ type: z.literal("break/set"), on: z.boolean() }),
   z.object({ type: z.literal("game/end") }),
   z.object({ type: z.literal("board/resetUsed") }),
 ]);
@@ -91,6 +96,7 @@ export const SCOREKEEPER_INTENTS: ReadonlySet<HostIntent["type"]> = new Set([
   "dd/wager",
   "final/judge",
   "final/showWager",
+  "final/showWagerAll",
   "final/hostWager",
   "control/set",
 ]);
@@ -102,6 +108,8 @@ export const handshakeSchema = z.object({
   playerToken: z.string().min(10).max(100).optional(),
   /** A display that is only watching (the /watch link or a stream overlay), not the room's big screen. */
   watch: z.boolean().optional(),
+  /** How this screen wants the state sent (WIRE_LEVEL in inkWire.ts). Left out by older screens. */
+  wire: z.number().int().min(1).max(99).optional(),
 });
 export type Handshake = z.infer<typeof handshakeSchema>;
 
@@ -110,6 +118,8 @@ export const clientEvents = {
   "host:undo": z.object({ seq: z.number().int().positive(), undone: z.boolean().default(true) }),
   "host:undoLast": z.object({}),
   "host:backToLobby": z.object({}),
+  /** Take back a Final ruling (and the points, if the wager was already shown) for one contestant. */
+  "host:undoFinal": z.object({ contestantId: id }),
   /** Lobby games: pick one, switch shuffling, start a fresh round, or stop the round. */
   "host:minigame": z.object({ kind: z.enum(LOBBY_GAMES).optional(), mix: z.boolean().optional(), restart: z.boolean().optional(), stop: z.boolean().optional(), hide: z.string().max(40).optional() }),
   "host:sound": z.object({ id: z.enum(SOUNDBOARD) }),
@@ -147,6 +157,12 @@ export const clientEvents = {
   "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:react": z.object({ emoji: z.enum(REACTIONS) }),
   "presence:ping": z.object({}),
+  /** This screen lost its place (a drawing it was only sent the number of): send the state whole. */
+  "state:resync": z.object({}),
+  /** A big screen says whether its sound can be heard (browsers keep a page silent until it is clicked). */
+  "display:sound": z.object({ on: z.boolean() }),
+  /** The host opened or closed the step history: it is only sent while it is open. */
+  "host:history": z.object({ on: z.boolean() }),
 } as const;
 export type ClientEvent = keyof typeof clientEvents;
 export type ClientPayload<E extends ClientEvent> = z.input<(typeof clientEvents)[E]>;
@@ -161,6 +177,8 @@ export interface PresenceView {
   spectators: number;
   hosts: { role: string; count: number }[];
   players: Record<string, PresenceStatus>;
+  /** A big screen is connected but none of them can be heard (sound not clicked on, or stopped). */
+  displaySilent?: boolean;
   /** True while the server cannot write this game to the database (hosts only see this). */
   saveFailing?: boolean;
 }

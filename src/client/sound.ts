@@ -117,9 +117,31 @@ class SoundEngine {
 
   // ------------------------------------------------------------------ cues
 
+  /** Tells `cb` whenever this device's audio starts or stops running: the browser can stop it on its own. */
+  watch(cb: (running: boolean) => void): () => void {
+    const ctx = this.ctx;
+    if (!ctx) return () => {};
+    const on = () => cb(ctx.state === "running");
+    ctx.addEventListener("statechange", on);
+    return () => ctx.removeEventListener("statechange", on);
+  }
+
   play(cue: string, arg?: number) {
-    if (!this.ctx || this.ctx.state !== "running") return;
-    const t = this.ctx.currentTime + 0.01;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (ctx.state !== "running") {
+      // Audio that was on can be put to sleep by the browser (another app took the sound, the
+      // device dozed). Wake it and play a moment late; a sound that would come much later is dropped.
+      const asked = Date.now();
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === "running" && Date.now() - asked < 400) this.play(cue, arg);
+        })
+        .catch(() => {});
+      return;
+    }
+    const t = ctx.currentTime + 0.01;
     const n = (semi: number) => 440 * Math.pow(2, (semi - 9) / 12); // semitones from C4
     switch (cue) {
       case "boardFill":

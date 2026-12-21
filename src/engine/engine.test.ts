@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { makeRound, type BoardContent } from "@/shared/board";
 import { GameHistory } from "./history";
-import { resolveDailyDoubles } from "./reducer";
-import { DEFAULT_SETTINGS, HARD_MAX_AUDIENCE, HARD_MAX_PLAYERS, type GameAction, type LogEntry, type Settings } from "./types";
+import { FINAL_WAGER_CEILING, resolveDailyDoubles } from "./reducer";
+import { DEFAULT_SETTINGS, HARD_MAX_AUDIENCE, HARD_MAX_PLAYERS, storedSettings, type GameAction, type LogEntry, type Settings } from "./types";
 import { buildView } from "./views";
 
 function board(): BoardContent {
@@ -30,6 +30,9 @@ function game(settings: Partial<Settings> = {}) {
   const tick = (ms: number) => (t += ms);
   return { g, host, player, clue, now, tick, b };
 }
+
+/** The Final as it was before those rules became settings. */
+const CLASSIC_FINAL: Partial<Settings> = { finalEveryone: false, finalAnyWager: false };
 
 function withPlayers(settings: Partial<Settings> = {}, dd: Record<number, string[]> = {}) {
   const ctx = game(settings);
@@ -181,8 +184,8 @@ describe("wagers", () => {
     expect(ctx.player({ type: "player/buzz", playerId: "a" }).ok).toBe(false);
   });
 
-  it("final wager is checked against score", () => {
-    const { g, host, player } = withPlayers();
+  it("classic Final rules: only positive scores play, and a wager is checked against the score", () => {
+    const { g, host, player } = withPlayers(CLASSIC_FINAL);
     host({ type: "score/set", contestantId: "a", score: 500 });
     host({ type: "final/start" });
     expect(g.state.final?.eligible).toEqual(["a"]);
@@ -294,8 +297,8 @@ describe("back to lobby", () => {
 });
 
 describe("final jeopardy reveal flow", () => {
-  function finalGame() {
-    const ctx = withPlayers();
+  function finalGame(settings: Partial<Settings> = CLASSIC_FINAL) {
+    const ctx = withPlayers(settings);
     ctx.host({ type: "score/set", contestantId: "a", score: 1000 });
     ctx.host({ type: "score/set", contestantId: "b", score: 400 });
     ctx.host({ type: "score/set", contestantId: "c", score: -200 });
@@ -347,6 +350,247 @@ describe("final jeopardy reveal flow", () => {
     const endsAt = g.state.final!.endsAt!;
     const late = g.dispatch({ type: "player/finalAnswer", playerId: "a", drawing: ink }, "player:a", endsAt + 5000);
     expect(late.ok).toBe(false);
+  });
+
+  it("by default everyone plays the Final and can wager any amount", () => {
+    const { g, host, player } = withPlayers();
+    host({ type: "score/set", contestantId: "a", score: 500 });
+    host({ type: "score/set", contestantId: "c", score: -200 });
+    host({ type: "final/start" });
+    expect(g.state.final?.eligible).toEqual(["a", "b", "c"]);
+    // More than the score, from zero, and from below zero.
+    expect(player({ type: "player/finalWager", playerId: "a", amount: 5000 }).ok).toBe(true);
+    expect(player({ type: "player/finalWager", playerId: "b", amount: 300 }).ok).toBe(true);
+    expect(player({ type: "player/finalWager", playerId: "c", amount: 1000 }).ok).toBe(true);
+    expect(player({ type: "player/finalWager", playerId: "c", amount: -1 }).ok).toBe(false);
+    expect(player({ type: "player/finalWager", playerId: "c", amount: FINAL_WAGER_CEILING + 1 }).ok).toBe(false);
+    expect(buildView(g.state, { audience: "player", code: "X", title: "", playerId: "c" }).me).toMatchObject({ finalEligible: true, finalMaxWager: FINAL_WAGER_CEILING, finalWager: 1000 });
+
+    host({ type: "final/startTimer" });
+    host({ type: "final/close" });
+    host({ type: "final/reveal", contestantId: "c" });
+    host({ type: "final/judge", contestantId: "c", correct: true });
+    host({ type: "final/showWager", contestantId: "c" });
+    expect(g.state.scores.c).toBe(800);
+    host({ type: "final/reveal", contestantId: "a" });
+    host({ type: "final/judge", contestantId: "a", correct: false });
+    host({ type: "final/showWager", contestantId: "a" });
+    expect(g.state.scores.a).toBe(-4500);
+  });
+
+  it("a game saved before the Final rules were settings keeps the rules it was played under", () => {
+    expect(storedSettings({ mode: "solo" })).toMatchObject({ finalEveryone: false, finalAnyWager: false });
+    expect(storedSettings(undefined)).toMatchObject({ finalEveryone: false, finalAnyWager: false });
+    expect(storedSettings({ finalEveryone: true, finalAnyWager: true })).toMatchObject({ finalEveryone: true, finalAnyWager: true });
+    expect(DEFAULT_SETTINGS).toMatchObject({ finalEveryone: true, finalAnyWager: true });
+  });
+
+  it("the host can put the correct answer on the big screen once answers are closed, and take it off again", () => {
+    const { g, host } = finalGame();
+    const shown = () => buildView(g.state, { audience: "display", code: "X", title: "" }).final?.answer;
+    // While people are still writing it would give the answer away.
+    expect(host({ type: "final/showAnswer", show: true }).ok).toBe(false);
+    host({ type: "final/close" });
+    expect(shown()).toBeNull();
+    expect(host({ type: "final/showAnswer", show: true }).ok).toBe(true);
+    expect(shown()).toBe("final answer");
+    expect(buildView(g.state, { audience: "player", code: "X", title: "", playerId: "a" }).final?.answer).toBe("final answer");
+    expect(host({ type: "final/showAnswer", show: true }).ok).toBe(false);
+    expect(host({ type: "final/showAnswer", show: false }).ok).toBe(true);
+    expect(shown()).toBeNull();
+  });
+
+  it("a Final ruling can be taken back before the wager is shown", () => {
+    const { g, host } = finalGame();
+    host({ type: "final/close" });
+    // Nothing to undo until there is a ruling.
+    expect(g.undoFinalRuling("b")).toBe(false);
+    host({ type: "final/reveal", contestantId: "b" });
+    expect(g.undoFinalRuling("b")).toBe(false);
+    host({ type: "final/judge", contestantId: "b", correct: true }); // meant to press wrong
+    expect(g.undoFinalRuling("b")).toBe(true);
+    expect(g.state.final?.revealed.b).toEqual({ answer: true, judged: null, wager: false });
+    expect(g.state.scores.b).toBe(400);
+    host({ type: "final/judge", contestantId: "b", correct: false });
+    host({ type: "final/showWager", contestantId: "b" });
+    expect(g.state.scores.b).toBe(0);
+  });
+
+  it("a Final ruling can be taken back after the points were given, without touching anyone else", () => {
+    const { g, host } = finalGame();
+    host({ type: "final/close" });
+    for (const id of ["b", "a"]) {
+      host({ type: "final/reveal", contestantId: id });
+      host({ type: "final/judge", contestantId: id, correct: true });
+      host({ type: "final/showWager", contestantId: id });
+    }
+    expect(g.state.scores).toMatchObject({ a: 1900, b: 800 });
+    expect(g.state.final?.stage).toBe("done");
+
+    // Bob was ruled right by mistake.
+    expect(g.undoFinalRuling("b")).toBe(true);
+    expect(g.state.scores).toMatchObject({ a: 1900, b: 400 });
+    expect(g.state.final?.revealed.b).toEqual({ answer: true, judged: null, wager: false });
+    expect(g.state.final?.revealed.a).toEqual({ answer: true, judged: true, wager: true });
+    expect(g.state.final?.stage).toBe("reveal");
+    // The points that were taken back leave no trace in the score history.
+    expect(g.state.scoreEvents.filter((e) => e.contestantId === "b" && e.kind.startsWith("final"))).toEqual([]);
+
+    host({ type: "final/judge", contestantId: "b", correct: false });
+    host({ type: "final/showWager", contestantId: "b" });
+    expect(g.state.scores).toMatchObject({ a: 1900, b: 0 });
+    expect(g.state.final?.stage).toBe("done");
+    expect(g.undoFinalRuling("nobody")).toBe(false);
+  });
+
+  it("every answer can go up at once, and one can still be made big", () => {
+    const { g, host } = finalGame({});
+    const disp = () => buildView(g.state, { audience: "display", code: "X", title: "" }).final!;
+    // Not while people are still writing.
+    expect(host({ type: "final/revealAll" }).ok).toBe(false);
+    host({ type: "final/close" });
+    expect(disp()).toMatchObject({ wall: false, answers: {}, wagers: {} });
+
+    expect(host({ type: "final/revealAll" }).ok).toBe(true);
+    expect(g.state.final).toMatchObject({ stage: "reveal", wall: true, current: null });
+    expect(Object.keys(disp().answers).sort()).toEqual(["a", "b"]);
+    // Wagers stay hidden until the host reveals them, and so does the correct response.
+    expect(disp()).toMatchObject({ wall: true, wagers: {}, answer: null });
+    // Nothing more to show.
+    expect(host({ type: "final/revealAll" }).ok).toBe(false);
+
+    // Rulings in any order, with nobody's answer shown first one by one.
+    expect(host({ type: "final/judge", contestantId: "a", correct: true }).ok).toBe(true);
+    expect(host({ type: "final/judge", contestantId: "c", correct: false }).ok).toBe(true);
+    expect(g.state.final?.revealed).toMatchObject({ a: { judged: true, wager: false }, b: { judged: null }, c: { judged: false } });
+    expect(g.state.scores).toMatchObject({ a: 1000, b: 400, c: -200 });
+
+    // One answer made big, then back to all of them: the rulings stay.
+    expect(host({ type: "final/reveal", contestantId: "b" }).ok).toBe(true);
+    expect(g.state.final).toMatchObject({ wall: false, current: "b" });
+    expect(host({ type: "final/revealAll" }).ok).toBe(true);
+    expect(g.state.final).toMatchObject({ wall: true, current: null });
+    expect(g.state.final?.revealed.a).toEqual({ answer: true, judged: true, wager: false });
+
+    // A ruling can be taken back while every answer is up.
+    expect(g.undoFinalRuling("a")).toBe(true);
+    expect(g.state.final).toMatchObject({ wall: true, revealed: { a: { answer: true, judged: null, wager: false }, c: { judged: false } } });
+  });
+
+  it("a typed answer is shown with the drawing", () => {
+    const { g, host, player, ink } = finalGame({});
+    player({ type: "player/finalAnswer", playerId: "a", drawing: ink, typed: "What is NORAD?" });
+    host({ type: "final/close" });
+    const disp = () => buildView(g.state, { audience: "display", code: "X", title: "" }).final!;
+    expect(disp().typed).toEqual({});
+    host({ type: "final/revealAll" });
+    expect(disp().typed).toEqual({ a: "What is NORAD?" });
+    expect(Object.keys(disp().answers).sort()).toEqual(["a", "b"]);
+  });
+
+  it("answers shown one at a time can be joined by the rest", () => {
+    const { g, host } = finalGame({});
+    host({ type: "final/close" });
+    host({ type: "final/reveal", contestantId: "c" });
+    host({ type: "final/judge", contestantId: "c", correct: false });
+    host({ type: "final/showWager", contestantId: "c" });
+    expect(host({ type: "final/revealAll" }).ok).toBe(true);
+    expect(g.state.final?.revealed).toEqual({
+      a: { answer: true, judged: null, wager: false },
+      b: { answer: true, judged: null, wager: false },
+      c: { answer: true, judged: false, wager: true },
+    });
+    // The Final is over only when every wager has been revealed.
+    expect(g.state.final?.stage).toBe("reveal");
+  });
+
+  it("undoing a ruling leaves the rulings of an earlier try at the Final alone", () => {
+    const { g, host } = finalGame();
+    host({ type: "final/close" });
+    host({ type: "final/reveal", contestantId: "b" });
+    host({ type: "final/judge", contestantId: "b", correct: true });
+    const firstTry = g.log.at(-1)!.seq;
+    host({ type: "round/set", index: 1 });
+    host({ type: "final/start" });
+    host({ type: "final/startTimer" });
+    host({ type: "final/close" });
+    host({ type: "final/reveal", contestantId: "b" });
+    host({ type: "final/judge", contestantId: "b", correct: true });
+    expect(g.undoFinalRuling("b")).toBe(true);
+    expect(g.log.find((e) => e.seq === firstTry)?.undone).toBeFalsy();
+    expect(g.state.final?.revealed.b?.judged).toBeNull();
+  });
+});
+
+describe("the join QR during the game", () => {
+  it("goes away when the game starts unless the host keeps it, and follows the setting mid-game", () => {
+    const off = withPlayers();
+    expect(off.g.state.showJoinQr).toBe(false);
+    const on = withPlayers({ joinQrInGame: true });
+    expect(on.g.state.showJoinQr).toBe(true);
+    expect(buildView(on.g.state, { audience: "display", code: "X", title: "" }).showJoinQr).toBe(true);
+
+    off.host({ type: "settings/update", settings: { joinQrInGame: true } });
+    expect(off.g.state).toMatchObject({ showJoinQr: true, settings: { joinQrInGame: true } });
+    off.host({ type: "settings/update", settings: { joinQrInGame: false } });
+    expect(off.g.state.showJoinQr).toBe(false);
+    // Another setting changing leaves it alone.
+    on.host({ type: "settings/update", settings: { reactions: false } });
+    expect(on.g.state.showJoinQr).toBe(true);
+    // Settings saved before this one existed keep the old behaviour.
+    expect(storedSettings({ mode: "solo" }).joinQrInGame).toBe(false);
+  });
+});
+
+describe("a break in the middle of the game", () => {
+  it("players can redraw their name and face during a break", () => {
+    const { g, host, player } = withPlayers();
+    const ink = { v: 1 as const, w: 600, h: 240, strokes: [{ c: "#ffffff", s: 8, p: [[1, 1, 0.5] as [number, number, number]] }] };
+    host({ type: "break/set", on: true });
+    expect(player({ type: "player/signature", playerId: "a", signature: ink, avatar: ink }).ok).toBe(true);
+    expect(g.state.players.a).toMatchObject({ signature: ink, avatar: ink });
+    const seen = buildView(g.state, { audience: "display", code: "X", title: "" }).players.find((p) => p.id === "a");
+    expect(seen).toMatchObject({ signature: ink, avatar: ink });
+  });
+
+  it("sends every screen to the lobby between clues, and the game carries on after", () => {
+    const { g, host, player, clue } = withPlayers();
+    const view = (audience: "display" | "player" | "host") => buildView(g.state, { audience, code: "X", title: "", playerId: "a" });
+    // Not before the game has started.
+    const lobby = game();
+    expect(lobby.host({ type: "break/set", on: true }).ok).toBe(false);
+
+    host({ type: "score/set", contestantId: "a", score: 300 });
+    expect(host({ type: "break/set", on: true }).ok).toBe(true);
+    expect(host({ type: "break/set", on: true }).ok).toBe(false);
+    for (const who of ["display", "player", "host"] as const) expect(view(who)).toMatchObject({ onBreak: true, phase: "board", scores: { a: 300 } });
+    // Nothing can be played while everyone is in the lobby.
+    expect(host({ type: "clue/open", clueId: clue(0, 0, 0) }).ok).toBe(false);
+    // People can still come in.
+    expect(player({ type: "player/join", playerId: "d", name: "Di", signature: null }).ok).toBe(true);
+
+    expect(host({ type: "break/set", on: false }).ok).toBe(true);
+    expect(view("display").onBreak).toBe(false);
+    expect(host({ type: "clue/open", clueId: clue(0, 0, 0) }).ok).toBe(true);
+    // A clue is never interrupted.
+    expect(host({ type: "break/set", on: true }).ok).toBe(false);
+  });
+
+  it("ends by itself when the host starts the next round, the Final, or ends the game", () => {
+    for (const next of [{ type: "round/set", index: 1 }, { type: "final/start" }, { type: "game/end" }] as GameAction[]) {
+      const { g, host } = withPlayers();
+      host({ type: "break/set", on: true });
+      expect(host(next).ok).toBe(true);
+      expect(g.state.onBreak).toBe(false);
+    }
+  });
+
+  it("is not possible during the Final or after the game", () => {
+    const { host } = withPlayers();
+    host({ type: "final/start" });
+    expect(host({ type: "break/set", on: true }).ok).toBe(false);
+    host({ type: "game/end" });
+    expect(host({ type: "break/set", on: true }).ok).toBe(false);
   });
 });
 

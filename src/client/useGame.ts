@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import type { GameView } from "@/engine/views";
 import type { Ack, ClientEvent, ClientPayload, FxEvent, PresenceView, MiniView } from "@/shared/protocol";
+import { decodeInk, WIRE_LEVEL } from "@/shared/inkWire";
+import type { Drawing } from "@/shared/strokes";
 import { report } from "./report";
 
 export type ConnStatus = "connecting" | "online" | "reconnecting" | "offline" | "error";
@@ -65,7 +67,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       reconnection: true,
       reconnectionDelay: 500,
       reconnectionDelayMax: 4000,
-      auth: (cb) => cb({ role, code: code.toUpperCase(), playerToken: role === "player" ? getPlayerToken(code) : undefined, watch: role === "display" && watch ? true : undefined }),
+      auth: (cb) => cb({ role, code: code.toUpperCase(), playerToken: role === "player" ? getPlayerToken(code) : undefined, watch: role === "display" && watch ? true : undefined, wire: WIRE_LEVEL }),
     });
     socketRef.current = socket;
 
@@ -96,9 +98,21 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       setStatus(fatal ? "error" : "reconnecting");
       if (fatal) socket.disconnect();
     });
-    socket.on("state", (v: GameView) => {
-      setClockOffset(v.serverNow - Date.now());
-      setView(v);
+    // Handwriting comes whole once and as a number after that (inkWire.ts): the drawings of the
+    // last state are kept here and put back, as the same objects, into the next one.
+    let ink: ReadonlyMap<number, Drawing> = new Map();
+    let askedAt = 0;
+    socket.on("state", (sent: GameView) => {
+      const got = decodeInk(sent, ink);
+      ink = got.keep;
+      // A number this screen has no drawing for: it lost its place. Ask for the state whole.
+      if (got.missing && Date.now() - askedAt > 2000) {
+        askedAt = Date.now();
+        report("state.resync", { role });
+        socket.emit("state:resync", {});
+      }
+      setClockOffset(sent.serverNow - Date.now());
+      setView(got.view);
     });
     socket.on("presence", (p: PresenceView) => setPresence(p));
     socket.on("mini", (m: MiniView | null) => setMini(m));
@@ -164,7 +178,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
 
   const now = useCallback(() => Date.now() + clockOffset, [clockOffset]);
 
-  return { view, presence, mini: view?.phase === "lobby" && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now };
+  return { view, presence, mini: (view?.phase === "lobby" || view?.onBreak) && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now };
 }
 
 /** Re-render every `ms` (for countdowns). */

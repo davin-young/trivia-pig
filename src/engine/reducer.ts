@@ -36,6 +36,7 @@ export type Cue =
 export function initialState(setup: Setup): GameState {
   return {
     phase: "lobby",
+    onBreak: false,
     settings: { ...DEFAULT_SETTINGS, ...setup.settings },
     board: structuredClone(setup.board),
     roundIndex: 0,
@@ -136,8 +137,12 @@ export function maxDailyDoubleWager(s: GameState, contestantId: string): number 
   return Math.max(scoreOf(s, contestantId), roundMaxValue(s.board, s.roundIndex));
 }
 
+/** The most anyone can wager when wagers are not tied to the score (the largest amount a message may carry). */
+export const FINAL_WAGER_CEILING = 10_000_000;
+
+/** Max Final wager: any amount, or with the finalAnyWager setting off no more than your score. */
 export function maxFinalWager(s: GameState, contestantId: string): number {
-  return Math.max(0, scoreOf(s, contestantId));
+  return s.settings.finalAnyWager ? FINAL_WAGER_CEILING : Math.max(0, scoreOf(s, contestantId));
 }
 
 function addScore(s: GameState, entry: LogEntry, contestantId: string, delta: number, kind: ScoreEvent["kind"], clueId: string | null) {
@@ -352,6 +357,8 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       const patch = { ...a.settings };
       if (s.phase !== "lobby") delete patch.mode;
       s.settings = mergeSettings(s.settings, patch);
+      // Mid-game the join QR follows its setting at once; in the lobby the way in is always up.
+      if (patch.joinQrInGame !== undefined && s.phase !== "lobby") s.showJoinQr = patch.joinQrInGame;
       return true;
     }
     case "lobby/lock":
@@ -457,14 +464,14 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       s.phase = "board";
       s.roundIndex = 0;
       s.controlId = contestantIds(s)[0] ?? null;
-      s.showJoinQr = false;
+      s.showJoinQr = s.settings.joinQrInGame;
       fx.push({ cue: "boardFill" });
       return true;
     }
 
     // ------------------------------------------------------------ clue flow
     case "clue/open": {
-      if (s.phase !== "board") return false;
+      if (s.phase !== "board" || s.onBreak) return false;
       const found = clueInCurrentRound(s, a.clueId);
       if (!found || !isPlayable(found.clue)) return false;
       const isDD = (s.dailyDoubles[s.roundIndex] ?? []).includes(a.clueId);
@@ -690,6 +697,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       const advancing = a.index > s.roundIndex || s.phase === "final" || s.phase === "finished";
       s.roundIndex = a.index;
       s.phase = "board";
+      s.onBreak = false;
       s.clue = null;
       s.final = null;
       s.timer = null;
@@ -730,7 +738,20 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!f || (f.stage !== "closed" && f.stage !== "reveal") || !f.eligible.includes(a.contestantId)) return false;
       f.stage = "reveal";
       f.current = a.contestantId;
+      // One contestant in the spotlight (also when every answer was already up).
+      f.wall = false;
       f.revealed[a.contestantId] = { ...(own(f.revealed, a.contestantId) ?? { judged: null, wager: false }), answer: true };
+      fx.push({ cue: "finalReveal" });
+      return true;
+    }
+    case "final/revealAll": {
+      const f = s.final;
+      if (!f || (f.stage !== "closed" && f.stage !== "reveal")) return false;
+      if (f.wall && f.eligible.every((id) => own(f.revealed, id)?.answer)) return false;
+      f.stage = "reveal";
+      f.current = null;
+      f.wall = true;
+      for (const id of f.eligible) f.revealed[id] = { ...(own(f.revealed, id) ?? { judged: null, wager: false }), answer: true };
       fx.push({ cue: "finalReveal" });
       return true;
     }
@@ -753,9 +774,25 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (f.eligible.every((id) => f.revealed[id]?.wager)) f.stage = "done";
       return true;
     }
+    case "final/showAnswer": {
+      const f = s.final;
+      // Never while people are still writing: it would give the answer away.
+      if (!f || !["closed", "reveal", "done"].includes(f.stage) || f.answerShown === a.show) return false;
+      f.answerShown = a.show;
+      if (a.show) fx.push({ cue: "reveal" });
+      return true;
+    }
+    case "break/set": {
+      if (a.on === s.onBreak) return false;
+      // Only between clues: a clue, the Final and the winner screen are never interrupted.
+      if (a.on && s.phase !== "board") return false;
+      s.onBreak = a.on;
+      return true;
+    }
     case "game/end": {
       if (s.phase === "finished") return false;
       s.phase = "finished";
+      s.onBreak = false;
       s.finishedAt = at;
       s.timer = null;
       s.clue = null;
@@ -775,11 +812,12 @@ function startFinal(s: GameState, fx: Cue[]): boolean {
   const all = contestantIds(s);
   const positive = all.filter((id) => scoreOf(s, id) > 0);
   s.phase = "final";
+  s.onBreak = false;
   s.clue = null;
   s.timer = null;
   s.final = {
     stage: "category",
-    eligible: positive.length ? positive : all,
+    eligible: s.settings.finalEveryone || !positive.length ? all : positive,
     wagers: {},
     answers: {},
     typed: {},
@@ -787,6 +825,8 @@ function startFinal(s: GameState, fx: Cue[]): boolean {
     order: [],
     revealed: {},
     current: null,
+    wall: false,
+    answerShown: false,
   };
   fx.push({ cue: "finalStart" });
   return true;

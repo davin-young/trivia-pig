@@ -258,41 +258,47 @@ function usePhoneTab(): [PhoneTab, (t: PhoneTab) => void] {
   return [tab, choose];
 }
 
+/** The narrowest a category's column gets on a phone. Boards with more columns than fit scroll sideways. */
+const PHONE_COL_MIN = "2.9rem";
+
 /**
- * The board on a phone: one row per category with its amounts, so even a ten-category board
- * reads without zooming or scrolling sideways. Clues that are gone are struck out. For players
- * who cannot see the big screen (playing over a call) or just want to plan their next pick.
+ * The board on a phone, laid out like the big screen: a column for each category with its
+ * name on top and the amounts going down, and an empty cell where a clue has been played.
+ * For players who cannot see the big screen (playing over a call) or want to plan a pick.
  */
 function PhoneBoard({ view }: { view: GameView }) {
   const board = view.board;
   if (!board) return null;
   const playable = board.categories.flatMap((cat) => cat.clues).filter((q) => q.playable);
   const left = playable.filter((q) => !q.used).length;
+  const cols = Math.max(1, board.categories.length);
+  const rows = Math.max(board.values.length, ...board.categories.map((cat) => cat.clues.length));
   return (
     <div className="flex flex-col gap-2" aria-label="The board">
       <div className="flex items-baseline justify-between gap-3 text-xs text-white/50">
         <span className="min-w-0 truncate uppercase tracking-wide">{view.rounds[view.roundIndex]?.name}</span>
         <span className="shrink-0">{left} of {playable.length} clues left</span>
       </div>
-      {board.categories.map((cat) => {
-        const done = cat.clues.every((q) => q.used || !q.playable);
-        return (
-          <div key={cat.id} className={`rounded-xl bg-[var(--board)] p-2 ${done ? "opacity-50" : ""}`}>
-            <div className="cat-text text-sm leading-tight">{cat.name}</div>
-            <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${Math.max(1, cat.clues.length)}, minmax(0, 1fr))` }}>
-              {cat.clues.map((q) =>
-                !q.playable ? (
-                  <span key={q.id} />
-                ) : (
-                  <span key={q.id} aria-label={`${formatScore(q.value)}${q.used ? ", played" : ""}`} className={`money rounded-md bg-[var(--board-deep)] py-1.5 text-center text-sm tabular-nums ${q.used ? "line-through opacity-25" : ""}`}>
-                    {formatScore(q.value)}
-                  </span>
-                ),
-              )}
+      <div className="overflow-x-auto rounded-lg bg-black p-[3px]">
+        <div className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${cols}, minmax(${PHONE_COL_MIN}, 1fr))` }}>
+          {board.categories.map((cat) => (
+            <div key={cat.id} className="@container board-cell grid min-h-[3.25rem] place-items-center overflow-hidden px-0.5 py-1 text-center">
+              <span className="cat-text max-w-full hyphens-auto break-words text-[length:clamp(0.5rem,19cqw,0.85rem)]">{cat.name}</span>
             </div>
-          </div>
-        );
-      })}
+          ))}
+          {Array.from({ length: rows }).flatMap((_, ri) =>
+            board.categories.map((cat) => {
+              const q = cat.clues[ri];
+              const show = !!q && q.playable && !q.used;
+              return (
+                <div key={`${cat.id}-${ri}`} className="@container board-cell grid aspect-[4/3] place-items-center" aria-label={q?.playable ? `${cat.name}, ${formatScore(q.value)}${q.used ? ", played" : ""}` : undefined}>
+                  {show && <span className="money text-[length:clamp(0.6rem,31cqw,1.2rem)] tabular-nums">${q.value}</span>}
+                </div>
+              );
+            }),
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -534,7 +540,7 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
   const c = view.clue;
   const f = view.final;
   const [tab, setTab] = usePhoneTab();
-  const boardUp = !!view.board && (view.phase === "board" || view.phase === "clue");
+  const boardUp = !!view.board && !view.onBreak && (view.phase === "board" || view.phase === "clue");
   async function cheer(id: string) {
     const r = await emit("player:cheer", { contestantId: me.cheerFor === id ? null : id });
     setMsg(r.ok ? null : r.error);
@@ -549,7 +555,7 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
       <div className="flex flex-1 flex-col gap-4 p-4">
         <div className="card text-center">
           {view.phase === "lobby" && <p>You&apos;re in the audience. Watch the big screen: the game starts soon.</p>}
-          {view.phase === "board" && <p className="text-white/70">Waiting for the next clue…</p>}
+          {view.phase === "board" && <p className="text-white/70">{view.onBreak ? "☕ Break. The game carries on soon." : "Waiting for the next clue…"}</p>}
           {view.phase === "clue" && c && (
             <>
               <div className="text-sm text-white/60">{c.category} · {formatScore(c.value)}</div>
@@ -613,7 +619,8 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
 // -------------------------------------------------------------------- stage
 
 function PlayerStage({ view, mini, emit, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; now: () => number; onFlash: (s: string) => void }) {
-  if (view.phase === "lobby") return <LobbyWait view={view} mini={mini} emit={emit} now={now} />;
+  // Before the game, and during a break in the middle of it, the phone is in the lobby.
+  if (view.phase === "lobby" || view.onBreak) return <LobbyWait view={view} mini={mini} emit={emit} now={now} />;
   // Reactions stay out of the way while a clue is live so nobody mis-taps the buzzer.
   const quiet =
     view.phase === "board" ||
@@ -866,6 +873,8 @@ function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: MiniView |
             </button>
           )}
         </section>
+      ) : view.onBreak ? (
+        <BreakCard view={view} />
       ) : isVip ? (
         <section className="rounded-2xl border border-gold/60 bg-gold/10 p-3">
           <div className="mb-2 text-sm text-white/80">👑 You were first in, so you start the game. {soFar}</div>
@@ -902,6 +911,38 @@ function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: MiniView |
         </div>
       )}
     </div>
+  );
+}
+
+/** A break in the middle of the game: your score and place, while the lobby games run. */
+function BreakCard({ view }: { view: GameView }) {
+  const me = view.me!;
+  const scoreOf = (id: string) => view.scores[id] ?? 0;
+  const all = contestants(view);
+  const mine = scoreOf(me.contestantId ?? "");
+  const place = 1 + all.filter((c) => scoreOf(c.id) > mine).length;
+  const leader = [...all].sort((a, b) => scoreOf(b.id) - scoreOf(a.id))[0];
+  return (
+    <section className="rounded-2xl border border-gold/60 bg-gold/10 p-3 text-left">
+      <div className="flex items-center gap-3">
+        <span className="text-3xl" aria-hidden>☕</span>
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold">Break time</div>
+          <div className="text-sm text-white/60">The host carries on with the game soon.</div>
+        </div>
+        {me.contestantId && (
+          <div className="shrink-0 text-right">
+            <div className={`money text-2xl tabular-nums ${mine < 0 ? "!text-red-400" : ""}`}>{formatScore(mine)}</div>
+            {all.length > 1 && <div className="text-xs text-white/60">{ordinal(place)} of {all.length}</div>}
+          </div>
+        )}
+      </div>
+      {leader && all.length > 1 && leader.id !== me.contestantId && (
+        <div className="mt-2 truncate text-sm text-white/60">
+          In the lead: <b className="text-white/90">{leader.name}</b> with {formatScore(scoreOf(leader.id))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1060,12 +1101,15 @@ function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () 
       <Center>
         <div className="text-5xl">🍿</div>
         <h2 className="text-xl font-bold">You&apos;re sitting out Final Jeopardy</h2>
-        <p className="text-white/60">Only players with a positive score play. Watch the big screen!</p>
+        <p className="text-white/60">{!me.contestantId ? "You're not on a team yet." : view.settings.finalEveryone ? "It started before you joined." : "Only players with a positive score play."} Watch the big screen!</p>
       </Center>
     );
   }
 
   if (f.stage === "category" || (f.stage === "clue" && me.finalWager === null)) {
+    const anyWager = view.settings.finalAnyWager;
+    const allIn = anyWager ? Math.max(0, view.scores[me.contestantId ?? ""] ?? 0) : me.finalMaxWager;
+    const tooMuch = wager !== "" && Number(wager) > me.finalMaxWager;
     return (
       <div className="flex flex-col gap-4">
         <div className="rounded-xl bg-[var(--board)] p-4 text-center">
@@ -1073,7 +1117,7 @@ function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () 
           <div className="cat-text mt-1 text-3xl">{f.category}</div>
         </div>
         <label className="flex flex-col gap-1">
-          <span className="text-white/70">Your wager (0 – ${me.finalMaxWager.toLocaleString()})</span>
+          <span className="text-white/70">{anyWager ? "Your wager: any amount you like" : `Your wager (0 – ${formatScore(me.finalMaxWager)})`}</span>
           <input
             className="input text-center font-[family-name:var(--f-display)] text-4xl"
             inputMode="numeric"
@@ -1083,9 +1127,11 @@ function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () 
           />
         </label>
         <div className="flex gap-2">
-          <button className="btn-ghost flex-1" onClick={() => setWager(String(me.finalMaxWager))}>All in</button>
+          {allIn > 0 && <button className="btn-ghost flex-1" onClick={() => setWager(String(allIn))}>All in ({formatScore(allIn)})</button>}
           <button className="btn-ghost flex-1" onClick={() => setWager("0")}>Nothing</button>
         </div>
+        <p className="text-center text-sm text-white/60">Right: you win your wager. Wrong: you lose it.</p>
+        {tooMuch && <div className="text-red-300">The most you can wager is {formatScore(me.finalMaxWager)}.</div>}
         {msg && <div className="text-red-300">{msg}</div>}
         <button
           className="btn-primary py-4 text-xl"
@@ -1155,6 +1201,7 @@ function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () 
       <div className="text-5xl">{r?.judged === true ? "✅" : r?.judged === false ? "❌" : "🤞"}</div>
       <h2 className="text-xl font-bold">{f.stage === "closed" ? "Pencils down!" : "Watch the big screen"}</h2>
       {me.finalAnswer && <Ink drawing={me.finalAnswer} className="aspect-video w-full max-w-sm rounded-xl bg-[var(--board-deep)]" />}
+      {me.finalTyped && <p className="clue-text text-lg">“{me.finalTyped}”</p>}
       {me.finalWager !== null && <p className="text-white/60">Your wager: ${me.finalWager.toLocaleString()}</p>}
     </Center>
   );

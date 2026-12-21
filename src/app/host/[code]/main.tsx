@@ -13,6 +13,7 @@ import { Peek } from "./Peek";
 export function MainPane() {
   const { view } = useHost();
   useShortcuts();
+  if (view.onBreak) return <BreakControl />;
   switch (view.phase) {
     case "lobby":
       return <LobbyControl />;
@@ -169,6 +170,52 @@ function LobbyControl() {
   );
 }
 
+// ------------------------------------------------------------------- break
+
+/** A break mid-game: every screen is back in the lobby with the scores so far, and lobby games are on. */
+function BreakControl() {
+  const { view, act, mini, emit } = useHost();
+  const round = view.rounds[view.roundIndex];
+  const next = view.roundComplete ? view.rounds[view.roundIndex + 1] : undefined;
+  const toFinal = view.roundComplete && !next && view.hasFinal;
+  const canJoin = view.settings.allowLateJoin && !view.lobbyLocked;
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-4">
+      <div className="card flex flex-col gap-3 !border-gold/60">
+        <div>
+          <h2 className="text-xl font-bold">☕ Break</h2>
+          <p className="mt-1 text-sm text-white/70">
+            The big screen and every phone are back in the lobby, with the scores so far. {canJoin ? "New players can still join." : "Nobody new can join (late joins are off or the lobby is locked)."}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {next && (
+            <button className="btn-primary flex-1 py-4 text-lg" onClick={() => act({ type: "round/set", index: view.roundIndex + 1 })}>
+              ▶ Start {next.name}
+            </button>
+          )}
+          {toFinal && (
+            <button className="btn-primary flex-1 py-4 text-lg" onClick={() => act({ type: "final/start" })}>
+              ▶ Start the Final
+            </button>
+          )}
+          <button className={next || toFinal ? "btn-ghost py-4" : "btn-primary flex-1 py-4 text-lg"} onClick={() => act({ type: "break/set", on: false })}>
+            {next || toFinal ? "Back to the board" : `▶ Back to ${round?.name ?? "the game"}`}
+          </button>
+        </div>
+      </div>
+      {view.settings.lobbyGame ? (
+        <MiniHostControl mini={mini} emit={emit} />
+      ) : (
+        <div className="card flex flex-wrap items-center gap-3 text-sm">
+          <span className="min-w-0 flex-1 text-white/70">Lobby games are switched off for this game.</span>
+          <button className="btn-ghost !py-2" onClick={() => act({ type: "settings/update", settings: { lobbyGame: true } })}>Turn lobby games on</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------- board
 
 function BoardControl() {
@@ -186,6 +233,13 @@ function BoardControl() {
         <span className="font-semibold">{view.rounds[view.roundIndex]?.name}</span>
         <span className="text-white/50">Control: <b className="text-gold">{contestantName(view, view.controlId)}</b></span>
         <span className="ml-auto text-white/40">Tap a clue to open it</span>
+        <button
+          className="btn-ghost !px-3 !py-1.5"
+          title="Send every screen back to the lobby for a while: lobby games, the way in, and the scores so far"
+          onClick={() => act({ type: "break/set", on: true })}
+        >
+          ☕ Break
+        </button>
       </div>
       {untouched && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-white/5 p-3 text-sm">
@@ -217,6 +271,7 @@ function BoardControl() {
           {view.roundIndex + 1 >= view.rounds.length && !view.hasFinal && (
             <button className="btn-primary" onClick={() => confirm("End the game?") && act({ type: "game/end" })}>End game 🏁</button>
           )}
+          <button className="btn-ghost" onClick={() => act({ type: "break/set", on: true })}>☕ Break first: lobby games and scores</button>
         </div>
       )}
       <div className="grid min-h-[300px] flex-1 gap-1" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
@@ -570,13 +625,23 @@ function DailyDoubleControl() {
 // ------------------------------------------------------------------- final
 
 function FinalControl() {
-  const { view, act, now, privacy } = useHost();
+  const { view, act, emit, toast, now, privacy } = useHost();
   const f = view.final!;
   const [editing, setEditing] = useState(false);
   const [hostWager, setHostWager] = useState<Record<string, string>>({});
   const order = f.order.length ? f.order : f.eligible;
-  // The big screen shows the answer once someone is ruled right, or at the end.
-  const answerOut = f.stage === "done" || Object.values(f.revealed).some((r) => r.judged === true);
+  // The big screen shows the answer once someone is ruled right, at the end, or when the host puts it up.
+  const answerOutByItself = f.stage === "done" || Object.values(f.revealed).some((r) => r.judged === true);
+  const answerOut = answerOutByItself || f.answerShown;
+  const answersClosed = f.stage === "closed" || f.stage === "reveal" || f.stage === "done";
+  const undoRuling = async (contestantId: string) => {
+    const res = await emit("host:undoFinal", { contestantId });
+    if (!res.ok) toast(res.error);
+  };
+  // The quick way through a big room: every answer up at once, then all the wagers together.
+  const allUp = f.wall && f.eligible.every((id) => f.revealed[id]?.answer);
+  const toRule = f.eligible.filter((id) => f.revealed[id]?.answer && f.revealed[id].judged === null).length;
+  const toPay = f.eligible.filter((id) => f.revealed[id] && f.revealed[id].judged !== null && !f.revealed[id].wager).length;
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-3">
       <div className="card">
@@ -612,11 +677,39 @@ function FinalControl() {
           <button className="btn-ghost py-3" onClick={() => act({ type: "final/close" })}>Close answers now</button>
         </>
       )}
+      {answersClosed &&
+        (answerOutByItself ? (
+          <p className="text-center text-sm text-white/60">👁 The correct answer is on the big screen.</p>
+        ) : (
+          <button className={`py-3 ${f.answerShown ? "btn-ghost" : "btn-primary"}`} onClick={() => act({ type: "final/showAnswer", show: !f.answerShown })}>
+            {f.answerShown ? "🙈 Take the correct answer off the big screen" : "👁 Show the correct answer on the big screen"}
+          </button>
+        ))}
 
       <div className="card flex flex-col gap-2">
-        <div className="text-sm text-white/60">
-          {f.stage === "closed" || f.stage === "reveal" || f.stage === "done" ? "Reveal one by one (lowest score first)" : "Contestants"}
-        </div>
+        {f.stage === "closed" || f.stage === "reveal" ? (
+          <div className="flex flex-col gap-2 rounded-xl border border-gold/50 bg-gold/10 p-3">
+            <div className="text-sm text-white/80">
+              <b>The quick way:</b> put every answer on the big screen at once, mark each one right or wrong, then reveal all the wagers together.
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {allUp ? (
+                <span className="self-center text-sm text-white/60">▦ Every answer is on the big screen.</span>
+              ) : (
+                <button className="btn-primary" onClick={() => act({ type: "final/revealAll" })}>▦ {f.stage === "closed" ? "Show all answers at once" : "Show all answers on the big screen"}</button>
+              )}
+              {toPay > 0 && (
+                <button className="btn-primary" onClick={() => act({ type: "final/showWagerAll" })}>
+                  💰 Reveal {toPay === 1 ? "the wager" : `all ${toPay} wagers`} & update scores
+                </button>
+              )}
+              {f.stage === "reveal" && toRule > 0 && <span className="self-center text-sm text-white/60">{toRule} still to rule on</span>}
+            </div>
+            <div className="text-xs text-white/50">Or go one at a time below, lowest score first.</div>
+          </div>
+        ) : (
+          <div className="text-sm text-white/60">{f.stage === "done" ? "Everyone's Final result" : "Contestants"}</div>
+        )}
         {order.map((id) => {
           const r = f.revealed[id];
           const c = contestants(view).find((x) => x.id === id);
@@ -646,14 +739,29 @@ function FinalControl() {
                     {!r?.answer && <button className="btn-primary" onClick={() => act({ type: "final/reveal", contestantId: id })}>1 · Show answer</button>}
                     {r?.answer && r.judged === null && (
                       <>
-                        <button className="btn-ok" onClick={() => act({ type: "final/judge", contestantId: id, correct: true })}>2 · ✓ Correct</button>
-                        <button className="btn-bad" onClick={() => act({ type: "final/judge", contestantId: id, correct: false })}>2 · ✗ Wrong</button>
+                        <button className="btn-ok" onClick={() => act({ type: "final/judge", contestantId: id, correct: true })}>{f.wall ? "" : "2 · "}✓ Correct</button>
+                        <button className="btn-bad" onClick={() => act({ type: "final/judge", contestantId: id, correct: false })}>{f.wall ? "" : "2 · "}✗ Wrong</button>
                       </>
                     )}
                     {r?.answer && r.judged !== null && !r.wager && (
-                      <button className="btn-primary" onClick={() => act({ type: "final/showWager", contestantId: id })}>3 · Reveal wager & update score</button>
+                      <>
+                        <span className={`self-center text-sm font-semibold ${r.judged ? "text-green-400" : "text-red-400"}`}>{r.judged ? "✓ Ruled correct" : "✗ Ruled wrong"}</span>
+                        <button className={f.wall ? "btn-ghost" : "btn-primary"} onClick={() => act({ type: "final/showWager", contestantId: id })}>{f.wall ? "Reveal just this wager" : "3 · Reveal wager & update score"}</button>
+                        <button className="btn-ghost" title="Take this ruling back and rule again" onClick={() => undoRuling(id)}>↶ Undo ruling</button>
+                      </>
                     )}
-                    {r?.wager && <span className="text-sm text-white/60">{r.judged ? "✓ correct" : "✗ wrong"} · done</span>}
+                    {/* With every answer up, one can still be made big for a moment. */}
+                    {r?.answer && f.stage === "reveal" && (f.wall || f.current !== id) && (
+                      <button className="btn-ghost !py-1.5 text-sm" title="Show only this answer, big, on the big screen" onClick={() => act({ type: "final/reveal", contestantId: id })}>🔍 Show big</button>
+                    )}
+                    {r?.wager && (
+                      <>
+                        <span className="self-center text-sm text-white/60">
+                          {r.judged ? "✓ correct" : "✗ wrong"} · {r.judged ? "+" : "−"}${(f.wagers[id] ?? 0).toLocaleString()} · done
+                        </span>
+                        <button className="btn-ghost !py-1.5 text-sm" title="Take back this ruling and the points, then rule again" onClick={() => undoRuling(id)}>↶ Undo ruling & points</button>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
