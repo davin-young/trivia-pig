@@ -223,3 +223,202 @@ describe("watch-link connections", () => {
     expect(await call("player:reclaim", game, viewer, { playerId: "a" })).toMatchObject({ ok: false, error: expect.stringContaining("watching") });
   });
 });
+
+describe("state messages stay small for the host and the big screen", () => {
+  /** A connected screen that keeps every state it is sent, as it went over the connection. */
+  function screen(game: LiveGame, data: Partial<GameSocket["data"]>) {
+    const states: string[] = [];
+    const minis: unknown[] = [];
+    const socket = {
+      id: `s${++n}`,
+      data: { role: "display", gameId: game.id, code: game.code, playerId: null, ...data },
+      emit: (event: string, payload: unknown) => {
+        if (event === "state") states.push(JSON.stringify(payload));
+        if (event === "mini") minis.push(payload);
+      },
+      disconnect: () => {},
+    } as unknown as GameSocket;
+    game.attach(socket);
+    const drawings = (i = -1) => (states.at(i)!.match(/"strokes"/g) ?? []).length;
+    const history = (i = -1) => (JSON.parse(states.at(i)!) as { host?: { history: unknown[] } }).host?.history.length;
+    return { socket, states, minis, drawings, history };
+  }
+  const withInk = (game: LiveGame, id: string, name: string) => expect(game.dispatch({ type: "player/join", playerId: id, name, signature: { ...ink }, avatar: { ...ink } }, `player:${id}`).ok).toBe(true);
+
+  it("sends handwriting whole when a screen connects, and only new handwriting after that", () => {
+    const game = live();
+    withInk(game, "a", "Ann");
+    withInk(game, "b", "Bob");
+    const tv = screen(game, { wire: 2 });
+    const host = screen(game, { role: "host", userId: "owner", hostRole: "HOST", wire: 2 });
+    const phone = screen(game, { role: "player", playerId: "a", wire: 2 });
+    expect([tv.drawings(), host.drawings(), phone.drawings()]).toEqual([4, 4, 2]);
+
+    game.dispatch({ type: "game/start", dailyDoubles: {} }, "host:owner");
+    expect([tv.drawings(), host.drawings(), phone.drawings()]).toEqual([0, 0, 0]);
+
+    withInk(game, "c", "Cy");
+    expect([tv.drawings(), host.drawings(), phone.drawings()]).toEqual([2, 2, 0]);
+  });
+
+  it("sends everything whole again to a screen that reconnects or asks", () => {
+    const game = live();
+    withInk(game, "a", "Ann");
+    const tv = screen(game, { wire: 2 });
+    seat(game, "b", "Bob");
+    expect(tv.drawings()).toBe(0);
+    game.sendState(tv.socket);
+    expect(tv.drawings()).toBe(2);
+    seat(game, "c", "Cy");
+    expect(tv.drawings()).toBe(0);
+  });
+
+  it("keeps sending whole handwriting and the history to a tab from before the update", () => {
+    const game = live();
+    withInk(game, "a", "Ann");
+    const tv = screen(game, {});
+    const host = screen(game, { role: "host", userId: "owner", hostRole: "HOST" });
+    seat(game, "b", "Bob");
+    seat(game, "c", "Cy");
+    expect([tv.drawings(), host.drawings()]).toEqual([2, 2]);
+    expect(host.history()).toBe(3);
+  });
+
+  it("sends the step history to a host only while the host has it open", () => {
+    const game = live();
+    seat(game, "a", "Ann");
+    const host = screen(game, { role: "host", userId: "owner", hostRole: "HOST", wire: 2 });
+    const other = screen(game, { role: "host", userId: "owner", hostRole: "HOST", wire: 2 });
+    expect(host.history()).toBe(0);
+
+    const sentBefore = host.states.length;
+    game.setHistory(host.socket, true);
+    // It arrives at once, without waiting for the next change.
+    expect(host.states.length).toBe(sentBefore + 1);
+    expect(host.history()).toBe(1);
+    seat(game, "b", "Bob");
+    expect(host.history()).toBe(2);
+    expect(other.history()).toBe(0);
+
+    game.setHistory(host.socket, false);
+    seat(game, "c", "Cy");
+    expect(host.history()).toBe(0);
+  });
+
+  it("never puts the whole board, with its answers, in a host message", () => {
+    const game = live();
+    const host = screen(game, { role: "host", userId: "owner", hostRole: "HOST", wire: 2 });
+    game.dispatch({ type: "game/start", dailyDoubles: {} }, "host:owner");
+    expect(JSON.parse(host.states.at(-1)!).host).not.toHaveProperty("fullBoard");
+  });
+});
+
+describe("a break in the middle of the game", () => {
+  it("opens the lobby games again, and closes them when the game carries on", () => {
+    const game = live();
+    seat(game, "a", "Ann");
+    const minis: unknown[] = [];
+    const socket = { id: `s${++n}`, data: { role: "display", gameId: game.id, code: game.code, playerId: null }, emit: (event: string, payload: unknown) => event === "mini" && minis.push(payload), disconnect: () => {} } as unknown as GameSocket;
+    game.attach(socket);
+    game.dispatch({ type: "game/start", dailyDoubles: {} }, "host:owner");
+    expect(minis.at(-1)).toBeNull();
+    expect(game.miniControl({ restart: true })).toBe(false);
+
+    expect(game.dispatch({ type: "break/set", on: true }, "host:owner").ok).toBe(true);
+    expect(minis.at(-1)).not.toBeNull();
+    expect(game.miniControl({ restart: true })).toBe(true);
+
+    expect(game.dispatch({ type: "break/set", on: false }, "host:owner").ok).toBe(true);
+    expect(minis.at(-1)).toBeNull();
+    expect(game.miniControl({ restart: true })).toBe(false);
+  });
+
+  it("the host can take a Final ruling back", () => {
+    const final = new GameHistory({ board: { rounds: [makeRound("single", 2, [100, 200])], final: { category: "F", text: "clue", answer: "answer" } }, settings: { ...DEFAULT_SETTINGS } });
+    const withFinal = new LiveGame("g2", "FGHIJ", "owner", null, "Test", final, { scheduleEvict() {} } as unknown as GameManager);
+    games.push(withFinal);
+    const act = (action: Parameters<LiveGame["dispatch"]>[0], by = "host:owner") => expect(withFinal.dispatch(action, by).ok).toBe(true);
+    act({ type: "player/join", playerId: "a", name: "Ann", signature: null }, "player:a");
+    act({ type: "game/start", dailyDoubles: {} });
+    act({ type: "score/set", contestantId: "a", score: 500 });
+    act({ type: "final/start" });
+    act({ type: "player/finalWager", playerId: "a", amount: 400 }, "player:a");
+    act({ type: "final/showClue" });
+    act({ type: "final/startTimer" });
+    act({ type: "final/close" });
+    act({ type: "final/reveal", contestantId: "a" });
+    expect(withFinal.undoFinalRuling("a")).toBe(false);
+    act({ type: "final/judge", contestantId: "a", correct: true });
+    act({ type: "final/showWager", contestantId: "a" });
+    expect(withFinal.state.scores.a).toBe(900);
+    expect(withFinal.undoFinalRuling("a")).toBe(true);
+    expect(withFinal.state.scores.a).toBe(500);
+    expect(withFinal.state.final?.revealed.a).toEqual({ answer: true, judged: null, wager: false });
+  });
+
+  it("a big screen that cannot be heard is reported, so a host's device can play the sounds", () => {
+    const game = live();
+    expect(game.presence()).toMatchObject({ display: "offline", displaySilent: false });
+    // A screen that never said (a tab from before an update) is taken to be heard.
+    const old = fakeSocket(game, { role: "display" });
+    expect(game.presence()).toMatchObject({ display: "online", displaySilent: false });
+    game.detach(old.socket);
+
+    const tv = fakeSocket(game, { role: "display" });
+    game.setDisplaySound(tv.socket, false);
+    expect(game.presence()).toMatchObject({ display: "online", displaySilent: true });
+    // Someone watching on their own device is not the room's big screen.
+    const watcher = fakeSocket(game, { role: "display", spectator: true });
+    game.setDisplaySound(watcher.socket, true);
+    expect(game.presence().displaySilent).toBe(true);
+    // The hosts are told when it changes.
+    const host = fakeSocket(game, { role: "host", hostRole: "HOST" });
+    host.sent.length = 0;
+    game.setDisplaySound(tv.socket, true);
+    expect(game.presence().displaySilent).toBe(false);
+    expect(host.sent).toContain("presence");
+    // A second screen that is silent does not make the room silent.
+    const second = fakeSocket(game, { role: "display" });
+    game.setDisplaySound(second.socket, false);
+    expect(game.presence().displaySilent).toBe(false);
+  });
+
+  it("all the Final wagers can be revealed together, and one ruling still taken back on its own", () => {
+    const final = new GameHistory({ board: { rounds: [makeRound("single", 2, [100, 200])], final: { category: "F", text: "clue", answer: "answer" } }, settings: { ...DEFAULT_SETTINGS } });
+    const live = new LiveGame("g3", "KLMNO", "owner", null, "Test", final, { scheduleEvict() {} } as unknown as GameManager);
+    games.push(live);
+    const act = (action: Parameters<LiveGame["dispatch"]>[0], by = "host:owner") => expect(live.dispatch(action, by).ok).toBe(true);
+    for (const [id, name] of [["a", "Ann"], ["b", "Bob"], ["c", "Cy"]]) act({ type: "player/join", playerId: id, name, signature: null }, `player:${id}`);
+    act({ type: "game/start", dailyDoubles: {} });
+    act({ type: "score/set", contestantId: "a", score: 500 });
+    act({ type: "score/set", contestantId: "b", score: 300 });
+    act({ type: "final/start" });
+    act({ type: "player/finalWager", playerId: "a", amount: 400 }, "player:a");
+    act({ type: "player/finalWager", playerId: "b", amount: 1000 }, "player:b");
+    act({ type: "player/finalWager", playerId: "c", amount: 50 }, "player:c");
+    act({ type: "final/showClue" });
+    act({ type: "final/startTimer" });
+    act({ type: "final/close" });
+    // Nothing to reveal before any ruling.
+    expect(live.showAllFinalWagers("host:owner")).toBe(0);
+    act({ type: "final/revealAll" });
+    expect(live.showAllFinalWagers("host:owner")).toBe(0);
+    act({ type: "final/judge", contestantId: "a", correct: true });
+    act({ type: "final/judge", contestantId: "b", correct: false });
+
+    // Only the two ruled on so far; the third stays open.
+    expect(live.showAllFinalWagers("host:owner")).toBe(2);
+    expect(live.state.scores).toMatchObject({ a: 900, b: -700, c: 0 });
+    expect(live.state.final).toMatchObject({ stage: "reveal", revealed: { c: { answer: true, judged: null, wager: false } } });
+    expect(live.showAllFinalWagers("host:owner")).toBe(0);
+
+    // One of them was ruled wrong by mistake: only theirs comes back.
+    expect(live.undoFinalRuling("b")).toBe(true);
+    expect(live.state.scores).toMatchObject({ a: 900, b: 300 });
+    act({ type: "final/judge", contestantId: "b", correct: true });
+    act({ type: "final/judge", contestantId: "c", correct: true });
+    expect(live.showAllFinalWagers("host:owner")).toBe(2);
+    expect(live.state.scores).toMatchObject({ a: 900, b: 1300, c: 50 });
+    expect(live.state.final?.stage).toBe("done");
+  });
+});

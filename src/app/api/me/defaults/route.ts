@@ -12,3 +12,14 @@ export async function PUT(req: Request) {
   await prisma.user.update({ where: { id: user.id }, data: { gameDefaults: parsed.data as unknown as Prisma.InputJsonValue } });
   return json({ ok: true });
 }
+
+/** Change some of this host's defaults for new games and leave the rest as they are. */
+export async function PATCH(req: Request) {
+  const user = await apiUser();
+  if (user instanceof Response) return user;
+  const parsed = settingsSchema.omit({ sound: true }).partial().strict().safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return err("Invalid settings");
+  const saved = user.gameDefaults && typeof user.gameDefaults === "object" && !Array.isArray(user.gameDefaults) ? user.gameDefaults : {};
+  await prisma.user.update({ where: { id: user.id }, data: { gameDefaults: { ...saved, ...parsed.data } as unknown as Prisma.InputJsonValue } });
+  return json({ ok: true });
+}

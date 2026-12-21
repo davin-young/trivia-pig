@@ -10,6 +10,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { io } from "socket.io-client";
 import type { GameView } from "../src/engine/views";
+import { DEMO_TITLE } from "../src/shared/demoBoard";
 
 const PORT = Number(process.env.CRASH_PORT ?? 3100);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -87,7 +88,7 @@ async function main() {
     assert(login.ok, "host signs in");
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
     const boards = await (await fetch(`${BASE}/api/boards`, { headers: { cookie } })).json();
-    const board = boards.boards.find((b: { title: string }) => b.title === "Kava & Kratom");
+    const board = boards.boards.find((b: { title: string }) => b.title === DEMO_TITLE);
     const created = await fetch(`${BASE}/api/games`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
@@ -107,7 +108,7 @@ async function main() {
 
     await host.emit("host:action", { action: { type: "game/start" } });
     const hv = await host.until((v) => v.phase === "board", "board");
-    const clues = hv.host!.fullBoard.rounds[0].categories[0].clues;
+    const clues = hv.board!.categories[0].clues;
     await host.emit("host:action", { action: { type: "clue/open", clueId: clues[0].id } });
     await host.emit("host:action", { action: { type: "buzzers/unlock" } });
     await player.until((v) => !!v.me?.canBuzz, "can buzz");

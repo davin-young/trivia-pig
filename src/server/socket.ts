@@ -1,7 +1,7 @@
 import { gameNow } from "@/shared/clock";
 import type { Server, Socket } from "socket.io";
 import { nanoid } from "nanoid";
-import { clientEvents, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent } from "@/shared/protocol";
+import { clientEvents, handshakeSchema, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent } from "@/shared/protocol";
 import { containsProfanity, cleanName } from "./profanity";
 import { TokenBucket, hit } from "./rateLimit";
 import { RttTracker } from "./buzzQueue";
@@ -14,7 +14,7 @@ import { userFromSessionToken } from "./auth";
 import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
 import { compactDrawing } from "@/shared/strokes";
-import { own, vipOf } from "@/engine/reducer";
+import { FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
 
 export const prismaSocketAuthDeps: SocketAuthDeps = {
@@ -102,6 +102,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
         playerId: id.role === "player" ? id.playerId : undefined,
         spectator: id.role === "display" ? id.spectator : undefined,
         viaWatch: id.role !== "host" && id.viaWatch ? true : undefined,
+        wire: handshakeSchema.safeParse(socket.handshake.auth).data?.wire,
       };
       next();
     } catch (err) {
@@ -229,10 +230,20 @@ const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:
 function handlersFor(role: "display" | "host" | "player"): Partial<Record<ClientEvent, Handler>> {
   const common: Partial<Record<ClientEvent, Handler>> = {
     "presence:ping": () => ({ ok: true }),
+    "state:resync": (game, socket) => {
+      game.sendState(socket);
+      return { ok: true };
+    },
   };
   if (role === "host") return { ...common, ...hostHandlers };
   if (role === "player") return { ...common, ...playerHandlers };
-  return common;
+  return {
+    ...common,
+    "display:sound": (game, socket, payload: { on: boolean }) => {
+      game.setDisplaySound(socket, payload.on);
+      return { ok: true };
+    },
+  };
 }
 
 const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
@@ -254,6 +265,9 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (intent.type === "bots/remove") {
       return game.removeBots(`host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "No bots in this game" };
     }
+    if (intent.type === "final/showWagerAll") {
+      return game.showAllFinalWagers(`host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Rule on an answer first: there is no wager to reveal yet" };
+    }
     if (intent.type === "buzzers/unlock") {
       return game.openBuzzers(`host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
     }
@@ -274,8 +288,16 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
     return game.backToLobby() ? { ok: true } : { ok: false, error: "The game is already under way. Use History to undo steps." };
   },
+  // A scorekeeper may do this too: it only takes back a ruling they are allowed to make.
+  "host:history": (game, socket, payload: { on: boolean }) => {
+    game.setHistory(socket, payload.on);
+    return { ok: true };
+  },
+  "host:undoFinal": (game, _socket, payload: { contestantId: string }) => {
+    return game.undoFinalRuling(payload.contestantId) ? { ok: true } : { ok: false, error: "There is no ruling to undo for them" };
+  },
   "host:minigame": (game, _socket, payload: { kind?: import("@/shared/minigames").LobbyGameKind; mix?: boolean; restart?: boolean; stop?: boolean; hide?: string }) => {
-    return game.miniControl(payload) ? { ok: true } : { ok: false, error: "Lobby games are off, or the game has started" };
+    return game.miniControl(payload) ? { ok: true } : { ok: false, error: "Lobby games are off, or the game is being played" };
   },
   "host:sound": (game, socket, payload: { id: string }) => {
     if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
@@ -409,7 +431,10 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
     const res = game.dispatch({ type: "player/finalWager", playerId: pid, amount: payload.amount }, `player:${pid}`);
-    return res.ok ? { ok: true } : { ok: false, error: "Wager must be between 0 and your score" };
+    if (res.ok) return { ok: true };
+    const f = game.state.final;
+    if (!f || !["category", "clue", "writing"].includes(f.stage)) return { ok: false, error: "Wagers are closed" };
+    return { ok: false, error: game.state.settings.finalAnyWager ? `Wager must be between 0 and ${FINAL_WAGER_CEILING.toLocaleString("en-US")}` : "Wager must be between 0 and your score" };
   },
   "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
     const pid = socket.data.playerId;

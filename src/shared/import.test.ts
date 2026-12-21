@@ -39,17 +39,17 @@ describe("CSV import", () => {
     const b = boardFromCsv(
       [
         "round,category,value,clue,answer,daily_double",
-        "1,Kava,100,Coffee family plant?,Kratom,",
-        "1,Kava,200,Pepper family?,Kava,yes",
-        "2,Kratom,400,Region?,Southeast Asia,",
-        "final,Brains,,Calming system,GABA,",
+        "1,Pigs,100,A baby pig?,Piglet,",
+        "1,Pigs,200,A pig's nose?,Snout,yes",
+        "2,Pig Tales,400,Third little pig's house?,Bricks,",
+        "final,Zodiac,,Animals in the Chinese zodiac,Twelve,",
       ].join("\n"),
     );
     expect(b.rounds).toHaveLength(2);
     expect(b.rounds[0].kind).toBe("single");
     expect(b.rounds[1].kind).toBe("double");
     expect(b.rounds[0].categories[0].clues[1].dailyDouble).toBe(true);
-    expect(b.final?.answer).toBe("GABA");
+    expect(b.final?.answer).toBe("Twelve");
   });
 
   it("stays small and fast when every row is a new category and value", () => {

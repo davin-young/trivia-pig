@@ -3,9 +3,10 @@ import type { Server, Socket } from "socket.io";
 import type { HostRole, Prisma } from "@prisma/client";
 import { nanoid } from "nanoid";
 import { GameHistory } from "@/engine/history";
-import { activePlayers, resolveDailyDoubles, type Cue } from "@/engine/reducer";
-import { settingsSchema, type GameAction, type GameState, type LogEntry, type Settings, type Setup } from "@/engine/types";
+import { activePlayers, own, resolveDailyDoubles, type Cue } from "@/engine/reducer";
+import { storedSettings, type GameAction, type GameState, type LogEntry, type Settings, type Setup } from "@/engine/types";
 import { buildView, type Audience, type GameView } from "@/engine/views";
+import { encodeInk, WIRE_LEVEL } from "@/shared/inkWire";
 import { boardContentSchema, findClue } from "@/shared/board";
 import { BOT_NAMES, TEAM_COLORS, type HostIntent, type PresenceStatus, type PresenceView } from "@/shared/protocol";
 import { computeAwards } from "@/engine/awards";
@@ -28,6 +29,12 @@ export interface SocketData {
   spectator?: boolean;
   /** Connected with a watch token instead of the room code: never sent the room code. */
   viaWatch?: boolean;
+  /** How the screen wants the state sent (WIRE_LEVEL); unset for a tab from before an update. */
+  wire?: number;
+  /** A host screen with the step history open: the only time the history is sent. */
+  history?: boolean;
+  /** A big screen that said whether its sound can be heard. Unset: it never said (a tab from before an update, or one muted on purpose). */
+  soundOn?: boolean;
 }
 
 /** The view for someone who came in through a watch link: the same game, without the way in to play. */
@@ -35,6 +42,7 @@ export function withoutRoomCode(view: GameView): GameView {
   return { ...view, code: "", showJoinQr: false, settings: { ...view.settings, hideCode: true } };
 }
 export type GameSocket = Socket<Record<string, never>, Record<string, never>, Record<string, never>, SocketData>;
+const NO_INK: ReadonlySet<number> = new Set();
 
 const RECONNECT_GRACE_MS = 20_000;
 /** Name and drawing entries one player may add to a game's log (the first join counts). */
@@ -182,6 +190,39 @@ export class LiveGame {
     return true;
   }
 
+  /**
+   * Reveal the wager of everyone the host has ruled on, and update their scores, in one go.
+   * Each is its own step in the log, so one ruling can still be taken back on its own.
+   */
+  showAllFinalWagers(by: string): number {
+    const f = this.state.final;
+    if (this.state.phase !== "final" || !f || f.stage !== "reveal") return 0;
+    const fx: Cue[] = [];
+    let last: GameAction | null = null;
+    let n = 0;
+    for (const id of [...f.order]) {
+      const r = own(f.revealed, id);
+      if (!r || r.judged === null || r.wager) continue;
+      const action: GameAction = { type: "final/showWager", contestantId: id };
+      const res = this.history.dispatch(action, by);
+      if (!res.ok) continue;
+      logEvent("action", { game: this.code, seq: res.entry?.seq, type: action.type, by, contestant: id });
+      // One sound for the lot, not one each on top of each other.
+      if (!n) fx.push(...res.fx);
+      last = action;
+      n++;
+    }
+    if (n) this.afterChange(fx, last);
+    return n;
+  }
+
+  undoFinalRuling(contestantId: string): boolean {
+    if (!this.history.undoFinalRuling(contestantId)) return false;
+    logEvent("final.undoRuling", { game: this.code, contestant: contestantId });
+    this.afterChange([], null);
+    return true;
+  }
+
   private afterChange(fx: Cue[], action: GameAction | null) {
     this.lastActivity = gameNow();
     this.scheduleSave();
@@ -193,8 +234,8 @@ export class LiveGame {
       this.kickSockets(action.playerId, action.type);
       this.mini.drop(action.playerId);
     }
-    // Lobby games follow the lobby: tell everyone when it opens, closes, or the host switches them on or off.
-    const lobbyNow = this.state.phase === "lobby";
+    // Lobby games follow the lobby (and a mid-game break): tell everyone when it opens, closes, or the host switches them on or off.
+    const lobbyNow = this.inLobby;
     if (lobbyNow !== this.wasLobby || action?.type === "settings/update") {
       if (!lobbyNow) this.mini.stop();
       this.wasLobby = lobbyNow;
@@ -464,45 +505,74 @@ export class LiveGame {
 
   // ------------------------------------------------------------ broadcasting
 
-  viewFor(audience: Audience, playerId?: string): GameView {
+  viewFor(audience: Audience, playerId?: string, withHistory = true): GameView {
     return buildView(this.state, {
       audience,
       code: this.code,
       gameId: this.id,
       title: this.title,
       playerId,
-      log: audience === "host" ? this.history.log : undefined,
+      log: audience === "host" && withHistory ? this.history.log : undefined,
       watchToken: audience === "host" ? watchTokenFor(this.id) : undefined,
     });
   }
 
-  broadcast() {
-    const cache = new Map<string, GameView>();
-    for (const socket of this.sockets.values()) {
-      const d = socket.data;
-      const key = `${d.role === "player" ? `p:${d.playerId ?? ""}` : d.role}${d.viaWatch ? ":w" : ""}`;
-      let view = cache.get(key);
-      if (!view) {
-        view = this.viewFor(d.role, d.playerId ?? undefined);
-        if (d.viaWatch) view = withoutRoomCode(view);
-        cache.set(key, view);
-      }
-      (socket as Socket).emit("state", view);
+  /** Per screen: the drawings in the last state it was sent (see inkWire.ts). */
+  private inkHad = new WeakMap<GameSocket, Set<number>>();
+
+  /**
+   * Send one screen the state. Every screen has to hear a change at the same moment, so the
+   * host's and the big screen's messages are kept as small as a phone's: handwriting goes whole
+   * only the first time, and the step history only while a host has it open.
+   */
+  private emitState(socket: GameSocket, cache?: Map<string, GameView>) {
+    const d = socket.data;
+    const lean = (d.wire ?? 1) >= WIRE_LEVEL;
+    const withHistory = d.role === "host" && (!lean || !!d.history);
+    const key = `${d.role === "player" ? `p:${d.playerId ?? ""}` : d.role}${d.viaWatch ? ":w" : ""}${withHistory ? ":h" : ""}`;
+    let view = cache?.get(key);
+    if (!view) {
+      view = this.viewFor(d.role, d.playerId ?? undefined, withHistory);
+      if (d.viaWatch) view = withoutRoomCode(view);
+      cache?.set(key, view);
     }
+    if (lean) {
+      const sent = encodeInk(view, this.inkHad.get(socket) ?? NO_INK);
+      this.inkHad.set(socket, sent.has);
+      view = sent.view;
+    }
+    (socket as Socket).emit("state", view);
   }
 
+  broadcast() {
+    const cache = new Map<string, GameView>();
+    for (const socket of this.sockets.values()) this.emitState(socket, cache);
+  }
+
+  /** The state for a screen that has just connected, or lost its place: everything whole. */
   sendState(socket: GameSocket) {
-    const view = this.viewFor(socket.data.role, socket.data.playerId ?? undefined);
-    (socket as Socket).emit("state", socket.data.viaWatch ? withoutRoomCode(view) : view);
+    this.inkHad.delete(socket);
+    this.emitState(socket);
     if (this.miniOn) (socket as Socket).emit("mini", this.mini.view(gameNow(), socket.data.role !== "player", socket.data.playerId ?? null));
+  }
+
+  /** A host opened or closed the step history: send it now, and with every change while it is open. */
+  setHistory(socket: GameSocket, on: boolean) {
+    if (!!socket.data.history === on) return;
+    socket.data.history = on;
+    if (on) this.emitState(socket);
   }
 
   // ------------------------------------------------------------ lobby games
   private mini = new LobbyGames();
   private wasLobby = true;
   private miniSentAt = 0;
+  /** The lobby is on every screen: before the game starts, or during a break in the middle of it. */
+  private get inLobby() {
+    return this.state.phase === "lobby" || this.state.onBreak;
+  }
   private get miniOn() {
-    return this.state.phase === "lobby" && this.state.settings.lobbyGame;
+    return this.inLobby && this.state.settings.lobbyGame;
   }
 
   /** Everyone in the lobby with their phone connected plays the lobby games. */
@@ -635,7 +705,8 @@ export class LiveGame {
   presence(): PresenceView {
     const now = gameNow();
     const sockets = [...this.sockets.values()];
-    const displays = sockets.filter((s) => s.data.role === "display" && !s.data.spectator).length;
+    const screens = sockets.filter((s) => s.data.role === "display" && !s.data.spectator);
+    const displays = screens.length;
     const spectators = sockets.filter((s) => s.data.role === "display" && s.data.spectator).length;
     const hostCounts = new Map<string, number>();
     for (const s of sockets) if (s.data.role === "host") hostCounts.set(s.data.hostRole ?? "HOST", (hostCounts.get(s.data.hostRole ?? "HOST") ?? 0) + 1);
@@ -651,11 +722,20 @@ export class LiveGame {
     return {
       display: displays > 0 ? "online" : "offline",
       displays,
+      // Silent only when every big screen has said so: one that never said is taken to be heard.
+      displaySilent: displays > 0 && screens.every((s) => s.data.soundOn === false),
       spectators,
       hosts: [...hostCounts].map(([role, count]) => ({ role, count })),
       players,
       saveFailing: this.saveFailures >= 2,
     };
+  }
+
+  /** A big screen reports whether it can be heard, so a host's device can play the sounds when none can. */
+  setDisplaySound(socket: GameSocket, on: boolean) {
+    if (socket.data.role !== "display" || socket.data.spectator || socket.data.soundOn === on) return;
+    socket.data.soundOn = on;
+    this.broadcastPresence();
   }
 
   broadcastPresence() {
@@ -772,7 +852,7 @@ export class GameManager {
       const row = await prisma.game.findUnique({ where: { id: gameId } });
       if (!row) return null;
       const setup = row.setup as unknown as Setup;
-      setup.settings = settingsSchema.parse(setup.settings ?? {});
+      setup.settings = storedSettings(setup.settings);
       const log = (row.actions as unknown as LogEntry[]) ?? [];
       const live = new LiveGame(row.id, row.code, row.ownerId, row.boardId, row.boardTitle, new GameHistory(setup, log), this);
       this.games.set(row.id, live);

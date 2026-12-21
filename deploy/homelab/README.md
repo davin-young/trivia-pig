@@ -101,7 +101,7 @@ docker compose up -d --build                     # app + db + backups + tunnel
 docker compose --profile keycloak up -d --build  # ...with the bundled Keycloak
 docker compose logs -f app
 ```
-Open https://triviapig.lol, sign in, and you'll find the "Kava & Kratom" demo board on your
+Open https://triviapig.lol, sign in, and you'll find the "Pig Trivia" demo board on your
 dashboard.
 
 ## 6. Running a game night

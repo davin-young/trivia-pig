@@ -189,7 +189,13 @@ function LinkRow({ label, hint, url }: { label: string; hint: string; url: strin
 }
 
 export function DisplayPanel() {
-  const { view, act, presence } = useHost();
+  const { view, act, presence, toast } = useHost();
+  // The join QR during the game: for this game, and remembered on the host's account for the next ones.
+  const setJoinQr = async (on: boolean) => {
+    act({ type: "settings/update", settings: { joinQrInGame: on } });
+    const r = await fetch("/api/me/defaults", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ joinQrInGame: on }) }).catch(() => null);
+    toast(r?.ok ? `Join QR ${on ? "on" : "off"} during the game. Your next games start the same way.` : `Join QR ${on ? "on" : "off"} for this game. Couldn't save it for your next games.`);
+  };
   const origin = useOrigin();
   const watchers = presence?.spectators ?? 0;
   const [text, setText] = useState("");
@@ -223,7 +229,11 @@ export function DisplayPanel() {
         )}
       </section>
       <section className="flex flex-col gap-2">
-        <Toggle label="Show join QR code on the display" checked={view.showJoinQr} onChange={(v) => act({ type: "qr/show", show: v })} />
+        <Toggle
+          label={`Keep the join QR code on the big screen during the game (bottom left). Remembered for your next games${view.settings.hideCode ? ". Hidden now: streamer mode is on" : ""}`}
+          checked={view.phase === "lobby" ? view.settings.joinQrInGame : view.showJoinQr}
+          onChange={(v) => void setJoinQr(v)}
+        />
         <Toggle label="Pause game (buzzers disabled)" checked={view.paused} onChange={(v) => act({ type: "game/pause", paused: v })} />
         <Toggle label="Lock lobby (no new joins)" checked={view.lobbyLocked} onChange={(v) => act({ type: "lobby/lock", locked: v })} />
       </section>
@@ -267,11 +277,18 @@ export function SoundPanel() {
   const { presence } = useHost();
   const [here, setHere] = useState<HostSoundMode>(() => hostSoundMode());
   const displayOn = presence?.display === "online";
+  const silent = displayOn && !!presence?.displaySilent;
   return (
     <div className="flex flex-col gap-5">
       <p className="text-sm text-white/60">
         Game audio plays on the big screen (click it once to enable sound).{" "}
-        {displayOn ? "A display is connected." : "No display is connected right now, so this device plays the sounds unless you turn that off below."}
+        {silent ? (
+          <span className="text-yellow-200">The big screen is connected but its sound is off: click it once. Until then this device plays the sounds, unless you turn that off below.</span>
+        ) : displayOn ? (
+          "A display is connected and its sound is on."
+        ) : (
+          "No display is connected right now, so this device plays the sounds unless you turn that off below."
+        )}
       </p>
       <label className="flex flex-col gap-1">
         <span>Sounds on this device</span>
@@ -304,7 +321,16 @@ export function SoundPanel() {
         <h3 className="mb-2 font-semibold">Soundboard</h3>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {SOUNDBOARD.map((id) => (
-            <button key={id} className="btn-ghost py-4" onClick={async () => { const r = await emit("host:sound", { id }); if (!r.ok) toast(r.error); }}>
+            <button
+              key={id}
+              className="btn-ghost py-4"
+              onClick={async () => {
+                const r = await emit("host:sound", { id });
+                if (!r.ok) toast(r.error);
+                else if (view.settings.sound.muted || !view.settings.sound.sfx) toast(view.settings.sound.muted ? "Everything is muted: turn off “Mute everything” above to hear it" : "Sound effects are off: turn them on above to hear it");
+                else if (here === "off" && (!displayOn || silent)) toast(displayOn ? "Nothing can play it: the big screen's sound is off, and so is this device's" : "Nothing can play it: no big screen is connected and this device's sounds are off");
+              }}
+            >
               {SOUND_LABELS[id]}
             </button>
           ))}
@@ -394,6 +420,8 @@ export function SettingsPanel() {
       )}
       <h3 className="mt-2 font-semibold">Other</h3>
       <NumField label="Final Jeopardy timer (seconds)" value={s.finalTimerSec} min={10} max={300} onSave={(v) => set({ finalTimerSec: v })} />
+      <Toggle label="Final: everyone plays, whatever their score. Off: only players with a positive score" checked={s.finalEveryone} onChange={(v) => set({ finalEveryone: v })} />
+      <Toggle label="Final: players can wager any amount. Off: no more than their score" checked={s.finalAnyWager} onChange={(v) => set({ finalAnyWager: v })} />
       <Toggle label="Multi-colour drawing" checked={s.multiColor} onChange={(v) => set({ multiColor: v })} />
       <button
         className="btn-ghost mt-2"
@@ -453,8 +481,20 @@ export function Toggle({ label, checked, onChange }: { label: string; checked: b
 // ----------------------------------------------------------------- history
 
 export function HistoryPanel() {
-  const { view, emit, toast } = useHost();
+  const { view, emit, toast, online } = useHost();
   const [showPlayers, setShowPlayers] = useState(false);
+  // The step history is only sent while this panel is open (it would make every update to the
+  // host screen several times bigger). Asked for again after a reconnect.
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (!online) return;
+    let gone = false;
+    void emit("host:history", { on: true }).then(() => !gone && setAsked(true));
+    return () => {
+      gone = true;
+      void emit("host:history", { on: false });
+    };
+  }, [online, emit]);
   const items = [...(view.host?.history ?? [])].reverse().filter((h) => showPlayers || !h.player);
   return (
     <div className="flex flex-col gap-2">
@@ -477,7 +517,7 @@ export function HistoryPanel() {
           )}
         </div>
       ))}
-      {!items.length && <div className="text-white/50">Nothing yet.</div>}
+      {!items.length && <div className="text-white/50">{asked ? "Nothing yet." : "Loading…"}</div>}
     </div>
   );
 }
