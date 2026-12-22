@@ -2,7 +2,7 @@
 
 import { Ink } from "@/components/Ink";
 import type { GameView } from "@/engine/views";
-import { TEAM_COLORS } from "@/shared/protocol";
+import { TEAM_COLORS } from "@/shared/lists";
 
 export const vmin = (n: number) => `${n}vmin`;
 

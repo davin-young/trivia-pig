@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { boardThemeSchema } from "./theme";
+import { boardThemeSchema } from "./themeSchema";
 
 export const mediaSchema = z.object({
   type: z.enum(["image", "video", "audio", "youtube"]),

@@ -1,0 +1,483 @@
+import type { GameView } from "@/engine/views";
+import type { FxEvent } from "@/shared/protocol";
+import { ClockSync } from "@/shared/clockSync";
+import { decodeInk, inkAsRefs, WIRE_LEVEL, WIRE_INK } from "@/shared/inkWire";
+import { applyPatch, type Patch } from "@/shared/patch";
+import type { Drawing } from "@/shared/strokes";
+
+/**
+ * Everything a screen does with its connection that is about time and size, kept apart from
+ * React so the page, the tests and the benchmark (scripts/bench-buzz.ts) all run the same code:
+ *
+ *  - putting the state together from the patches the server sends (shared/patch.ts);
+ *  - reading the server's clock (shared/clockSync.ts);
+ *  - lighting the buzzer at the moment the server named, on every screen at once, in place of
+ *    whenever each screen's message happens to land;
+ *  - stamping a press with the time it was made, so a press held up on its way to the server
+ *    still counts from when the thumb came down;
+ *  - timing all of the above and telling the server, so it can be looked at afterwards.
+ */
+
+/** The part of a Socket.IO socket used here. The benchmark puts a slow link behind the same shape. */
+export interface LinkSocket {
+  on(event: string, fn: (...args: never[]) => void): unknown;
+  emit(event: string, ...args: unknown[]): unknown;
+  readonly connected: boolean;
+}
+
+export interface LinkOptions {
+  role: "display" | "host" | "player";
+  /** This device's own clock in ms. It only has to tick steadily: the server's answers give it meaning. */
+  clock?: () => number;
+  onView: (view: GameView) => void;
+  onFx?: (fx: FxEvent) => void;
+  /** This screen lost its place and asked for the whole state again. */
+  onResync?: (why: string) => void;
+  /**
+   * This phone has a press in the race that is on (true), or may press (false). A race ends when
+   * someone gets in: if their answer is wrong the buzzers open again, on the same clue, and
+   * everyone who lost the first race is free to press in the next.
+   */
+  onPressed?: (pressed: boolean) => void;
+  /** Behave like a screen from before patches, clock reading and stamped presses (benchmark baseline only). */
+  legacy?: boolean;
+}
+
+export interface BuzzAck {
+  ok: boolean;
+  error?: string;
+  data?: { accepted: boolean; first: boolean; locked: boolean; early?: boolean };
+}
+
+/** What the server is told after a clue, for its timing records. All in ms. */
+export interface PerfReport {
+  /** How long after the server opened the buzzers this screen showed it. */
+  openLag?: number;
+  /** The buzzer was lit from the server's advance notice, not from the state arriving. */
+  armed?: boolean;
+  /** Press to the server's answer landing. */
+  ack?: number;
+  /** Press to this screen knowing who got in. */
+  result?: number;
+  /** The last state message: from landing to on the glass. */
+  paint?: number;
+  /** How long the page kept the press waiting before it got to it (see inputTime.ts). */
+  input?: number;
+  /** How well this screen knows the server's clock (plus or minus). */
+  clockErr?: number;
+  rtt?: number;
+}
+
+const PING_QUIET_MS = 5_000;
+/** While a clue is being read: often enough to keep a phone's radio awake and its clock reading fresh. */
+const PING_HOT_MS = 250;
+const HELD_PRESS_MS = 1_500;
+/**
+ * While the buzzers are open and this phone has not pressed, it says so (see `beat`): often
+ * for the first moments, when nearly every press comes, then less often.
+ */
+const BEAT_FAST_MS = 12;
+const BEAT_FAST_FOR_MS = 1_500;
+const BEAT_MS = 30;
+/** A beat this late means the page was busy: a press may be waiting its turn behind it. */
+const BEAT_LATE_MS = 8;
+/** ...for this long in all. After that nobody is racing any more. */
+const BEAT_FOR_MS = 6_000;
+/** A buzzer lit ahead of the state goes dark again if the state never follows. */
+const LIT_GRACE_MS = 3_000;
+
+const defaultClock = () => (typeof performance !== "undefined" ? performance.timeOrigin + performance.now() : Date.now());
+
+export class GameLink {
+  /** The server's clock minus ours. */
+  readonly sync = new ClockSync();
+  private readonly clock: () => number;
+  private readonly lean: boolean;
+
+  /** The state as it came off the wire (drawings may be numbers), and the count of the last message applied. */
+  private wire: GameView | null = null;
+  private seq = 0;
+  private ink: ReadonlyMap<number, Drawing> = new Map();
+  /** The state with whole drawings, before the lit buzzer is put on top. */
+  private whole: GameView | null = null;
+  view: GameView | null = null;
+  /** Until the first clock reading: the difference a state message's own time suggests. */
+  private rough = 0;
+
+  private askedAt = -Infinity;
+  /** A patch could not be applied: waiting for the state to come whole. */
+  private lost = false;
+  private lostTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setTimeout> | null = null;
+  private armTimer: ReturnType<typeof setTimeout> | null = null;
+  private litTimer: ReturnType<typeof setTimeout> | null = null;
+  private armed: { c: string; at: number } | null = null;
+  private lit: { c: string; at: number; shown: number } | null = null;
+  /**
+   * Who played the "buzzers open" cue for this opening: this screen, at the agreed moment, or
+   * the server's own cue. Whichever comes second is not played. Null once that opening is over.
+   */
+  private openCue: "screen" | "server" | null = null;
+  private held: { payload: unknown; at: number; done: (a: BuzzAck) => void } | null = null;
+  private disposed = false;
+  private beatTimer: ReturnType<typeof setTimeout> | null = null;
+  private beatSince = 0;
+  /** The clue this phone has a press out for, in the race that is on (see onPressed). */
+  private pressedFor: string | null = null;
+  private presses = 0;
+
+  /** Timing of the clue on screen, sent to the server once it is over. */
+  private perf: PerfReport & { clue?: string; pressAt?: number; shownOpenAt?: number } = {};
+  /** Counted here so the page can show them. */
+  stats = { states: 0, patches: 0, resyncs: 0, lastHandleMs: 0 };
+
+  constructor(
+    private socket: LinkSocket,
+    private opts: LinkOptions,
+  ) {
+    this.clock = opts.clock ?? defaultClock;
+    this.lean = !opts.legacy;
+    const on = (event: string, fn: (...args: never[]) => void) => socket.on(event, fn);
+
+    on("state", ((sent: GameView) => {
+      const t = this.clock();
+      this.stats.states++;
+      this.wire = sent;
+      this.seq = 0;
+      this.lost = false;
+      if (this.lostTimer) clearTimeout(this.lostTimer);
+      this.lostTimer = null;
+      this.rough = sent.serverNow - t;
+      this.take(t);
+    }) as never);
+    on("d", ((n: number, patch: Patch) => {
+      const t = this.clock();
+      // Out of step: nothing more can be applied until the state has come whole again.
+      if (this.lost || !this.wire || n !== this.seq + 1) return this.resync(this.wire ? "missed a change" : "no state yet");
+      this.stats.patches++;
+      this.wire = applyPatch(this.wire, patch);
+      this.seq = n;
+      this.take(t);
+    }) as never);
+    // The server's own measurement of the round trip. A current screen answers with its clock.
+    on("rtt", ((ack?: (clock?: number) => void) => ack?.(this.lean ? this.clock() : undefined)) as never);
+    on("arm", ((a: { c: string; at: number | null }) => this.onArm(a)) as never);
+    on("fx", ((fx: FxEvent) => {
+      if (fx.cue === "buzzersOpen") {
+        // This screen already played the opening from the advance notice.
+        if (this.openCue === "screen") return;
+        this.openCue = "server";
+      }
+      this.opts.onFx?.(fx);
+    }) as never);
+    on("connect", (() => {
+      this.burst();
+      const h = this.held;
+      this.held = null;
+      if (h && this.clock() - h.at <= HELD_PRESS_MS) this.send(h.payload, h.done);
+      else h?.done({ ok: false, error: "Not connected — reconnecting…" });
+    }) as never);
+    if (socket.connected) this.burst();
+  }
+
+  // ------------------------------------------------------------------ clock
+
+  /** The server's clock, now. */
+  now = (): number => this.clock() + (this.sync.ready ? this.sync.offset : this.rough);
+
+  private ping() {
+    if (!this.lean || !this.socket.connected) return;
+    const t0 = this.clock();
+    this.socket.emit("clock", (server: unknown) => {
+      if (typeof server === "number") this.sync.add(t0, this.clock(), server);
+    });
+  }
+
+  /** A few readings close together: on connecting, and when the page comes back from sleep. */
+  burst() {
+    if (!this.lean || this.disposed) return;
+    for (const ms of [0, 60, 140, 260, 420]) setTimeout(() => !this.disposed && this.ping(), ms);
+    this.schedulePing();
+  }
+
+  /**
+   * The page is back in front. Its clock may have stood still while it slept; fresh readings
+   * that disagree with the old ones push them out (see ClockSync), so a few now is all it takes.
+   */
+  wake() {
+    this.burst();
+  }
+
+  private get hot(): boolean {
+    const c = this.whole?.clue;
+    return !!c && !this.whole?.paused && (c.stage === "reading" || c.stage === "open");
+  }
+
+  private schedulePing() {
+    if (this.pingTimer) clearTimeout(this.pingTimer);
+    if (!this.lean || this.disposed) return;
+    this.pingTimer = setTimeout(
+      () => {
+        this.ping();
+        this.schedulePing();
+      },
+      this.hot ? PING_HOT_MS : PING_QUIET_MS,
+    );
+  }
+
+  // ------------------------------------------------------------------ state
+
+  /** Ask for the whole state. Not more than once every two seconds, and again until it comes. */
+  private resync(why: string) {
+    this.lost = true;
+    const wait = 2000 - (this.clock() - this.askedAt);
+    if (wait > 0) {
+      this.lostTimer ??= setTimeout(() => {
+        this.lostTimer = null;
+        if (this.lost && !this.disposed) this.resync(why);
+      }, wait + 20);
+      return;
+    }
+    this.askedAt = this.clock();
+    this.stats.resyncs++;
+    this.opts.onResync?.(why);
+    this.socket.emit("state:resync", {});
+    this.lostTimer ??= setTimeout(() => {
+      this.lostTimer = null;
+      if (this.lost && !this.disposed) this.resync(why);
+    }, 2020);
+  }
+
+  private take(landed: number) {
+    const wasHot = this.hot;
+    const got = decodeInk(this.wire!, this.ink);
+    this.ink = got.keep;
+    // Keep the state the way the server keeps it for this screen: drawings as numbers.
+    if (got.whole && this.lean) this.wire = inkAsRefs(this.wire!);
+    // A number this screen has no drawing for: it lost its place. Ask for the state whole.
+    if (got.missing) this.resync("missing drawing");
+    const before = this.whole;
+    this.whole = got.view;
+    if (raceOver(before, got.view)) {
+      this.openCue = null;
+      this.setPressed(null);
+      // A new race may already be on (both messages landed together): say "still not pressed" afresh.
+      if (this.beatTimer) clearTimeout(this.beatTimer);
+      this.beatTimer = null;
+    }
+    this.track(before, got.view, landed);
+    if (this.hot !== wasHot) this.schedulePing();
+    this.present();
+    this.stats.lastHandleMs = this.clock() - landed;
+  }
+
+  /** Give the page the state, with the buzzer lit if its moment has come before the state said so. */
+  private present() {
+    const v = this.whole;
+    if (!v) return;
+    const c = v.clue;
+    const lit = this.lit;
+    if (lit && (!c || c.id !== lit.c || c.stage !== "reading" || this.clock() - lit.shown > LIT_GRACE_MS)) {
+      // The state caught up (or the clue is gone): nothing to add any more.
+      if (!c || c.id !== lit.c || c.stage !== "reading") this.lit = null;
+      this.view = v;
+    } else if (lit && c && !v.paused) {
+      this.view = { ...v, clue: { ...c, stage: "open", openedAt: lit.at, buzzes: [], autoUnlockAt: null } };
+      if (v.me) this.view.me = { ...v.me, canBuzz: !!v.me.contestantId && !c.dailyDouble && !c.allPlay && (v.settings.allowRebuzz || !c.attempted.includes(v.me.contestantId)) };
+    } else this.view = v;
+    this.beat();
+    this.opts.onView(this.view);
+  }
+
+  /**
+   * "Still not pressed." When someone buzzes, the server has to be sure no earlier press is on
+   * its way from a slower phone before it says who got in. It used to wait a fixed time for
+   * that. A phone that keeps saying "not me, as of now" lets it stop waiting for that phone
+   * the moment the word arrives: a press made earlier would have arrived first.
+   */
+  private beat() {
+    const v = this.view;
+    const c = v?.clue;
+    const want = this.lean && this.opts.role === "player" && !!c && c.stage === "open" && !!v?.me?.canBuzz && this.pressedFor !== c.id && this.sync.ready && this.socket.connected;
+    if (!want) {
+      if (this.beatTimer) clearTimeout(this.beatTimer);
+      this.beatTimer = null;
+      return;
+    }
+    if (this.beatTimer) return;
+    this.beatSince = this.clock();
+    let due = this.beatSince;
+    const say = () => {
+      const now = this.clock();
+      const since = now - this.beatSince;
+      // The timer is left set when it runs out, so it does not start again for this opening.
+      if (since > BEAT_FOR_MS || !this.socket.connected || this.disposed) return;
+      // When the page was busy a thumb may have come down meanwhile, and that press is dated from
+      // the thumb (inputTime.ts). So a late beat speaks only for the time it was meant for.
+      this.socket.emit("h", Math.round((now - due > BEAT_LATE_MS ? due : now) * 10) / 10);
+      const gap = since < BEAT_FAST_FOR_MS ? BEAT_FAST_MS : BEAT_MS;
+      due = now + gap;
+      this.beatTimer = setTimeout(say, gap);
+    };
+    say();
+  }
+
+  // ------------------------------------------------------------------ the agreed moment
+
+  private onArm(a: { c: string; at: number | null }) {
+    if (!this.lean) return;
+    if (this.armTimer) clearTimeout(this.armTimer);
+    this.armTimer = null;
+    // Another opening than the last one, or none after all.
+    this.openCue = null;
+    if (a.at === null) {
+      // The host stopped it in the last moment.
+      this.armed = null;
+      if (this.lit?.c === a.c) {
+        this.lit = null;
+        this.present();
+      }
+      return;
+    }
+    // Without a clock reading there is no telling when that moment is here: wait for the state.
+    if (!this.sync.ready) return;
+    const at = a.at;
+    this.armed = { c: a.c, at };
+    // Aim for the moment itself. The clock reading can be off a few ms either way, and the
+    // server allows for that: a press a hair "before" the opening still counts (EARLY_GRACE_MS).
+    this.armTimer = setTimeout(() => this.light(a.c, at), Math.max(0, this.sync.toLocal(at) - this.clock()));
+  }
+
+  private light(c: string, at: number) {
+    this.armTimer = null;
+    const cur = this.whole?.clue;
+    if (!cur || cur.id !== c || cur.stage !== "reading" || this.whole?.paused) return;
+    this.lit = { c, at, shown: this.clock() };
+    this.noteOpen(c, at, true);
+    if (this.opts.role !== "player" && this.openCue === null) {
+      this.openCue = "screen";
+      this.opts.onFx?.({ cue: "buzzersOpen" });
+    }
+    this.present();
+    if (this.litTimer) clearTimeout(this.litTimer);
+    this.litTimer = setTimeout(() => this.lit && this.present(), LIT_GRACE_MS + 50);
+  }
+
+  // ------------------------------------------------------------------ pressing
+
+  private setPressed(clue: string | null) {
+    if (clue === this.pressedFor) return;
+    this.pressedFor = clue;
+    this.opts.onPressed?.(clue !== null);
+  }
+
+  /**
+   * Press the buzzer. Stamped with this device's clock and the clue it was for. `waited` is
+   * how long ago the thumb came down, when the page knows (see inputTime.ts).
+   */
+  buzz(waited = 0): Promise<BuzzAck> {
+    const c = this.view?.clue;
+    const t = this.clock() - Math.max(0, waited);
+    const payload = this.lean && c ? { c: c.id, t: Math.round(t * 10) / 10 } : {};
+    if (this.perf.clue === c?.id && this.perf.pressAt === undefined) {
+      this.perf.pressAt = t;
+      this.perf.input = Math.round(waited * 10) / 10;
+    }
+    // The press is on its way: nothing more to say until it is answered.
+    const forClue = c?.id ?? null;
+    const press = ++this.presses;
+    this.setPressed(forClue);
+    this.beat();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (a: BuzzAck) => {
+        if (settled) return;
+        settled = true;
+        if (a.ok && this.perf.pressAt === t) this.perf.ack = this.clock() - t;
+        // Turned down (too early, say): this phone may press again, so it is back among the ones waited for.
+        // (Unless it has pressed again since: that press is the one that stands.)
+        if ((!a.ok || !a.data?.accepted || a.data.locked) && press === this.presses) {
+          this.setPressed(null);
+          this.beat();
+        }
+        resolve(a);
+      };
+      setTimeout(() => done({ ok: false, error: "No response from server" }), 8000);
+      if (this.socket.connected) return this.send(payload, done);
+      // The link dropped this instant: keep the press, with its time, for when it is back.
+      if (!this.lean) return done({ ok: false, error: "Not connected — reconnecting…" });
+      this.held?.done({ ok: false, error: "Not connected — reconnecting…" });
+      this.held = { payload, at: t, done };
+    });
+  }
+
+  private send(payload: unknown, done: (a: BuzzAck) => void) {
+    this.socket.emit("player:buzz", payload, (ack: BuzzAck) => done(ack ?? { ok: false, error: "No response from server" }));
+  }
+
+  // ------------------------------------------------------------------ timing
+
+  private noteOpen(clue: string, openedAt: number, armed: boolean) {
+    if (this.perf.clue !== clue) this.perf = { clue };
+    if (this.perf.shownOpenAt !== undefined) return;
+    this.perf.shownOpenAt = this.clock();
+    this.perf.armed = armed;
+    this.perf.openLag = Math.round(this.now() - openedAt);
+  }
+
+  private track(before: GameView | null, v: GameView, landed: number) {
+    const c = v.clue;
+    if (c && c.stage === "reading" && this.perf.clue !== c.id) this.perf = { clue: c.id };
+    if (c && c.openedAt !== null && (c.stage === "open" || c.stage === "answering")) this.noteOpen(c.id, c.openedAt, false);
+    // Who got in is known: that is the end of a press.
+    if (c && this.perf.clue === c.id && this.perf.pressAt !== undefined && this.perf.result === undefined && c.answering && before?.clue?.answering !== c.answering) {
+      this.perf.result = landed - this.perf.pressAt;
+    }
+    // The clue is over (or gone): say how it went.
+    const over = this.perf.clue && (!c || c.id !== this.perf.clue || c.stage === "revealed");
+    if (over && this.perf.shownOpenAt !== undefined) {
+      const { openLag, armed, ack, result, paint, input } = this.perf;
+      this.report({ openLag, armed, ack: round(ack), result: round(result), paint: round(paint), input });
+    }
+    if (over) this.perf = {};
+  }
+
+  /** The page says a state is on the glass (after its next frame). */
+  painted(ms: number) {
+    if (this.perf.clue && this.perf.result !== undefined && this.perf.paint === undefined) this.perf.paint = ms;
+  }
+
+  private report(r: PerfReport) {
+    if (!this.lean || !this.socket.connected) return;
+    this.socket.emit("client:perf", { ...r, clockErr: this.sync.ready ? Math.round(this.sync.error * 10) / 10 : undefined, rtt: this.sync.ready ? Math.round(this.sync.rtt) : undefined });
+  }
+
+  /** What to put in the connection's handshake. */
+  static wire(legacy = false): number {
+    return legacy ? WIRE_INK : WIRE_LEVEL;
+  }
+
+  dispose() {
+    this.disposed = true;
+    for (const t of [this.pingTimer, this.armTimer, this.litTimer, this.lostTimer]) if (t) clearTimeout(t);
+    if (this.beatTimer) clearTimeout(this.beatTimer);
+    this.held?.done({ ok: false, error: "Not connected — reconnecting…" });
+    this.held = null;
+  }
+}
+
+/**
+ * The race for the buzzer that was on in `before` is not on any more: someone got in, the host
+ * shut the buzzers, the clue is done, or the buzzers have opened once more since (`openedAt`
+ * moves each time, so this holds even for a screen that never saw the state in between).
+ * A press made as the buzzer lit, before the state said "open", is in the race that follows.
+ */
+function raceOver(before: GameView | null, now: GameView): boolean {
+  const was = before?.clue;
+  const is = now.clue;
+  if (!is || is.id !== was?.id) return true;
+  if (is.stage === "answering" || is.stage === "revealed") return true;
+  return was.openedAt !== null && was.openedAt !== is.openedAt;
+}
+
+const round = (n: number | undefined) => (n === undefined ? undefined : Math.round(n));

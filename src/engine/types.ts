@@ -21,6 +21,12 @@ export const settingsSchema = z.object({
   allowRebuzz: z.boolean().default(false),
   /** Compensate for each phone's network latency so the first *press* wins, not the first packet. */
   fairBuzz: z.boolean().default(true),
+  /**
+   * With fairBuzz: the longest the server holds the first press, in ms, in case an earlier one is
+   * still on its way from a slower phone. Usually it is decided much sooner (as soon as every
+   * other phone has been heard from). Longer is fairer to a phone on a bad link and slower for everyone.
+   */
+  buzzMaxWaitMs: z.number().int().min(0).max(300).default(150),
   /** Open the buzzers automatically once the clue has had time to be read aloud. */
   autoUnlock: z.boolean().default(false),
   /** Everyone answers: every clue opens for all players to write an answer, with no buzzer race. */
@@ -249,7 +255,8 @@ export type GameAction =
   | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean }
   | { type: "player/signature"; playerId: string; signature: Drawing | null; avatar?: Drawing | null }
   | { type: "player/cheer"; playerId: string; contestantId: string | null }
-  | { type: "player/buzz"; playerId: string }
+  /** `early`: the press was made before the buzzers opened and only arrived after (the phone stamps its presses). */
+  | { type: "player/buzz"; playerId: string; early?: boolean }
   | { type: "player/finalWager"; playerId: string; amount: number }
   | { type: "player/finalAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
   | { type: "player/allPlayAnswer"; playerId: string; drawing: Drawing | null; typed?: string }

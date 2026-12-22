@@ -71,7 +71,9 @@ The eraser removes whole strokes it touches, so the saved data stays plain vecto
 
 ## Socket event schema (all payloads validated with zod, `src/shared/protocol.ts`)
 
-Handshake `auth`: `{ role: "display" | "host" | "player", code, playerToken? }`.
+Handshake `auth`: `{ role: "display" | "host" | "player", code, playerToken?, wire? }`. `wire` says
+what the page understands: 1 whole states, 2 drawings sent once, 3 patches, clock reading and
+stamped presses (see [`BUZZER.md`](BUZZER.md)).
 Host identity comes from the session cookie or a `HostGrant` cookie, never from the payload.
 
 Client → server
@@ -79,7 +81,12 @@ Client → server
 |---|---|---|
 | `player:join` | player | `{ name, signature?, teamId? }` → ack `{ playerId, playerToken }` |
 | `player:signature` | player | `{ signature }` (lobby redraw) |
-| `player:buzz` | player | `{}` |
+| `player:buzz` | player | `{ c?: clueId, t?: deviceClockMs }` → ack `{ accepted, first, locked }` |
+| `clock` | all | none → ack: the server's clock (ms). Not rate-limited with the rest |
+| `h` | player | the phone's clock (ms): "still not pressed", while the buzzers are open |
+| `client:perf` | all | how the last clue went on this screen (ms figures) |
+| `host:diag` | host | `{ on }` the Speed panel is open: send `diag` every 2 s |
+| `state:resync` | all | `{}` send the state whole again |
 | `player:wager` | player | `{ amount }` (Daily Double is host-entered; FJ is player-entered) |
 | `player:final` | player | `{ drawing }` |
 | `host:action` | host/cohost/scorekeeper | `{ action: HostAction }` (discriminated union, ~45 types) |
@@ -91,6 +98,10 @@ Server → client
 | Event | To | Payload |
 |---|---|---|
 | `state` | each socket | redacted `GameView` for that audience |
+| `d` | each socket at wire 3 | `n, patch`: what changed since the last message (`src/shared/patch.ts`) |
+| `arm` | each socket at wire 3 | `{ c: clueId, at }` the buzzers open at `at` (server clock); `at: null` calls it off |
+| `rtt` | each socket | none → ack: the device's clock. The server's round-trip probe |
+| `diag` | hosts with the Speed panel open | timing and size figures |
 | `fx` | display (+ buzzing player) | `{ cue, playerId? }` sound/animation cues |
 | `presence` | host + display | `{ display, hosts, players: { id: online/reconnecting/offline } }` |
 | `kicked` / `redirect` | player(s) | reason / new game code (rematch) |

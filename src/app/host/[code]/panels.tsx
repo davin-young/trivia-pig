@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import type { Settings } from "@/engine/types";
-import { SOUNDBOARD, type SoundboardId } from "@/shared/protocol";
-import { Qr, Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
+import { SOUNDBOARD, type SoundboardId } from "@/shared/lists";
+import { Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
+import { Qr } from "@/components/Qr";
 import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode } from "./HostClient";
 import { sound } from "@/client/sound";
 
@@ -400,6 +401,7 @@ export function SettingsPanel() {
       <NumField label="Early-buzz lockout (ms, 0 = off)" value={s.earlyBuzzLockoutMs} min={0} max={5000} onSave={(v) => set({ earlyBuzzLockoutMs: v })} />
       <Toggle label="Players who answered wrong can buzz again" checked={s.allowRebuzz} onChange={(v) => set({ allowRebuzz: v })} />
       <Toggle label="Latency-fair buzzing (first press wins, not best Wi-Fi)" checked={s.fairBuzz} onChange={(v) => set({ fairBuzz: v })} />
+      {s.fairBuzz && <NumField label="Longest wait for a slow phone before saying who got in (ms)" value={s.buzzMaxWaitMs} min={0} max={300} onSave={(v) => set({ buzzMaxWaitMs: v })} />}
       <Toggle label="Open buzzers automatically after reading time (lights count down on the display)" checked={s.autoUnlock} onChange={(v) => set({ autoUnlock: v })} />
       <NumField label="All-play writing time (seconds)" value={s.allPlayTimerSec} min={5} max={180} onSave={(v) => set({ allPlayTimerSec: v })} />
       <Toggle label="Emoji reactions from phones on the display" checked={s.reactions} onChange={(v) => set({ reactions: v })} />
@@ -518,6 +520,121 @@ export function HistoryPanel() {
         </div>
       ))}
       {!items.length && <div className="text-white/50">{asked ? "Nothing yet." : "Loading…"}</div>}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------- speed
+
+/**
+ * How fast and how small the game is running, measured as it goes: each screen's link, how
+ * long deciding a buzz took, and how many bytes a change costs. Only sent while this is open.
+ */
+export function SpeedPanel() {
+  const { view, emit, online, diag } = useHost();
+  useEffect(() => {
+    if (!online) return;
+    void emit("host:diag", { on: true });
+    return () => void emit("host:diag", { on: false });
+  }, [online, emit]);
+  if (!diag) return <div className="text-white/50">Measuring…</div>;
+
+  const name = (id?: string) => view.players.find((p) => p.id === id)?.name ?? "A phone";
+  const phones = diag.screens.filter((s) => s.role === "player" && s.playerId).sort((a, b) => b.rttHigh - a.rttHigh);
+  const others = diag.screens.filter((s) => s.role !== "player");
+  const slow = phones.filter((s) => s.rttHigh >= 250);
+  const old = diag.screens.filter((s) => s.wire < 3).length;
+  const ms = (n: number | undefined | null) => (n === undefined || n === null ? "–" : `${Math.round(n)}`);
+  const bytes = (n: number) => (n >= 10_000 ? `${(n / 1024).toFixed(0)} KB` : n >= 1000 ? `${(n / 1024).toFixed(1)} KB` : `${Math.round(n)} B`);
+  const wire = Object.entries(diag.wire)
+    .map(([key, w]) => ({ role: key.split(".")[0], message: key.split(".").slice(1).join("."), ...w }))
+    .sort((a, b) => b.sum - a.sum)
+    .slice(0, 12);
+  const MESSAGES: Record<string, string> = { state: "whole state", d: "change", ack: "answer", rtt: "round-trip probe", arm: "opening notice", fx: "sound or effect", mini: "lobby game", presence: "who is connected", diag: "this panel" };
+  const ROLES: Record<string, string> = { player: "phones", host: "host screens", display: "big screens" };
+
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      <div className="grid grid-cols-3 gap-2">
+        <Tile label="Deciding who got in" value={diag.waitMs ? `${ms(diag.waitMs.p50)} ms` : "–"} hint={diag.waitMs ? `longest ${ms(diag.waitMs.max)} ms` : "no buzz yet"} />
+        <Tile label="Telling every screen" value={diag.broadcastMs ? `${diag.broadcastMs.p50.toFixed(1)} ms` : "–"} hint={diag.broadcastMs ? `longest ${diag.broadcastMs.max.toFixed(1)} ms` : ""} />
+        <Tile label="A change, to a phone" value={diag.wire["player.d"] ? bytes(diag.wire["player.d"].mean) : "–"} hint={diag.wire["player.d"] ? `largest ${bytes(diag.wire["player.d"].max)}` : ""} />
+      </div>
+      {slow.length > 0 && (
+        <p className="rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-3 py-2 text-yellow-200">
+          {slow.map((s) => name(s.playerId)).join(", ")} {slow.length === 1 ? "is" : "are"} on a slow link. Their presses still count from when they were made, but the wait to decide a buzz is longer while they could still press.
+        </p>
+      )}
+      {old > 0 && <p className="text-white/60">{old} screen{old === 1 ? " is" : "s are"} still on the page from before the last update. A reload brings {old === 1 ? "it" : "them"} up to date.</p>}
+
+      <div>
+        <h3 className="mb-1 font-semibold">Each screen</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left tabular-nums">
+            <thead className="text-xs text-white/50">
+              <tr>
+                <th className="py-1 pr-2 font-normal">Screen</th>
+                <th className="px-2 font-normal" title="There and back, measured from the server: quickest, and slowest of the last few">Round trip</th>
+                <th className="px-2 font-normal" title="How long after the server opened the buzzers this screen showed it, on the last clue">Lit after</th>
+                <th className="px-2 font-normal" title="From a press to that phone knowing who got in, on the last clue it pressed">Press → result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...others, ...phones].map((s, i) => (
+                <tr key={i} className="border-t border-line">
+                  <td className="max-w-[9rem] truncate py-1 pr-2">
+                    {s.role === "player" ? name(s.playerId) : s.role === "host" ? "Host screen" : "Big screen"}
+                    {s.wire < 3 && <span className="ml-1 text-xs text-white/40">(old page)</span>}
+                  </td>
+                  <td className={`px-2 ${s.rttHigh >= 250 ? "text-yellow-300" : ""}`}>
+                    {ms(s.rtt)}–{ms(s.rttHigh)} ms
+                  </td>
+                  <td className="px-2">{s.perf?.openLag !== undefined ? `${ms(s.perf.openLag)} ms` : "–"}</td>
+                  <td className="px-2">{s.perf?.result !== undefined ? `${ms(s.perf.result)} ms` : "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <h3 className="mb-1 font-semibold">Last buzzes</h3>
+        {!diag.decisions.length && <div className="text-white/50">None yet.</div>}
+        {[...diag.decisions].reverse().map((d, i) => (
+          <div key={i} className="flex gap-2 border-t border-line py-1">
+            <span className="min-w-0 flex-1 truncate">{d.winner ? `${name(d.winner)} got in` : "Nobody got in"}</span>
+            <span className="shrink-0 text-white/60">
+              {d.held} pressed · decided in {ms(d.waitMs)} ms{d.marginMs !== null ? ` · ${ms(d.marginMs)} ms ahead` : ""}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <div>
+        <h3 className="mb-1 font-semibold">What is being sent</h3>
+        <p className="mb-1 text-xs text-white/50">Since the server started, across every game on it.</p>
+        {wire.map((w) => (
+          <div key={`${w.role}.${w.message}`} className="flex gap-2 border-t border-line py-1 tabular-nums">
+            <span className="min-w-0 flex-1 truncate">
+              {MESSAGES[w.message] ?? w.message} <span className="text-white/50">to {ROLES[w.role] ?? w.role}</span>
+            </span>
+            <span className="shrink-0 text-white/60">
+              {w.n.toLocaleString("en-US")} × {bytes(w.mean)} = {bytes(w.sum)}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Tile({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="rounded-lg border border-line p-2">
+      <div className="text-xs text-white/50">{label}</div>
+      <div className="text-lg font-bold tabular-nums">{value}</div>
+      <div className="text-xs text-white/40">{hint}</div>
     </div>
   );
 }

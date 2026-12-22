@@ -15,7 +15,14 @@ import type { Drawing } from "./strokes";
  * Only for screens that say they understand it (WIRE_LEVEL in the handshake), so a tab left
  * open from before an update keeps getting whole drawings.
  */
-export const WIRE_LEVEL = 2;
+export const WIRE_LEVEL = 3;
+/** From this level a screen keeps the drawings it was sent and takes their numbers after that. */
+export const WIRE_INK = 2;
+/**
+ * From this level a screen takes patches in place of whole states (shared/patch.ts), reads the
+ * server's clock, lights the buzzer at a moment named in advance and stamps its presses.
+ */
+export const WIRE_PATCH = 3;
 
 /** A drawing the screen already has: its number alone. */
 interface InkRef {
@@ -61,16 +68,19 @@ function inkId(d: Drawing): number {
  * has just connected): drawings in it go as their number, the rest whole. The view itself is
  * not changed, so one view can be prepared for many screens.
  */
-export function encodeInk(view: GameView, had: ReadonlySet<number>): { view: GameView; has: Set<number> } {
+export function encodeInk(view: GameView, had: ReadonlySet<number>): { view: GameView; has: Set<number>; whole: number } {
   const has = new Set<number>();
+  /** How many drawings went whole this time. */
+  let whole = 0;
   const wire = mapInk(view, (d) => {
     const i = inkId(d);
     // Also a number when it is already earlier in this same state (your Final answer, say).
     const known = had.has(i) || has.has(i);
     has.add(i);
+    if (!known) whole++;
     return onWire(known ? { i } : { ...d, i });
   });
-  return { view: wire, has };
+  return { view: wire, has, whole };
 }
 
 // ------------------------------------------------------------------ screen
@@ -83,14 +93,17 @@ export function encodeInk(view: GameView, had: ReadonlySet<number>): { view: Gam
  * A drawing that was kept comes back as the very same object, so nothing that shows it has to
  * draw it again.
  */
-export function decodeInk(view: GameView, kept: ReadonlyMap<number, Drawing>): { view: GameView; keep: Map<number, Drawing>; missing: boolean } {
+export function decodeInk(view: GameView, kept: ReadonlyMap<number, Drawing>): { view: GameView; keep: Map<number, Drawing>; missing: boolean; whole: number } {
   const keep = new Map<number, Drawing>();
   let missing = false;
-  const whole = mapInk(view, (sent) => {
+  /** How many drawings came whole in this view. */
+  let whole = 0;
+  const out = mapInk(view, (sent) => {
     const { i, ...rest } = sent as unknown as InkOnWire;
     // No number: a server that sends every drawing whole.
     if (typeof i !== "number") return sent;
     // Whole in this state wins over a kept copy: after a server restart the numbers start again.
+    if ("strokes" in rest) whole++;
     const d = keep.get(i) ?? ("strokes" in rest ? (rest as Drawing) : kept.get(i));
     if (!d) {
       missing = true;
@@ -99,5 +112,17 @@ export function decodeInk(view: GameView, kept: ReadonlyMap<number, Drawing>): {
     keep.set(i, d);
     return d;
   });
-  return { view: whole, keep, missing };
+  return { view: out, keep, missing, whole };
+}
+
+/**
+ * A received view with every whole drawing cut down to its number. A screen that takes patches
+ * keeps the state in this form, the same form the server keeps for it: the drawings themselves
+ * live in what decodeInk kept, so they stay the very same objects from one patch to the next.
+ */
+export function inkAsRefs(view: GameView): GameView {
+  return mapInk(view, (sent) => {
+    const { i } = sent as unknown as InkOnWire;
+    return typeof i === "number" && "strokes" in sent ? onWire({ i }) : sent;
+  });
 }

@@ -4,9 +4,10 @@ import { nanoid } from "nanoid";
 import { clientEvents, handshakeSchema, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent } from "@/shared/protocol";
 import { containsProfanity, cleanName } from "./profanity";
 import { TokenBucket, hit } from "./rateLimit";
-import { RttTracker } from "./buzzQueue";
+import { NetStats } from "./buzzQueue";
+import { metrics } from "./metrics";
 import { authorizeSocket, SocketAuthError, type SocketAuthDeps } from "./socketAuth";
-import { getManager, type GameSocket, type LiveGame } from "./live";
+import { getManager, type GameSocket, type LiveGame, type ScreenPerf } from "./live";
 import { prisma } from "./db";
 import { randomToken, sha256 } from "./crypto";
 import { gameIdFromWatchToken } from "./watchToken";
@@ -158,23 +159,50 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
 
     const bucket = new TokenBucket(20, 10);
     const handlers = handlersFor(socket.data.role);
+    const role = socket.data.role;
+    let live: LiveGame | null = null;
+    void gameP.then((game) => (live = game));
 
-    // Players: measure round-trip time from the server side (clients can't fake it)
-    // so buzzes can be ordered by when the button was pressed.
-    let rttTimer: NodeJS.Timeout | null = null;
-    if (socket.data.role === "player") {
-      const tracker = new RttTracker();
-      rtts.set(socket, tracker);
-      const probe = () => {
-        const sent = gameNow();
-        raw.timeout(3000).emit("rtt", (err: Error | null) => {
-          if (!err) tracker.add(gameNow() - sent);
-        });
-      };
-      probe();
-      setTimeout(probe, 500);
-      rttTimer = setInterval(probe, 4000);
-    }
+    // Every message, counted as it goes on and comes off the wire (see metrics.ts).
+    raw.conn?.on("packetCreate", (p: { type: string; data?: unknown }) => p.type === "message" && metrics.wire("out", role, p.data));
+    raw.conn?.on("packet", (p: { type: string; data?: unknown }) => p.type === "message" && metrics.wire("in", role, p.data, KNOWN_IN));
+
+    // Measure the round trip to every screen from this side (a screen cannot fake it). A current
+    // screen answers with its own clock, so the server also learns how that clock relates to its
+    // own: that is what lets a press be dated to when it was made (see buzzQueue.ts).
+    const net = new NetStats();
+    socket.data.net = net;
+    const probe = () => {
+      const sent = gameNow();
+      raw.timeout(3000).emit("rtt", (err: Error | null, clock?: unknown) => {
+        if (err) return;
+        const now = gameNow();
+        net.probe(sent, now, clock);
+        metrics.observe(`rtt.${role}`, now - sent);
+      });
+    };
+    probe();
+    setTimeout(probe, 400);
+    setTimeout(probe, 1000);
+    // Every 4 seconds; twice a second while a clue is being read or its buzzers are open.
+    let ticks = 0;
+    const rttTimer: NodeJS.Timeout = setInterval(() => {
+      if (++ticks % 8 === 0 || live?.hot) probe();
+    }, 500);
+
+    // Two messages that are sent often and must cost nothing: outside the event table, with their own allowance.
+    const light = new TokenBucket(300, 100);
+    // "What time is it there?" A screen reads the server's clock from the answer (shared/clockSync.ts).
+    raw.on("clock", (ack?: unknown) => {
+      if (typeof ack === "function" && light.take()) (ack as (now: number) => void)(gameNow());
+    });
+    // "Still not pressed", with the phone's clock: while the buzzers are open, this is how the
+    // server knows it need not wait any longer for that phone before saying who got in.
+    raw.on("h", (stamp?: unknown) => {
+      if (role !== "player" || !light.take()) return;
+      net.heard(gameNow(), stamp);
+      live?.heardFrom();
+    });
 
     for (const event of Object.keys(clientEvents) as ClientEvent[]) {
       raw.on(event, async (payload: unknown, ack?: (a: Ack) => void) => {
@@ -192,7 +220,9 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
         const game = await gameP;
         if (!game) return reply({ ok: false, error: "Game not found" });
         try {
+          const done = metrics.timer(`handle.${event}`);
           const res = await handler(game, socket, parsed.data as never);
+          done();
           // A refusal is what the person saw as "nothing happened" or an error message.
           if (!res.ok && !QUIET_REFUSALS.has(event)) {
             const type = event === "host:action" ? (parsed.data as { action?: { type?: string } }).action?.type : undefined;
@@ -210,20 +240,22 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     // "ping timeout" (it stopped answering), "client namespace disconnect" (the page closed it).
     raw.on("disconnect", (reason) => {
       const sec = Math.round((gameNow() - connectedAt) / 1000);
-      const rttMs = rtts.get(socket)?.value || undefined;
+      const rttMs = Math.round(net.rtt.value) || undefined;
       void gameP.then((game) => logEvent("socket.disconnect", { ...who(), name: game ? playerNameOf(game) : undefined, reason, sec, rttMs, sockets: game?.sockets.size }));
     });
     raw.on("disconnect", () => {
       const left = (socketsByIp.get(ip) ?? 1) - 1;
       if (left > 0) socketsByIp.set(ip, left);
       else socketsByIp.delete(ip);
-      if (rttTimer) clearInterval(rttTimer);
+      clearInterval(rttTimer);
       void gameP.then((game) => game?.detach(socket));
     });
   });
 }
 
-const rtts = new WeakMap<object, RttTracker>();
+/** Every message a screen can send: the names the byte counts are kept under. */
+const KNOWN_IN: ReadonlySet<string> = new Set([...Object.keys(clientEvents), "clock", "h"]);
+
 /** Events whose refusals are routine (tapping fast, a lobby game that just ended): not worth a log line each. */
 const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:react", "player:cheer"]);
 
@@ -232,6 +264,10 @@ function handlersFor(role: "display" | "host" | "player"): Partial<Record<Client
     "presence:ping": () => ({ ok: true }),
     "state:resync": (game, socket) => {
       game.sendState(socket);
+      return { ok: true };
+    },
+    "client:perf": (game, socket, payload: ScreenPerf) => {
+      game.perfFrom(socket, payload);
       return { ok: true };
     },
   };
@@ -291,6 +327,10 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
   // A scorekeeper may do this too: it only takes back a ruling they are allowed to make.
   "host:history": (game, socket, payload: { on: boolean }) => {
     game.setHistory(socket, payload.on);
+    return { ok: true };
+  },
+  "host:diag": (game, socket, payload: { on: boolean }) => {
+    game.setDiag(socket, payload.on);
     return { ok: true };
   },
   "host:undoFinal": (game, _socket, payload: { contestantId: string }) => {
@@ -415,16 +455,32 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     logEvent("player.seat", { game: game.code, player: payload.playerId, name: own(game.state.players, payload.playerId)?.name, how: "reclaimed", phase: game.state.phase });
     return { ok: true, data: { playerId: payload.playerId, playerToken: token } };
   },
-  "player:buzz": async (game, socket) => {
+  "player:buzz": async (game, socket, payload: { c?: string; t?: number }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
-    const at = gameNow();
-    const accepted = await game.buzz(pid, rtts.get(socket)?.value ?? 0);
+    const arrivedAt = gameNow();
+    const net = socket.data.net;
+    // When the thumb came down: from the phone's own stamp if its clock is known, else from its round trip.
+    const press = net ? net.pressed(arrivedAt, payload.t) : { at: arrivedAt, stamped: false };
+    const accepted = await game.buzz(pid, { arrivedAt, at: press.at, stamped: press.stamped, clueId: payload.c });
     const c = game.state.clue;
     const first = c?.answering === pid;
-    const locked = (c?.lockouts[pid] ?? 0) > at;
+    const locked = (c?.lockouts[pid] ?? 0) > arrivedAt;
     // A press that did nothing is the one a player complains about: record why.
-    if (!accepted) logEvent("buzz.ignored", { game: game.code, player: pid, phase: game.state.phase, stage: c?.stage, answering: c?.answering ?? undefined, paused: game.state.paused || undefined, rttMs: rtts.get(socket)?.value || undefined });
+    if (!accepted) {
+      logEvent("buzz.ignored", {
+        game: game.code,
+        player: pid,
+        phase: game.state.phase,
+        stage: c?.stage,
+        answering: c?.answering ?? undefined,
+        paused: game.state.paused || undefined,
+        rttMs: Math.round(net?.rtt.value ?? 0),
+        creditMs: arrivedAt - press.at,
+        stamped: press.stamped || undefined,
+        stale: (payload.c && payload.c !== c?.id) || undefined,
+      });
+    }
     return { ok: true, data: { accepted, first, locked } };
   },
   "player:finalWager": (game, socket, payload: { amount: number }) => {
