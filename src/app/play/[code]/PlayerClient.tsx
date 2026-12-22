@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { getPlayerToken, setPlayerToken, clearPlayerToken, useGame } from "@/client/useGame";
 import { sound } from "@/client/sound";
 import { useClueFont } from "@/client/warmFont";
+import { buzzTimes } from "@/client/buzzTimes";
 import { useWakeLock } from "@/client/useWakeLock";
 import { DrawingPad } from "@/components/DrawingPad";
 import { Ink } from "@/components/Ink";
@@ -22,7 +23,7 @@ export default function PlayerClient({ code }: { code: string }) {
   const [kicked, setKicked] = useState<string | null>(null);
   useWakeLock();
   const [flash, setFlash] = useState<string | null>(null);
-  const { view, mini, status, error, emit, now, reconnect, buzz, pressed, link } = useGame({
+  const { view, mini, status, error, emit, now, reconnect, buzz, pressed, opening, link } = useGame({
     role: "player",
     code,
     onFx: (fx) => {
@@ -136,7 +137,7 @@ export default function PlayerClient({ code }: { code: string }) {
       <ScoreToast score={view.scores[me.contestantId ?? ""] ?? 0} streak={view.streaks[me.contestantId ?? ""] ?? 0} />
       {flash && <div className="bg-red-600 py-2 text-center font-semibold">{flash}</div>}
       <div className="flex flex-1 flex-col p-4">
-        <PlayerStage view={view} mini={mini} emit={emit} buzz={buzz} pressed={pressed} now={now} onFlash={setFlash} />
+        <PlayerStage view={view} mini={mini} emit={emit} buzz={buzz} pressed={pressed} opening={opening} now={now} onFlash={setFlash} />
       </div>
     </main>
   );
@@ -649,7 +650,7 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
 
 // -------------------------------------------------------------------- stage
 
-function PlayerStage({ view, mini, emit, buzz, pressed, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; buzz: Buzz; pressed: boolean; now: () => number; onFlash: (s: string) => void }) {
+function PlayerStage({ view, mini, emit, buzz, pressed, opening, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; buzz: Buzz; pressed: boolean; opening: Opening | null; now: () => number; onFlash: (s: string) => void }) {
   // Before the game, and during a break in the middle of it, the phone is in the lobby.
   if (view.phase === "lobby" || view.onBreak) return <LobbyWait view={view} mini={mini} emit={emit} now={now} />;
   // Reactions stay out of the way while a clue is live so nobody mis-taps the buzzer.
@@ -669,7 +670,7 @@ function PlayerStage({ view, mini, emit, buzz, pressed, now, onFlash }: { view: 
       ) : view.phase === "board" && !view.clue ? (
         <BetweenClues view={view} />
       ) : (
-        <Buzzer view={view} press={buzz} sent={pressed} now={now} onFlash={onFlash} />
+        <Buzzer view={view} press={buzz} sent={pressed} opening={opening} now={now} onFlash={onFlash} />
       )}
       {view.settings.reactions && quiet && <ReactionBar emit={emit} />}
     </>
@@ -984,7 +985,41 @@ function CluePhoto({ media }: { media: Media | null | undefined }) {
 }
 
 /** `sent`: this phone has a press in the race that is on, and nobody is known to have got in yet. */
-function Buzzer({ view, press, sent, now, onFlash }: { view: GameView; press: Buzz; sent: boolean; now: () => number; onFlash: (s: string) => void }) {
+/** The buzzers of this clue open at `at` (performance.now() time), a moment from now. */
+type Opening = { clue: string; at: number };
+/** Chrome and browsers built on it (see the buzzer's lighting, below). */
+const LEADS_BY_A_FRAME = typeof navigator !== "undefined" && ("userAgentData" in navigator || /\bChrome\//.test(navigator.userAgent));
+/** One frame at 60 a second. A screen that refreshes faster has shorter frames, and gets a shorter lead. */
+const MAX_LIGHT_LEAD_MS = 16;
+
+/**
+ * How long this screen's frames are, in ms (0: not measured yet). Measured when a clue comes up
+ * and when someone gets in, so it is known the moment an opening is announced: after a wrong
+ * answer the notice is short, and a phone on a slow link has no time left to measure. Without
+ * this, that phone would light a frame behind one on a quick link.
+ */
+let frameMs = 0;
+let framing = false;
+function measureFrames() {
+  if (framing || typeof requestAnimationFrame !== "function") return;
+  framing = true;
+  const gaps: number[] = [];
+  let last = 0;
+  const step = (t: number) => {
+    if (last) gaps.push(t - last);
+    last = t;
+    if (gaps.length < 6) return void requestAnimationFrame(step);
+    framing = false;
+    // The first gap can be short (frames start up at any point of one). Of the rest, the second
+    // shortest: a busy page stretches gaps and never shrinks them, and too long a lead would
+    // show the light early.
+    frameMs = gaps.slice(1).sort((a, b) => a - b)[1];
+  };
+  requestAnimationFrame(step);
+}
+const leadFor = (frame: number) => Math.max(0, Math.min(MAX_LIGHT_LEAD_MS, frame - 1));
+
+function Buzzer({ view, press, sent, opening, now, onFlash }: { view: GameView; press: Buzz; sent: boolean; opening: Opening | null; now: () => number; onFlash: (s: string) => void }) {
   const me = view.me!;
   const c = view.clue;
   const [pressed, setPressed] = useState(false);
@@ -1014,20 +1049,25 @@ function Buzzer({ view, press, sent, now, onFlash }: { view: GameView; press: Bu
   // A tap in the hand when it is time to act: buzzers just opened, or it is your turn to answer.
   const canPress = !!c && !c.dailyDouble && c.stage === "open" && !c.answering && !attempted && !view.paused;
   const alertSound = view.settings.sound.playerBuzzSound;
+  /** The alert sound already set to play at the opening of this clue (see below). */
+  const cued = useRef<{ clue: string; stop: () => void } | null>(null);
   useEffect(() => {
     if (!canPress) return;
     // Strong enough to feel in a pocket. iPhones ignore vibrate, so they get the sound alone.
     navigator.vibrate?.([90, 50, 90]);
-    if (alertSound && sound().unlocked) sound().play("phoneOpen");
+    if (alertSound && sound().unlocked && cued.current?.clue !== c?.id) sound().play("phoneOpen");
+    cued.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening, not per clue change
   }, [canPress, alertSound]);
   useEffect(() => {
     if (answeringMe) navigator.vibrate?.([70, 40, 70]);
   }, [answeringMe]);
 
   // How the race went, in the times the server judged by: yours, and the gap to the other one.
-  const mine = c?.buzzes.find((b) => b.playerId === me.playerId);
-  const winner = c?.answering ? c.buzzes.find((b) => b.playerId === c.answering) : undefined;
-  const runnerUp = answeringMe && c ? [...c.buzzes].filter((b) => b.playerId !== me.playerId).sort((a, b) => a.at - b.at)[0] : undefined;
+  const times = buzzTimes(c);
+  const mine = times.find((b) => b.playerId === me.playerId);
+  const winner = c?.answering ? times.find((b) => b.playerId === c.answering) : undefined;
+  const runnerUp = answeringMe ? times.find((b) => b.playerId !== me.playerId) : undefined;
 
   let label = "Waiting for a clue…";
   let detail = "";
@@ -1039,11 +1079,11 @@ function Buzzer({ view, press, sent, now, onFlash }: { view: GameView; press: Bu
     if (c.stage === "revealed") label = "Answer revealed";
     else if (answeringMe) {
       label = "You're in! Answer now";
-      if (mine && c.openedAt !== null) detail = `${Math.max(0, mine.at - c.openedAt)} ms${runnerUp ? ` · ${Math.max(0, runnerUp.at - mine.at)} ms ahead of ${playerName(view, runnerUp.playerId)}` : ""}`;
+      if (mine && c.openedAt !== null) detail = `${mine.ms} ms${runnerUp ? ` · ${Math.max(0, runnerUp.ms - mine.ms)} ms ahead of ${playerName(view, runnerUp.playerId)}` : ""}`;
       tone = "bg-gold text-black podium-buzzed";
     } else if (answeringOther) {
       label = `Locked — ${playerName(view, c.answering)} buzzed in`;
-      if (mine && winner) detail = `${Math.max(0, mine.at - winner.at)} ms ahead of you`;
+      if (mine && winner) detail = `${Math.max(0, mine.ms - winner.ms)} ms ahead of you`;
       tone = "bg-neutral-800 text-white/60";
     } else if (attempted) label = "You already answered this one";
     else if (locked) {
@@ -1064,19 +1104,97 @@ function Buzzer({ view, press, sent, now, onFlash }: { view: GameView; press: Bu
     }
   }
 
+  // The buzzers open in a moment, and this phone may press. The page is told a little ahead, so
+  // the button can light at the instant itself by an animation the browser runs on its own. A
+  // slow phone, or a page that is busy just then (drawing, tidying memory), lights when a fast
+  // idle one does; before, it lit as much later as its page took. The alert sound is set on the
+  // sound hardware's clock the same way. The state follows and the real lit button takes over.
+  // (Also after a wrong answer, when the buzzers open again: the button is still "Locked" until that instant.)
+  const lightAt = opening && c && opening.clue === c.id && (c.stage === "reading" ? enabled : c.stage === "answering" && !answeringMe) && !locked && !view.paused ? opening.at : null;
+  const litRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = litRef.current;
+    if (lightAt === null || !el || typeof el.animate !== "function") return;
+    // The animation's clock must be the page's clock, or its moment is not ours.
+    const clock = document.timeline?.currentTime;
+    if (typeof clock !== "number" || Math.abs(clock - performance.now()) > 50) return;
+    const anim = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1, fill: "both" });
+    // Chrome and its kin draw an animation as it stands at the start of a frame, and that frame
+    // reaches the glass one frame later. Started one frame ahead, the light reaches the glass at
+    // the first refresh at or after the moment, never before it. The frame's length is measured
+    // ahead of need (measureFrames) and again here while the animation waits, if there is time.
+    // Other browsers get no head start: how they time a frame is not known, and a light that
+    // shows early would be worse than one a frame late.
+    let raf = 0;
+    let last = 0;
+    let lead = LEADS_BY_A_FRAME && frameMs ? leadFor(frameMs) : 0;
+    anim.startTime = lightAt - lead;
+    const gaps: number[] = [];
+    const measure = (t: number) => {
+      raf = 0;
+      // The first gap is skipped: frames start up at any point of one, so it can be short.
+      if (last && gaps.push(t - last) > 2) {
+        // The middle one, and of two the shorter: a frame that was dropped reads as a long gap, and a lead too long shows the light early.
+        const usual = gaps.slice(1).sort((a, b) => a - b)[(gaps.length - 2) >> 1];
+        const next = leadFor(usual);
+        // Not in the last moments: a change that lands late would do more harm than the lead does good.
+        if (Math.abs(next - lead) > 0.5 && performance.now() < lightAt - 30) anim.startTime = lightAt - (lead = next);
+      }
+      last = t;
+      if (gaps.length < 6 && performance.now() < lightAt - 40) raf = requestAnimationFrame(measure);
+    };
+    if (LEADS_BY_A_FRAME) raf = requestAnimationFrame(measure);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      anim.cancel();
+    };
+  }, [lightAt]);
+  const stage = c?.stage;
+  const clueId = c?.id;
+  useEffect(() => {
+    if (LEADS_BY_A_FRAME && (stage === "reading" || stage === "answering")) measureFrames();
+  }, [clueId, stage]);
+  const openingClue = lightAt === null ? null : c!.id;
+  useEffect(() => {
+    if (lightAt === null || openingClue === null) {
+      // Called off before the buzzers opened: no sound for it.
+      if (cued.current && !canPress) {
+        cued.current.stop();
+        cued.current = null;
+      }
+      return;
+    }
+    if (alertSound && sound().unlocked) cued.current = { clue: openingClue, stop: sound().playIn("phoneOpen", lightAt - performance.now()) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- set once per opening
+  }, [lightAt, openingClue]);
+  // The clue went away with the sound still waiting for its moment: no sound for an opening that never came.
+  // (Once the buzzers have opened there is nothing left here to stop.)
+  useEffect(
+    () => () => {
+      cued.current?.stop();
+      cued.current = null;
+    },
+    [],
+  );
+  // Lit by the overlay while the state has yet to say so (a page that is busy at that moment): a
+  // press made from the instant on counts, as the button shows. `t` is the input event's time.
+  const litBy = (t: number) => lightAt !== null && (t > 0 && t <= performance.now() ? t : performance.now()) >= lightAt;
+
   // A player at a keyboard (a laptop at the table, a remote player) buzzes with Space or Enter.
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled && lightAt === null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || (e.code !== "Space" && e.code !== "Enter") || e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+      if (!enabled && !litBy(e.timeStamp)) return;
       e.preventDefault();
       void buzz(e.timeStamp);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [enabled, buzz]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- litBy changes only with lightAt
+  }, [enabled, lightAt, buzz]);
 
   return (
     <div className="flex flex-1 flex-col gap-4">
@@ -1094,22 +1212,27 @@ function Buzzer({ view, press, sent, now, onFlash }: { view: GameView; press: Bu
       {c?.stage === "revealed" && !c.dailyDouble ? <BetweenClues view={view} /> : (
       <button
         type="button"
-        disabled={!enabled}
+        disabled={!enabled && lightAt === null}
         onPointerDown={(e) => {
           e.preventDefault();
-          if (!enabled) return;
+          if (!enabled && !litBy(e.timeStamp)) return;
           void buzz(e.timeStamp);
           setPressed(true);
         }}
         onPointerUp={() => setPressed(false)}
         onPointerLeave={() => setPressed(false)}
         onContextMenu={(e) => e.preventDefault()}
-        className={`flex min-h-[50vh] flex-1 items-center justify-center rounded-[2rem] border-4 border-black/25 text-center text-4xl font-black uppercase transition-transform duration-75 select-none [touch-action:manipulation] [-webkit-touch-callout:none] ${tone} ${pressed ? "translate-y-1 scale-[0.97] shadow-none" : "shadow-[inset_0_-0.7rem_0_rgba(0,0,0,0.28),inset_0_0.35rem_0_rgba(255,255,255,0.16)]"}`}
+        className={`relative flex min-h-[50vh] flex-1 items-center justify-center rounded-[2rem] border-4 border-black/25 text-center text-4xl font-black uppercase transition-transform duration-75 select-none [touch-action:manipulation] [-webkit-touch-callout:none] ${tone} ${pressed ? "translate-y-1 scale-[0.97] shadow-none" : "shadow-[inset_0_-0.7rem_0_rgba(0,0,0,0.28),inset_0_0.35rem_0_rgba(255,255,255,0.16)]"}`}
       >
         <span className="px-6">
           {label}
           {detail && <span className="mt-3 block text-base font-semibold normal-case tracking-normal opacity-75">{detail}</span>}
         </span>
+        {lightAt !== null && (
+          <span ref={litRef} aria-hidden data-lit-at={Math.round(lightAt)} className="pointer-events-none absolute -inset-1 flex items-center justify-center rounded-[2rem] border-4 border-black/25 bg-red-600 text-white opacity-0 [will-change:opacity]">
+            <span className="px-6">BUZZ!</span>
+          </span>
+        )}
       </button>
       )}
     </div>

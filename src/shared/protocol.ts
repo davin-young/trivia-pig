@@ -240,6 +240,8 @@ export interface DiagView {
     clockErr: number | null;
     /** The most a press from this screen is dated before it arrived. */
     credit: number;
+    /** Its page is hidden: decisions do not wait for it. */
+    away?: boolean;
     perf: ScreenPerf | null;
   }[];
   decisions: BuzzDecision[];
@@ -247,6 +249,8 @@ export interface DiagView {
   wire: Record<string, { n: number; mean: number; max: number; sum: number }>;
   broadcastMs: { p50: number; p90: number; max: number } | null;
   waitMs: { p50: number; p90: number; max: number } | null;
+  /** How late the server's own timers ran (the worst in each two seconds): what a busy server adds to everything. */
+  loopMs?: { p50: number; p90: number; max: number } | null;
 }
 
 

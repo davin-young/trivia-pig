@@ -218,6 +218,7 @@ Useful scripts:
 | `npx tsx scripts/dev-bots.ts` | creates a game and joins 3 bot players, for UI work |
 | `npm run bench:buzz` | buzzer benchmark against a running server: simulated phones on slow links, scored for fairness, speed and bytes ([`docs/BUZZER.md`](docs/BUZZER.md)) |
 | `npm run bench:page` | page weight against a running production build: what a phone downloads to open the game |
+| `npm run bench:light` | when the phone's buzzer really turns red, read off the frames a real Chrome draws, with the page idle, slowed and held busy |
 
 To test on phones on your LAN, set `APP_URL=http://<your-lan-ip>:3000`.
 

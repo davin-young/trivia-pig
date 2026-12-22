@@ -21,6 +21,8 @@
  *   NET=lan|wifi|mixed|bad     the room's links (default mixed)
  *   LEGACY=1                   phones behave like before patches / clock reading (for a baseline)
  *   MAX_WAIT=150               the game's "longest wait for a slow phone" setting, in ms
+ *   AWAY=3                     this many of the phones have their page hidden (connected, nobody pressing)
+ *   WRONG=0.5                  this share of first answers is ruled wrong, and the others race again
  *   OUT=file.json              also write the numbers as JSON
  *
  * Limits, so a run can fail (each is checked only when set):
@@ -28,6 +30,8 @@
  *   MAX_PHONE_BYTES=4000       bytes sent to one phone per clue
  *   MAX_SERVER_ADDED_P50=90    ms between the winning press arriving and the server saying so (median)
  *   MAX_OPEN_SPREAD_P90=60     ms between the first and the last phone showing the buzzers open (p90)
+ *   MAX_AGAIN_SPREAD_P50=15    the same after a wrong answer, when the buzzers open again: the median,
+ *                              which one stall of the machine does not move (needs WRONG)
  */
 import { writeFileSync } from "node:fs";
 import { io, type Socket } from "socket.io-client";
@@ -43,6 +47,10 @@ const CLUES = Number(process.env.CLUES ?? 40);
 const NET = (process.env.NET ?? "mixed") as keyof typeof ROOMS;
 const LEGACY = process.env.LEGACY === "1";
 const SEED = Number(process.env.SEED ?? 1);
+/** This many of the phones have their page hidden (locked, or in another app): connected, but nobody can press on them. */
+const AWAY = Number(process.env.AWAY ?? 0);
+/** This share of the first answers is ruled wrong: the buzzers open again and the other phones race a second time. */
+const WRONG = Number(process.env.WRONG ?? 0);
 /** The host's "longest wait for a slow phone" setting, when the run should try another value. */
 const MAX_WAIT = process.env.MAX_WAIT === undefined ? undefined : Number(process.env.MAX_WAIT);
 
@@ -292,7 +300,7 @@ async function api(path: string, init: RequestInit & { cookie?: string } = {}) {
 // ------------------------------------------------------------------ the game
 
 async function main() {
-  console.log(`Buzzer benchmark against ${BASE}: ${PLAYERS} phones, ${CLUES} clues, room "${NET}"${LEGACY ? ", phones as before the update" : ""}, seed ${SEED}`);
+  console.log(`Buzzer benchmark against ${BASE}: ${PLAYERS} phones${AWAY ? ` (${AWAY} with the page hidden)` : ""}, ${CLUES} clues, room "${NET}"${LEGACY ? ", phones as before the update" : ""}, seed ${SEED}`);
   const login = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: EMAIL, password: PASSWORD }) });
   if (!login.ok) throw new Error(`could not sign in as ${EMAIL} (${login.status})`);
   const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
@@ -314,6 +322,15 @@ async function main() {
     p.playerId = p.view!.me!.playerId;
   }
   await host.until((v) => v.players.length === PLAYERS, "everyone in");
+  const away = new Set(phones.slice(0, AWAY));
+  for (const p of away) p.link.setHidden(true);
+  const playing = phones.filter((p) => !away.has(p));
+  const kinds = new Map<string, { phones: number; first: number; won: number }>();
+  for (const p of playing) {
+    const k = kinds.get(p.slow.shape!.kind) ?? { phones: 0, first: 0, won: 0 };
+    k.phones++;
+    kinds.set(p.slow.shape!.kind, k);
+  }
   await sleep(1500); // let the first clock readings and round-trip probes land
   const act = async (action: Record<string, unknown>) => {
     const r = await host.emit("host:action", { action });
@@ -339,6 +356,9 @@ async function main() {
     pressers: number;
   }[] = [];
   let ignored = 0;
+  /** Second races, after a wrong answer. `share`: the wins each kind of link would have if every phone in a race stood the same chance. */
+  const again: { fair: boolean; robbedMs: number; lag: number[]; spread: number }[] = [];
+  const againKinds = new Map<string, { share: number; first: number; won: number }>([...kinds.keys()].map((k) => [k, { share: 0, first: 0, won: 0 }]));
 
   counting = true;
   for (let k = 0; k < CLUES; k++) {
@@ -348,8 +368,8 @@ async function main() {
     const pressAt = new Map<Screen, number>();
     const upOf = new Map<Screen, number>();
     const knewAt = new Map<Screen, { at: number; down: number }>();
-    const going = phones.filter(() => rnd() < 0.7);
-    if (going.length < 2) going.push(...phones.filter((p) => !going.includes(p)).slice(0, 2 - going.length));
+    const going = playing.filter(() => rnd() < 0.7);
+    if (going.length < 2) going.push(...playing.filter((p) => !going.includes(p)).slice(0, 2 - going.length));
     const reaction = new Map(going.map((p) => [p, Math.max(110, 255 + 45 * bell())]));
     for (const sc of screens) {
       sc.onView = (v) => {
@@ -381,6 +401,8 @@ async function main() {
     const winner = phones.find((p) => p.playerId === answered.clue!.answering)!;
     const pressed = going.filter((p) => pressAt.has(p)).sort((a, b) => pressAt.get(a)! - pressAt.get(b)!);
     const truth = pressed[0];
+    kinds.get(truth.slow.shape!.kind)!.first++;
+    kinds.get(winner.slow.shape!.kind)!.won++;
     const lags = phones.filter((p) => seenOpen.has(p)).map((p) => seenOpen.get(p)! - opened);
     const seen = phones.filter((p) => seenOpen.has(p)).map((p) => seenOpen.get(p)!);
     const wk = knewAt.get(winner);
@@ -399,6 +421,49 @@ async function main() {
       pressers: pressed.length,
     });
     for (const sc of screens) sc.onView = null;
+    if (rnd() < WRONG) {
+      // Wrong: the buzzers open again, and everyone but the one who answered may race.
+      const seen2 = new Map<Screen, number>();
+      const press2 = new Map<Screen, number>();
+      const others = playing.filter((p) => p !== winner);
+      const going2 = others.filter(() => rnd() < 0.7);
+      if (going2.length < 2) going2.push(...others.filter((p) => !going2.includes(p)).slice(0, 2 - going2.length));
+      const reaction2 = new Map(going2.map((p) => [p, Math.max(110, 255 + 45 * bell())]));
+      for (const sc of phones) {
+        sc.onView = (v) => {
+          const c = v.clue;
+          if (!c || c.id !== clueId || seen2.has(sc)) return;
+          // Open again (a new opening moment), or already someone else's turn.
+          if (!((c.stage === "open" && c.openedAt !== opened) || (c.answering && c.answering !== winner.playerId))) return;
+          seen2.set(sc, perfNow());
+          const r = reaction2.get(sc);
+          if (r !== undefined)
+            setTimeout(() => {
+              press2.set(sc, perfNow());
+              void sc.link.buzz().then((a) => {
+                if (!a.ok || !a.data?.accepted) ignored++;
+              });
+            }, r);
+        };
+      }
+      await act({ type: "clue/judge", correct: false });
+      const second = await host.until((v) => v.clue?.id === clueId && !!v.clue.answering && v.clue.answering !== winner.playerId, "someone in the second time", 10_000);
+      await sleep(700);
+      for (const sc of phones) sc.onView = null;
+      const opened2 = host.view!.clue!.openedAt ?? second.clue!.openedAt!;
+      const winner2 = phones.find((p) => p.playerId === second.clue!.answering)!;
+      const pressed2 = going2.filter((p) => press2.has(p)).sort((a, b) => press2.get(a)! - press2.get(b)!);
+      const shown = others.filter((p) => seen2.has(p)).map((p) => seen2.get(p)!);
+      again.push({
+        fair: winner2 === pressed2[0],
+        robbedMs: winner2 === pressed2[0] ? 0 : press2.get(winner2)! - press2.get(pressed2[0])!,
+        lag: shown.map((t) => t - opened2),
+        spread: Math.max(...shown) - Math.min(...shown),
+      });
+      againKinds.get(pressed2[0].slow.shape!.kind)!.first++;
+      againKinds.get(winner2.slow.shape!.kind)!.won++;
+      for (const p of going2) againKinds.get(p.slow.shape!.kind)!.share += 1 / going2.length;
+    }
     await act({ type: "clue/judge", correct: true });
     await host.until((v) => v.clue?.stage === "revealed", "revealed");
     await act({ type: "clue/close" });
@@ -421,6 +486,18 @@ async function main() {
     legacy: LEGACY,
     seed: SEED,
     maxWait: MAX_WAIT ?? null,
+    away: AWAY,
+    byKind: Object.fromEntries(kinds),
+    again: again.length
+      ? {
+          races: again.length,
+          fairPct: (100 * again.filter((r) => r.fair).length) / again.length,
+          robbedMs: again.filter((r) => !r.fair).map((r) => Math.round(r.robbedMs)),
+          lag: { p50: pct(again.flatMap((r) => r.lag), 50), p90: pct(again.flatMap((r) => r.lag), 90), worst: Math.max(...again.flatMap((r) => r.lag)) },
+          spread: { p50: pct(again.map((r) => r.spread), 50), p90: pct(again.map((r) => r.spread), 90), worst: Math.max(...again.map((r) => r.spread)) },
+          byKind: Object.fromEntries(againKinds),
+        }
+      : null,
     fairPct: (100 * fair) / results.length,
     contested: hard.length,
     contestedFairPct: hard.length ? (100 * hard.filter((r) => r.fair).length) / hard.length : NaN,
@@ -447,6 +524,8 @@ async function main() {
   console.log(`  the phone pressed first got in:           ${fair}/${results.length} clues (${f(summary.fairPct, 1)}%)`);
   console.log(`  ...when the top two were under 30 ms apart: ${hard.filter((r) => r.fair).length}/${hard.length}`);
   if (robbed.length) console.log(`  ${line("when it did not, it had pressed earlier by", robbed)} ms`);
+  // A kind of link that gets in less often than it pressed first is being short-changed.
+  console.log(`  by kind of link (phones: pressed first / got in): ${[...kinds].map(([k, v]) => `${k} ×${v.phones}: ${v.first} / ${v.won}`).join(", ")}`);
   console.log("\nSpeed (ms)");
   console.log(`  ${line("press -> winner's phone knows", results.map((r) => r.winnerTotal))}`);
   console.log(`  ${line("  of which added by the server", results.map((r) => r.winnerServer))}`);
@@ -456,6 +535,15 @@ async function main() {
   console.log(`  ${line("first phone to last phone showing it", results.map((r) => r.openSpread))}`);
   console.log(`  ${line("server opens -> host screen shows it", results.map((r) => r.hostLag))}`);
   console.log(`  ${line("server opens -> big screen shows it", results.map((r) => r.displayLag))}`);
+  if (again.length) {
+    console.log(`\nAfter a wrong answer (${again.length} second races)`);
+    const robbed = again.filter((r) => !r.fair).map((r) => Math.round(r.robbedMs));
+    console.log(`  the phone pressed first got in:           ${again.filter((r) => r.fair).length}/${again.length}${robbed.length ? `   (when not, the one who got in pressed ${robbed.join(", ")} ms later)` : ""}`);
+    console.log(`  ${line("buzzers open again -> a phone shows it", again.flatMap((r) => r.lag))} ms`);
+    console.log(`  ${line("first phone to last phone showing it", again.map((r) => r.spread))} ms`);
+    // Every phone reacts alike here, so a kind of link that gets in less often than its share was shown the buzzers later.
+    console.log(`  by kind of link (even share of the wins / pressed first / got in): ${[...againKinds].map(([k, v]) => `${k}: ${f(v.share, 1)} / ${v.first} / ${v.won}`).join(", ")}`);
+  }
   console.log("\nSize (bytes)");
   console.log(`  per clue, one phone:    ${f(summary.bytesPerCluePerPhone.down)} down, ${f(summary.bytesPerCluePerPhone.up)} up`);
   console.log(`  per clue, host screen:  ${f(summary.bytesPerClueHost.down)} down, ${f(summary.bytesPerClueHost.up)} up`);
@@ -479,8 +567,9 @@ async function main() {
     ["MAX_PHONE_BYTES", "bytes sent to one phone per clue", summary.bytesPerCluePerPhone.down, true],
     ["MAX_SERVER_ADDED_P50", "ms the server added before saying who got in (median)", summary.serverAdded.p50, true],
     ["MAX_OPEN_SPREAD_P90", "ms from the first phone showing the buzzers open to the last (p90)", summary.openSpread.p90, true],
+    ["MAX_AGAIN_SPREAD_P50", "after a wrong answer: ms from the first phone showing the buzzers open again to the last (median; needs WRONG)", summary.again?.spread.p50 ?? NaN, true],
   ];
-  const broken = limits.filter(([env, , got, over]) => process.env[env] !== undefined && (over ? got > Number(process.env[env]) : got < Number(process.env[env])));
+  const broken = limits.filter(([env, , got, over]) => process.env[env] !== undefined && !(over ? got <= Number(process.env[env]) : got >= Number(process.env[env])));
   for (const [env, what, got, over] of broken) console.error(`FAIL: ${what} is ${f(got, 1)}, ${over ? "over" : "under"} the limit of ${process.env[env]} (${env}).`);
   if (broken.length) process.exit(1);
   if (limits.some(([env]) => process.env[env] !== undefined)) console.log("\nWithin every limit that was set.");
