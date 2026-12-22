@@ -26,6 +26,10 @@ describe("what a page makes a browser fetch up front", () => {
     expect(assetsOf("", link).now).toEqual(["/_next/static/media/a.woff2", "/_next/static/media/b.woff2"]);
   });
 
+  it("reads tags whatever case they are written in", () => {
+    expect(assetsOf('<SCRIPT SRC="/a.js"></SCRIPT><LINK REL="stylesheet" HREF="/a.css"/>').now).toEqual(["/a.js", "/a.css"]);
+  });
+
   it("counts a file once however many times it is asked for", () => {
     expect(assetsOf('<script src="/a.js"></script><link rel="preload" as="script" href="/a.js"/>', '</a.js>; rel=preload; as="script"').now).toEqual(["/a.js"]);
   });

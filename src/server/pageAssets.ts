@@ -5,16 +5,16 @@
 export function assetsOf(html: string, linkHeader = ""): { now: string[]; old: string[] } {
   const now = new Set<string>();
   const old = new Set<string>();
-  for (const m of html.matchAll(/<script\b[^>]*>/g)) {
-    const src = /\bsrc="([^"]+)"/.exec(m[0])?.[1];
+  for (const m of html.matchAll(/<script\b[^>]*>/gi)) {
+    const src = /\bsrc="([^"]+)"/i.exec(m[0])?.[1];
     if (src) (/\bnomodule\b/i.test(m[0]) ? old : now).add(src);
   }
-  for (const m of html.matchAll(/<link\b[^>]*>/g)) {
+  for (const m of html.matchAll(/<link\b[^>]*>/gi)) {
     const tag = m[0];
-    const href = /\bhref="([^"]+)"/.exec(tag)?.[1];
-    const rel = /\brel="([^"]+)"/.exec(tag)?.[1] ?? "";
+    const href = /\bhref="([^"]+)"/i.exec(tag)?.[1];
+    const rel = /\brel="([^"]+)"/i.exec(tag)?.[1] ?? "";
     if (!href) continue;
-    if (rel.includes("stylesheet") || (rel.includes("preload") && /\bas="(script|style|font)"/.test(tag)) || rel.includes("modulepreload")) now.add(href);
+    if (rel.includes("stylesheet") || (rel.includes("preload") && /\bas="(script|style|font)"/i.test(tag)) || rel.includes("modulepreload")) now.add(href);
   }
   // Link: </a.woff2>; rel=preload; as="font", </b.js>; rel=preload; as="script"
   for (const m of linkHeader.matchAll(/<([^>]+)>([^,]*)/g)) {
