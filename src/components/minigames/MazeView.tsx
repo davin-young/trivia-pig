@@ -2,7 +2,7 @@
 
 import type { GameView } from "@/engine/views";
 import { WALL, type MiniX } from "@/shared/minigames";
-import { TEAM_COLORS } from "@/shared/protocol";
+import { TEAM_COLORS } from "@/shared/lists";
 
 /** The pig maze, drawn the same way on the big screen and on phones. */
 export function MazeView({ x, view, me, className }: { x: MiniX; view: GameView; me?: string; className?: string }) {

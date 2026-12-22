@@ -1,0 +1,777 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GameLink, type LinkSocket } from "@/client/gameLink";
+import { GameHistory } from "@/engine/history";
+import { DEFAULT_SETTINGS, type Settings } from "@/engine/types";
+import type { GameView } from "@/engine/views";
+import { makeRound, type BoardContent } from "@/shared/board";
+import { gameNow } from "@/shared/clock";
+import type { Ack } from "@/shared/protocol";
+import { EARLY_GRACE_MS, MAX_CREDIT_MS, MIN_CREDIT_MS, NetStats, decideAt } from "./buzzQueue";
+import { ARM_LEAD_MIN_MS, LATE_BATCH_MS, LiveGame, OPEN_DELAY_MIN_MS, type GameManager, type GameSocket } from "./live";
+import { playerHandlers } from "./socket";
+
+vi.mock("./db", () => ({ prisma: {} }));
+
+const ink = { v: 1 as const, w: 600, h: 240, strokes: [{ c: "#fff", s: 8, p: [[1, 1, 0.5], [9, 9, 0.5], [40, 12, 0.6]] as [number, number, number][] }] };
+
+let games: LiveGame[] = [];
+let n = 0;
+
+/** A game with Ann, Bob and Cy in it and the first clue being read. */
+function room(settings: Partial<Settings> = {}, withInk = false) {
+  const r1 = makeRound("single", 3, [100, 200, 300]);
+  r1.categories.forEach((c, ci) => c.clues.forEach((q, qi) => ((q.text = `clue ${ci} ${qi}`), (q.answer = `ans ${ci}${qi}`))));
+  const board: BoardContent = { rounds: [r1], final: { category: "Last", text: "the end", answer: "fin" } as BoardContent["final"] };
+  const history = new GameHistory({ board, settings: { ...DEFAULT_SETTINGS, ...settings } });
+  const game = new LiveGame(`g${++n}`, "ABCDE", "owner", null, "Test", history, { scheduleEvict() {} } as unknown as GameManager);
+  (game as unknown as { scheduleSave: () => void }).scheduleSave = () => {};
+  games.push(game);
+  for (const [id, name] of [["a", "Ann"], ["b", "Bob"], ["c", "Cy"]]) {
+    game.dispatch({ type: "player/join", playerId: id, name, signature: withInk ? { ...ink } : null, avatar: withInk ? { ...ink } : null }, `player:${id}`);
+  }
+  game.dispatch({ type: "game/start", dailyDoubles: {} }, "host:u");
+  game.dispatch({ type: "clue/open", clueId: board.rounds[0].categories[0].clues[0].id }, "host:u");
+  return game;
+}
+
+/** What the server has measured about a link: `rtt` ms there and back, and a clock `skew` ms ahead of the server's. */
+function measured(rtt: number, skew = 0) {
+  const net = new NetStats();
+  const now = gameNow();
+  for (let i = 0; i < 3; i++) net.probe(now - rtt, now, now - rtt / 2 + skew);
+  return net;
+}
+
+/** A connected screen that keeps everything it is sent. */
+function screen(game: LiveGame, data: Partial<GameSocket["data"]>, rtt = 10) {
+  const sent: [string, ...unknown[]][] = [];
+  const net = measured(rtt);
+  const socket = {
+    id: `s${++n}`,
+    data: { role: "player", gameId: game.id, code: game.code, playerId: null, wire: 3, net, ...data },
+    emit: (event: string, ...args: unknown[]) => sent.push([event, ...(JSON.parse(JSON.stringify(args)) as unknown[])]),
+    disconnect: () => {},
+  } as unknown as GameSocket;
+  game.attach(socket);
+  const of = (event: string) => sent.filter((m) => m[0] === event);
+  return { socket, sent, net, of };
+}
+const phone = (game: LiveGame, playerId: string, rtt = 10, wire = 3) => screen(game, { role: "player", playerId, wire }, rtt);
+
+/** Open the buzzers and return the moment they opened. */
+async function open(game: LiveGame) {
+  const opened = game.openBuzzers("host:u");
+  vi.advanceTimersByTime(OPEN_DELAY_MIN_MS + 1);
+  expect(await opened).toBe(true);
+  expect(game.state.clue?.stage).toBe("open");
+  return game.state.clue!.openedAt!;
+}
+
+/** A press that arrives now and was made `ago` ms ago, by the phone's own stamp. */
+const press = (game: LiveGame, id: string, ago = 0, stamped = true) => game.buzz(id, { arrivedAt: gameNow(), at: gameNow() - ago, stamped, clueId: game.state.clue?.id });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0);
+});
+afterEach(() => {
+  for (const g of games) g.dispose();
+  games = [];
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe("who gets in", () => {
+  it("is the phone pressed first, even when its press arrives last", async () => {
+    const game = room();
+    for (const id of ["a", "b", "c"]) phone(game, id, 60);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    const bob = press(game, "b");
+    vi.advanceTimersByTime(30);
+    // Ann pressed 20 ms before Bob; her press was 50 ms on the way.
+    const ann = press(game, "a", 50);
+    vi.advanceTimersByTime(200);
+    expect(game.state.clue?.answering).toBe("a");
+    expect(await Promise.all([ann, bob])).toEqual([true, true]);
+    const [first, second] = game.state.clue!.buzzes;
+    expect([first.playerId, second.playerId]).toEqual(["a", "b"]);
+    expect(second.at - first.at).toBe(20);
+  });
+
+  it("is decided at once when nobody else can still press", async () => {
+    const game = room();
+    phone(game, "a");
+    await open(game);
+    vi.advanceTimersByTime(180);
+    void press(game, "a");
+    // No timer had to run: Bob and Cy have no phone connected.
+    expect(game.state.clue?.answering).toBe("a");
+  });
+
+  it("waits for a phone that is still out, as long as that phone's own link calls for", async () => {
+    const game = room();
+    phone(game, "a", 4);
+    const bob = phone(game, "b", 30);
+    expect(bob.net.credit).toBe(50);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a");
+    vi.advanceTimersByTime(49);
+    expect(game.state.clue?.answering).toBeNull();
+    vi.advanceTimersByTime(2);
+    expect(game.state.clue?.answering).toBe("a");
+  });
+
+  it("stops waiting the moment that phone is heard from", async () => {
+    const game = room();
+    phone(game, "a", 4);
+    const bob = phone(game, "b", 30);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a");
+    vi.advanceTimersByTime(25);
+    expect(game.state.clue?.answering).toBeNull();
+    // "Still not pressed", sent 15 ms ago: 10 ms after Ann's press.
+    bob.net.heard(gameNow(), gameNow() - 15);
+    game.heardFrom();
+    expect(game.state.clue?.answering).toBe("a");
+  });
+
+  it("is not fooled by word from before the press", async () => {
+    const game = room();
+    phone(game, "a", 4);
+    const bob = phone(game, "b", 30);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a", 10);
+    // Sent before Ann pressed: Bob could still have pressed in between.
+    bob.net.heard(gameNow(), gameNow() - 14);
+    game.heardFrom();
+    expect(game.state.clue?.answering).toBeNull();
+  });
+
+  it("never waits longer than the host's limit, however slow a phone is", async () => {
+    const game = room({ buzzMaxWaitMs: 80 });
+    phone(game, "a", 4);
+    expect(phone(game, "b", 400).net.credit).toBe(MAX_CREDIT_MS);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a");
+    vi.advanceTimersByTime(79);
+    expect(game.state.clue?.answering).toBeNull();
+    vi.advanceTimersByTime(2);
+    expect(game.state.clue?.answering).toBe("a");
+
+    const quick = room({ buzzMaxWaitMs: 0 });
+    phone(quick, "a", 4);
+    phone(quick, "b", 400);
+    await open(quick);
+    void press(quick, "a");
+    expect(quick.state.clue?.answering).toBe("a");
+  });
+
+  it("does not wait for a phone that is locked out or has had its turn", async () => {
+    const game = room();
+    phone(game, "a", 4);
+    phone(game, "b", 200);
+    phone(game, "c", 200);
+    // Bob jumps the gun and is locked out through the opening.
+    void game.openBuzzers("host:u");
+    vi.advanceTimersByTime(OPEN_DELAY_MIN_MS - 100);
+    void press(game, "b");
+    expect(game.state.clue?.lockouts.b).toBeGreaterThan(gameNow() + 200);
+    vi.advanceTimersByTime(101);
+    expect(game.state.clue?.stage).toBe("open");
+    // Cy presses. Only Ann's quick phone is waited for, not Bob's slow one.
+    void press(game, "c");
+    vi.advanceTimersByTime(MIN_CREDIT_MS + 1);
+    expect(game.state.clue?.answering).toBe("c");
+    // Cy answers wrong and the buzzers open again. Bob is still locked out, Cy has had a turn: nobody to wait for.
+    game.dispatch({ type: "clue/judge", correct: false }, "host:u");
+    expect(game.state.clue?.stage).toBe("open");
+    void press(game, "a");
+    expect(game.state.clue?.answering).toBe("a");
+  });
+
+  it("does not let a second tap jump the queue, or hold anyone up", async () => {
+    const game = room();
+    phone(game, "a", 4);
+    phone(game, "b", 60);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    const first = press(game, "b");
+    const again = press(game, "b");
+    expect(await again).toBe(false);
+    // Still being decided: Ann could have pressed earlier.
+    expect(game.state.clue?.answering).toBeNull();
+    vi.advanceTimersByTime(10);
+    void press(game, "a", 30);
+    expect(game.state.clue?.answering).toBe("a");
+    expect(await first).toBe(true);
+  });
+});
+
+describe("a press made before the buzzers opened", () => {
+  it("is too early even when it only arrives after they have", async () => {
+    const game = room();
+    phone(game, "a");
+    phone(game, "b");
+    const opened = await open(game);
+    vi.advanceTimersByTime(20);
+    expect(await press(game, "a", 20 + EARLY_GRACE_MS + 5)).toBe(true);
+    expect(game.state.clue?.answering).toBeNull();
+    expect(game.state.clue?.lockouts.a).toBeGreaterThan(opened);
+    // Locked out: the next press does nothing until it has passed, and nobody is kept waiting for it.
+    expect(await press(game, "a")).toBe(false);
+    expect(game.state.clue?.buzzes).toHaveLength(0);
+  });
+
+  it("still counts when it was only a hair early, at the moment of opening", async () => {
+    const game = room();
+    phone(game, "a");
+    const opened = await open(game);
+    vi.advanceTimersByTime(5);
+    expect(await press(game, "a", 5 + EARLY_GRACE_MS - 5)).toBe(true);
+    expect(game.state.clue?.answering).toBe("a");
+    expect(game.state.clue?.buzzes[0].at).toBe(opened);
+  });
+
+  it("from a tab that does not stamp its presses is judged by its arrival, as before", async () => {
+    const game = room();
+    phone(game, "a");
+    const opened = await open(game);
+    vi.advanceTimersByTime(20);
+    expect(await press(game, "a", 60, false)).toBe(true);
+    expect(game.state.clue?.answering).toBe("a");
+    expect(game.state.clue?.buzzes[0].at).toBe(opened);
+  });
+
+  it("while the clue is still being read is locked out, as always", async () => {
+    const game = room();
+    phone(game, "a");
+    expect(await press(game, "a")).toBe(true);
+    expect(game.state.clue?.lockouts.a).toBeGreaterThan(gameNow());
+  });
+});
+
+describe("a press for the race before", () => {
+  it("is dropped, with no lockout, when it only arrives after a wrong answer has opened the buzzers again", async () => {
+    const game = room();
+    phone(game, "a");
+    phone(game, "b", 80);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a");
+    vi.advanceTimersByTime(100);
+    expect(game.state.clue?.answering).toBe("a");
+    game.dispatch({ type: "clue/judge", correct: false }, "host:u");
+    vi.advanceTimersByTime(20);
+    // Bob pressed in the first race; his press was stuck until now.
+    expect(await press(game, "b", 90)).toBe(false);
+    expect(game.state.clue?.lockouts.b).toBeUndefined();
+    expect(game.state.clue?.stage).toBe("open");
+    // And he can press in this one.
+    vi.advanceTimersByTime(300);
+    void press(game, "b");
+    vi.advanceTimersByTime(100);
+    expect(game.state.clue?.answering).toBe("b");
+  });
+});
+
+describe("a press for a clue that is gone", () => {
+  it("is ignored: no buzz, no lockout", async () => {
+    const game = room();
+    phone(game, "a");
+    const steps = game.history.log.length;
+    expect(await game.buzz("a", { arrivedAt: gameNow(), at: gameNow(), stamped: true, clueId: "some-other-clue" })).toBe(false);
+    expect(game.history.log.length).toBe(steps);
+    expect(game.state.clue?.lockouts.a).toBeUndefined();
+  });
+});
+
+describe("the moment the buzzers open", () => {
+  it("is told to current screens just ahead of time, and is the moment they do open", async () => {
+    const game = room();
+    const ann = phone(game, "a", 40);
+    const old = phone(game, "b", 40, 2);
+    const tv = screen(game, { role: "display" }, 40);
+    const started = gameNow();
+    void game.openBuzzers("host:u");
+    vi.advanceTimersByTime(OPEN_DELAY_MIN_MS - ARM_LEAD_MIN_MS - 2);
+    // Nothing yet: the wait is as secret as it ever was.
+    expect(ann.of("arm")).toHaveLength(0);
+    vi.advanceTimersByTime(3);
+    expect(ann.of("arm")).toEqual([["arm", { c: game.state.clue!.id, at: started + OPEN_DELAY_MIN_MS }]]);
+    expect(tv.of("arm")).toHaveLength(1);
+    // A tab from before the update is not told; it lights when the state arrives.
+    expect(old.of("arm")).toHaveLength(0);
+    expect(game.state.clue?.stage).toBe("reading");
+    vi.advanceTimersByTime(ARM_LEAD_MIN_MS + 5);
+    expect(game.state.clue?.openedAt).toBe(started + OPEN_DELAY_MIN_MS);
+    expect(ann.of("arm")).toHaveLength(1);
+  });
+
+  it("gives more notice when a screen in the room is on a slow link", () => {
+    const game = room();
+    const ann = phone(game, "a", 300);
+    void game.openBuzzers("host:u");
+    vi.advanceTimersByTime(OPEN_DELAY_MIN_MS - 185);
+    expect(ann.of("arm")).toHaveLength(0);
+    vi.advanceTimersByTime(10);
+    expect(ann.of("arm")).toHaveLength(1);
+  });
+
+  it("is called off if the host stops in that last moment, and a press made then costs nothing", async () => {
+    const game = room();
+    const ann = phone(game, "a");
+    void game.openBuzzers("host:u");
+    vi.advanceTimersByTime(OPEN_DELAY_MIN_MS - 20);
+    expect(ann.of("arm")).toHaveLength(1);
+    game.dispatch({ type: "game/pause", paused: true }, "host:u");
+    vi.advanceTimersByTime(21);
+    expect(ann.of("arm").at(-1)).toEqual(["arm", { c: game.state.clue!.id, at: null }]);
+    game.dispatch({ type: "game/pause", paused: false }, "host:u");
+    // The phone had lit for an instant and Ann pressed: not her fault.
+    expect(await press(game, "a")).toBe(false);
+    expect(game.state.clue?.lockouts.a).toBeUndefined();
+    // Much later it is an ordinary early press again.
+    vi.advanceTimersByTime(5000);
+    expect(await press(game, "a")).toBe(true);
+    expect(game.state.clue?.lockouts.a).toBeGreaterThan(gameNow());
+  });
+
+  it("costs nothing either when the host's own press moves the moment just as a phone lights", async () => {
+    const game = room({ autoUnlock: true });
+    const ann = phone(game, "a");
+    game.dispatch({ type: "clue/close" }, "host:u");
+    game.dispatch({ type: "clue/open", clueId: game.state.board.rounds[0].categories[1].clues[0].id }, "host:u");
+    const at = game.state.clue!.autoUnlockAt!;
+    vi.advanceTimersByTime(at - gameNow() - 5);
+    expect(ann.of("arm")).toHaveLength(1);
+    // The host presses "open" 5 ms before the clue would have opened by itself: a new random wait.
+    const opened = game.openBuzzers("host:u");
+    vi.advanceTimersByTime(12);
+    expect(game.state.clue?.stage).toBe("reading");
+    // Ann's phone had lit at the first moment; the word that it moved was still on its way.
+    expect(await press(game, "a", 4)).toBe(false);
+    expect(game.state.clue?.lockouts.a).toBeUndefined();
+    vi.advanceTimersByTime(OPEN_DELAY_MIN_MS);
+    expect(await opened).toBe(true);
+    void press(game, "a");
+    expect(game.state.clue?.answering).toBe("a");
+  });
+
+  it("counts reaction times from the real opening when the server was down at the planned moment", () => {
+    const game = room({ autoUnlock: true });
+    game.dispatch({ type: "clue/close" }, "host:u");
+    game.dispatch({ type: "clue/open", clueId: game.state.board.rounds[0].categories[1].clues[0].id }, "host:u");
+    const planned = game.state.clue!.autoUnlockAt!;
+    // Down for a minute: no timer ran. Then the game is loaded again and its timers set afresh.
+    const timers = game as unknown as { cancel: (key: string) => void };
+    for (const key of ["autoUnlock", "arm"]) timers.cancel(key);
+    vi.advanceTimersByTime(60_000);
+    expect(game.state.clue?.stage).toBe("reading");
+    game.restoreAutomation();
+    vi.advanceTimersByTime(5);
+    expect(game.state.clue?.stage).toBe("open");
+    expect(game.state.clue!.openedAt!).toBeGreaterThan(planned + 50_000);
+  });
+
+  it("holds a press made in the instant before the server's own timer fires", async () => {
+    const game = room();
+    phone(game, "a");
+    const started = gameNow();
+    const opened = game.openBuzzers("host:u");
+    vi.advanceTimersByTime(OPEN_DELAY_MIN_MS - 1);
+    // The phone lit a millisecond early by its clock, and Ann was that quick.
+    const ann = press(game, "a");
+    expect(game.state.clue?.stage).toBe("reading");
+    vi.advanceTimersByTime(2);
+    expect(await opened).toBe(true);
+    expect(await ann).toBe(true);
+    expect(game.state.clue?.answering).toBe("a");
+    expect(game.state.clue?.buzzes[0].at).toBe(started + OPEN_DELAY_MIN_MS);
+  });
+
+  it("is told ahead for buzzers that open on their own, too", () => {
+    const game = room({ autoUnlock: true });
+    const ann = phone(game, "a");
+    // The clue that was already up was opened before the phone connected: put a fresh one up.
+    game.dispatch({ type: "clue/close" }, "host:u");
+    game.dispatch({ type: "clue/open", clueId: game.state.board.rounds[0].categories[1].clues[0].id }, "host:u");
+    const at = game.state.clue!.autoUnlockAt!;
+    expect(at).toBeGreaterThan(gameNow());
+    vi.advanceTimersByTime(at - gameNow() - ARM_LEAD_MIN_MS + 2);
+    expect(ann.of("arm")).toEqual([["arm", { c: game.state.clue!.id, at }]]);
+    vi.advanceTimersByTime(ARM_LEAD_MIN_MS);
+    expect(game.state.clue?.stage).toBe("open");
+    expect(game.state.clue?.openedAt).toBe(at);
+  });
+});
+
+describe("how long a press may be dated before it arrived", () => {
+  it("follows the phone's own slowest recent round trip, within limits", () => {
+    expect(measured(2).credit).toBe(MIN_CREDIT_MS);
+    expect(measured(60).credit).toBe(80);
+    expect(measured(900).credit).toBe(MAX_CREDIT_MS);
+  });
+
+  it("uses the phone's stamp when its clock is known, and never dates a press after its arrival or beyond the credit", () => {
+    const net = measured(40, 123_456);
+    const now = gameNow();
+    // Pressed 35 ms ago by the phone's clock.
+    expect(net.pressed(now, now - 35 + 123_456)).toEqual({ at: now - 35, stamped: true });
+    expect(net.pressed(now, now + 500 + 123_456)).toEqual({ at: now, stamped: true });
+    expect(net.pressed(now, now - 5000 + 123_456)).toEqual({ at: now - net.credit, stamped: true });
+    // No stamp (a tab from before the update): half the round trip, as before.
+    expect(net.pressed(now)).toEqual({ at: now - 20, stamped: false });
+  });
+
+  it("does not believe a stamp from a phone whose clock it has not measured", () => {
+    const net = new NetStats();
+    const now = gameNow();
+    net.probe(now - 30, now);
+    expect(net.pressed(now, now - 25)).toEqual({ at: now - 15, stamped: false });
+  });
+
+  it("decides when the last phone still out is heard from or given up on", () => {
+    expect(decideAt(1000, [])).toBe(1000);
+    expect(decideAt(1000, [{ credit: 40, quietUntil: 0 }, { credit: 90, quietUntil: 0 }])).toBe(1090);
+    expect(decideAt(1000, [{ credit: 40, quietUntil: 0 }, { credit: 90, quietUntil: 1001 }])).toBe(1040);
+    expect(decideAt(1000, [{ credit: 40, quietUntil: 1000 }, { credit: 90, quietUntil: 1500 }])).toBe(1000);
+  });
+});
+
+describe("what a change costs to send", () => {
+  it("is a patch of a couple of hundred bytes for a buzz, where it was the whole state", async () => {
+    const game = room({}, true);
+    const ann = phone(game, "a");
+    const bob = phone(game, "b");
+    const whole = JSON.stringify(ann.of("state")[0][1]).length;
+    expect(ann.of("state")).toHaveLength(1);
+    await open(game);
+    vi.advanceTimersByTime(150);
+    const before = bob.sent.length;
+    void press(game, "a");
+    vi.advanceTimersByTime(100);
+    const messages = bob.sent.slice(before).filter((m) => m[0] === "d");
+    expect(messages).toHaveLength(1);
+    // Who got in, when, the answer timer, and that this phone can no longer buzz.
+    const size = JSON.stringify(messages[0]).length;
+    expect(size).toBeLessThan(260);
+    expect(whole).toBeGreaterThan(12 * size);
+    // Never the whole state again.
+    expect(ann.of("state")).toHaveLength(1);
+    expect(bob.of("state")).toHaveLength(1);
+  });
+
+  it("is nothing at all for a screen that sees no change", () => {
+    const game = room();
+    const ann = phone(game, "a");
+    const before = ann.sent.length;
+    game.broadcast();
+    game.broadcast();
+    expect(ann.sent.length).toBe(before);
+  });
+
+  it("is one message for all the presses of one decision", async () => {
+    const game = room();
+    phone(game, "a", 60);
+    phone(game, "b", 60);
+    const cy = phone(game, "c", 60);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    const before = cy.of("d").length;
+    void press(game, "a");
+    void press(game, "b");
+    void press(game, "c");
+    vi.advanceTimersByTime(200);
+    expect(game.state.clue?.buzzes).toHaveLength(3);
+    expect(cy.of("d").length).toBe(before + 1);
+  });
+
+  it("is one message for the presses that come after someone is in, however many thumbs land", async () => {
+    const game = room();
+    phone(game, "a", 4);
+    const bob = phone(game, "b", 4);
+    phone(game, "c", 4);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a");
+    vi.advanceTimersByTime(MIN_CREDIT_MS + 1);
+    expect(game.state.clue?.answering).toBe("a");
+    const before = bob.of("d").length;
+    // Bob and Cy were a moment behind. Each is told at once that the press was taken...
+    expect(await press(game, "b")).toBe(true);
+    vi.advanceTimersByTime(40);
+    expect(await press(game, "c")).toBe(true);
+    expect(await press(game, "c")).toBe(false);
+    // ...and the screens hear of both in one go.
+    expect(bob.of("d").length).toBe(before);
+    vi.advanceTimersByTime(LATE_BATCH_MS);
+    expect(bob.of("d").length).toBe(before + 1);
+    expect(game.state.clue?.buzzes.map((b) => b.playerId)).toEqual(["a", "b", "c"]);
+    expect(game.state.clue!.buzzes[2].at - game.state.clue!.buzzes[1].at).toBe(40);
+  });
+
+  it("tells a phone who got in, the runner-up and its own press, and not the rest of the order", async () => {
+    const game = room();
+    game.dispatch({ type: "player/join", playerId: "d", name: "Di", signature: null, avatar: null }, "player:d");
+    const ann = phone(game, "a", 4);
+    phone(game, "b", 4);
+    phone(game, "c", 4);
+    const di = phone(game, "d", 4);
+    const tv = screen(game, { role: "display" });
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a");
+    vi.advanceTimersByTime(MIN_CREDIT_MS + 1);
+    const before = { ann: ann.of("d").length, di: di.of("d").length, tv: tv.of("d").length };
+    for (const id of ["b", "c", "d"]) {
+      vi.advanceTimersByTime(5);
+      void press(game, id);
+    }
+    vi.advanceTimersByTime(LATE_BATCH_MS);
+    expect(game.viewFor("player", "a").clue?.buzzes.map((b) => b.playerId)).toEqual(["a", "b"]);
+    expect(game.viewFor("player", "d").clue?.buzzes.map((b) => b.playerId)).toEqual(["a", "b", "d"]);
+    expect(game.viewFor("display").clue?.buzzes.map((b) => b.playerId)).toEqual(["a", "b", "c", "d"]);
+    // Ann hears of the runner-up, Di of her own press as well, the big screen of all three: one message each.
+    expect(ann.of("d").length).toBe(before.ann + 1);
+    expect(di.of("d").length).toBe(before.di + 1);
+    expect(tv.of("d").length).toBe(before.tv + 1);
+    expect(JSON.stringify(ann.of("d").at(-1)).length).toBeLessThan(JSON.stringify(tv.of("d").at(-1)).length);
+  });
+
+  it("does not turn a press that came too late into a buzz when the buzzers open again", async () => {
+    const game = room();
+    phone(game, "a", 4);
+    phone(game, "b", 4);
+    await open(game);
+    vi.advanceTimersByTime(200);
+    void press(game, "a");
+    vi.advanceTimersByTime(MIN_CREDIT_MS + 1);
+    expect(game.state.clue?.answering).toBe("a");
+    expect(await press(game, "b")).toBe(true);
+    // Ann is wrong before Bob's late press has been written down: the buzzers open again.
+    game.dispatch({ type: "clue/judge", correct: false }, "host:u");
+    expect(game.state.clue?.stage).toBe("open");
+    vi.advanceTimersByTime(LATE_BATCH_MS + 50);
+    expect(game.state.clue?.stage).toBe("open");
+    expect(game.state.clue?.answering).toBeNull();
+  });
+
+  it("is the whole state once more for a screen that asks, then patches again", () => {
+    const game = room();
+    const ann = phone(game, "a");
+    game.sendState(ann.socket);
+    expect(ann.of("state")).toHaveLength(2);
+    game.dispatch({ type: "score/adjust", contestantId: "a", delta: 100 }, "host:u");
+    const last = ann.sent.at(-1)!;
+    expect(last[0]).toBe("d");
+    expect(last[1]).toBe(1);
+    expect(last[2]).toEqual({ scores: { a: [100] }, version: [expect.any(Number)] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The page's own connection code against the real game, joined by a wire that
+// turns everything into JSON and back, the way the network does.
+// ---------------------------------------------------------------------------
+
+function joined(game: LiveGame, role: "player" | "host" | "display", playerId: string | null, skew: number) {
+  const handlers = new Map<string, ((...args: unknown[]) => void)[]>();
+  const net = new NetStats();
+  const views: GameView[] = [];
+  const fx: string[] = [];
+  const pressed: boolean[] = [];
+  const wire = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
+  const deviceClock = () => gameNow() + skew;
+  const server = {
+    id: `s${++n}`,
+    data: { role, gameId: game.id, code: game.code, playerId, wire: GameLink.wire(), net, userId: role === "host" ? "u" : undefined, hostRole: role === "host" ? "HOST" : undefined },
+    emit: (event: string, ...args: unknown[]) => {
+      for (const fn of handlers.get(event) ?? []) fn(...wire(args));
+    },
+    disconnect: () => {},
+  } as unknown as GameSocket;
+  const client: LinkSocket = {
+    connected: true,
+    on: (event: string, fn: (...args: never[]) => void) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), fn as (...args: unknown[]) => void]);
+    },
+    emit: (event: string, ...args: unknown[]) => {
+      const ack = typeof args.at(-1) === "function" ? (args.pop() as (a: unknown) => void) : null;
+      const payload = wire(args[0]);
+      if (event === "clock") ack?.(gameNow());
+      else if (event === "h") {
+        net.heard(gameNow(), payload);
+        game.heardFrom();
+      } else if (event === "state:resync") game.sendState(server);
+      else if (event === "client:perf") game.perfFrom(server, payload as never);
+      else if (event === "player:buzz") void Promise.resolve(playerHandlers["player:buzz"]!(game, server, payload as never)).then((a: Ack) => ack?.(wire(a)));
+    },
+  };
+  const link = new GameLink(client, { role, clock: deviceClock, onView: (v) => views.push(v), onFx: (e) => fx.push(e.cue), onPressed: (p) => pressed.push(p) });
+  // The server's probes, answered with the device's clock.
+  const probe = () => net.probe(gameNow(), gameNow(), deviceClock());
+  for (let i = 0; i < 3; i++) probe();
+  game.attach(server);
+  return { link, views, fx, pressed, server, net, probe };
+}
+
+/** The view the server would send that screen whole, as it would look after the trip. */
+const fresh = (game: LiveGame, role: "player" | "host" | "display", playerId?: string) => {
+  const v = JSON.parse(JSON.stringify(game.viewFor(role, playerId, false))) as GameView;
+  return { ...v, serverNow: 0 };
+};
+const held = (v: GameView | null) => ({ ...v!, serverNow: 0 });
+
+describe("a screen fed by patches", () => {
+  it("always holds exactly the state the server would send it whole", async () => {
+    const game = room({}, true);
+    const ann = joined(game, "player", "a", 90_000);
+    const bob = joined(game, "player", "b", -4_000_000);
+    const tv = joined(game, "display", null, 12_345);
+    const host = joined(game, "host", null, 0);
+    const check = () => {
+      expect(held(ann.link.view)).toEqual(fresh(game, "player", "a"));
+      expect(held(bob.link.view)).toEqual(fresh(game, "player", "b"));
+      expect(held(tv.link.view)).toEqual(fresh(game, "display"));
+      expect(held(host.link.view)).toEqual(fresh(game, "host"));
+    };
+    vi.advanceTimersByTime(600); // the first clock readings
+    check();
+
+    await open(game);
+    check();
+    vi.advanceTimersByTime(180);
+    void bob.link.buzz();
+    vi.advanceTimersByTime(40);
+    void ann.link.buzz();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(game.state.clue?.answering).toBe("b");
+    check();
+
+    game.dispatch({ type: "clue/judge", correct: false }, "host:u");
+    check();
+    await vi.advanceTimersByTimeAsync(300);
+    void ann.link.buzz();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(game.state.clue?.answering).toBe("a");
+    game.dispatch({ type: "clue/judge", correct: true }, "host:u");
+    game.dispatch({ type: "clue/close" }, "host:u");
+    check();
+
+    // A new signature is a new drawing; a fourth player arrives with theirs.
+    game.dispatch({ type: "player/signature", playerId: "a", signature: { ...ink, w: 601 }, avatar: null }, "player:a");
+    game.dispatch({ type: "player/join", playerId: "d", name: "Di", signature: { ...ink }, avatar: { ...ink } }, "player:d");
+    check();
+    game.setHistory(host.server, true);
+    game.dispatch({ type: "score/adjust", contestantId: "c", delta: -300 }, "host:u");
+    expect(host.link.view?.host?.history.length).toBeGreaterThan(5);
+    expect({ ...host.link.view!, serverNow: 0 }).toEqual({ ...(JSON.parse(JSON.stringify(game.viewFor("host", undefined, true))) as GameView), serverNow: 0 });
+    game.setHistory(host.server, false);
+
+    game.dispatch({ type: "final/start" }, "host:u");
+    game.dispatch({ type: "player/finalWager", playerId: "a", amount: 50 }, "player:a");
+    game.dispatch({ type: "final/showClue" }, "host:u");
+    game.dispatch({ type: "final/startTimer" }, "host:u");
+    game.dispatch({ type: "player/finalAnswer", playerId: "a", drawing: { ...ink, h: 241 }, typed: "fin" }, "player:a");
+    check();
+    game.dispatch({ type: "final/close" }, "host:u");
+    game.dispatch({ type: "final/revealAll" }, "host:u");
+    check();
+
+    // Every screen got the state whole exactly once.
+    for (const s of [ann, bob, tv, host]) expect(s.link.stats).toMatchObject({ states: 1, resyncs: 0 });
+    expect(ann.link.stats.patches).toBeGreaterThan(10);
+  });
+
+  it("keeps a drawing as the very same object from one patch to the next", async () => {
+    const game = room({}, true);
+    const tv = joined(game, "display", null, 0);
+    const before = tv.link.view!.players[0].signature;
+    expect(before?.strokes).toHaveLength(1);
+    game.dispatch({ type: "score/adjust", contestantId: "a", delta: 100 }, "host:u");
+    game.dispatch({ type: "score/adjust", contestantId: "b", delta: 100 }, "host:u");
+    expect(tv.link.view!.scores.a).toBe(100);
+    expect(tv.link.view!.players[0].signature).toBe(before);
+  });
+
+  it("lights at the agreed moment on its own clock, before the state says so", async () => {
+    const game = room();
+    const ann = joined(game, "player", "a", 7_000_000);
+    const tv = joined(game, "display", null, -250_000);
+    vi.advanceTimersByTime(600);
+    const started = gameNow();
+    // Cut the state off for a while, as a stalled link would: only the advance notice got through.
+    const emit = (ann.server as unknown as { emit: (...a: unknown[]) => void }).emit;
+    const tvEmit = (tv.server as unknown as { emit: (...a: unknown[]) => void }).emit;
+    const stalled: unknown[][] = [];
+    const stall = (real: (...a: unknown[]) => void) => (event: unknown, ...args: unknown[]) => (event === "d" || event === "fx" ? stalled.push([real, event, ...args]) : real(event, ...args));
+    (ann.server as unknown as { emit: unknown }).emit = stall(emit);
+    (tv.server as unknown as { emit: unknown }).emit = stall(tvEmit);
+
+    void game.openBuzzers("host:u");
+    vi.advanceTimersByTime(OPEN_DELAY_MIN_MS - 1);
+    expect(ann.link.view?.clue?.stage).toBe("reading");
+    vi.advanceTimersByTime(2);
+    expect(game.state.clue?.stage).toBe("open");
+    // No state has arrived, and both screens show the buzzers open, as of the agreed moment.
+    expect(stalled.length).toBeGreaterThan(0);
+    expect(ann.link.view?.clue).toMatchObject({ stage: "open", openedAt: started + OPEN_DELAY_MIN_MS });
+    expect(ann.link.view?.me?.canBuzz).toBe(true);
+    expect(tv.link.view?.clue?.stage).toBe("open");
+    // The big screen played the opening itself...
+    expect(tv.fx).toEqual(["buzzersOpen"]);
+
+    // ...and a press made now is good, though the phone's state still says "reading".
+    void ann.link.buzz();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(game.state.clue?.answering).toBe("a");
+
+    // The stalled messages land: nothing is played twice, and the screens hold the real state.
+    for (const [real, ...args] of stalled) (real as (...a: unknown[]) => void)(...args);
+    expect(tv.fx.filter((c) => c === "buzzersOpen")).toHaveLength(1);
+    expect(held(ann.link.view)).toEqual(fresh(game, "player", "a"));
+    expect(held(tv.link.view)).toEqual(fresh(game, "display"));
+  });
+
+  it("lets the phone that lost the race press again when the answer was wrong", async () => {
+    const game = room();
+    const ann = joined(game, "player", "a", 60_000);
+    const bob = joined(game, "player", "b", -9_000);
+    vi.advanceTimersByTime(600);
+    await open(game);
+    vi.advanceTimersByTime(180);
+    void ann.link.buzz();
+    void bob.link.buzz();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(game.state.clue?.answering).toBe("a");
+    expect(bob.pressed).toEqual([true, false]);
+    game.dispatch({ type: "clue/judge", correct: false }, "host:u");
+    await vi.advanceTimersByTimeAsync(300);
+    void bob.link.buzz();
+    // (With nobody left to wait for, he is in before the next line runs.)
+    expect(bob.pressed).toEqual([true, false, true, false]);
+    await vi.advanceTimersByTimeAsync(5);
+    // Decided at once: Ann has had her turn, and nobody else is connected.
+    expect(game.state.clue?.answering).toBe("b");
+  });
+
+  it("tells the server how the clue went on its side", async () => {
+    const game = room();
+    const ann = joined(game, "player", "a", 5_000);
+    vi.advanceTimersByTime(600);
+    await open(game);
+    vi.advanceTimersByTime(220);
+    void ann.link.buzz();
+    await vi.advanceTimersByTimeAsync(50);
+    game.dispatch({ type: "clue/judge", correct: true }, "host:u");
+    expect(ann.server.data.perf).toMatchObject({ openLag: 0, ack: 0, result: 0 });
+    const diag = game.diagView();
+    expect(diag.decisions).toEqual([expect.objectContaining({ winner: "a", held: 1, stamped: 1, waitMs: 0 })]);
+    expect(diag.screens[0]).toMatchObject({ role: "player", playerId: "a", wire: 3, clockErr: 0 });
+  });
+});

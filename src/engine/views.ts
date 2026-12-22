@@ -235,7 +235,9 @@ export function buildView(
       answer: isHost || revealed ? (found?.clue.answer ?? "") : null,
       answerMedia: isHost || revealed ? (found?.clue.answerMedia ?? null) : null,
       answering: c.answering,
-      buzzes: c.buzzes,
+      // A phone shows who got in, by how much, and where its own press came. The rest of the
+      // order is for the host and the big screen: a dozen late thumbs are not sent to every phone.
+      buzzes: ctx.audience === "player" ? c.buzzes.filter((b, i) => i < 2 || b.playerId === ctx.playerId) : c.buzzes,
       openedAt: c.openedAt,
       attempted: c.attempted,
       dailyDouble: c.dailyDouble

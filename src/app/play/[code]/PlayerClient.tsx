@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import confetti from "canvas-confetti";
 import { getPlayerToken, setPlayerToken, clearPlayerToken, useGame } from "@/client/useGame";
 import { sound } from "@/client/sound";
+import { useClueFont } from "@/client/warmFont";
 import { useWakeLock } from "@/client/useWakeLock";
 import { DrawingPad } from "@/components/DrawingPad";
 import { Ink } from "@/components/Ink";
@@ -13,7 +13,8 @@ import { ConnBanner, MediaView, StatusDot, TimerBar, contestantName, contestants
 import type { GameView } from "@/engine/views";
 import { AVATAR_CANVAS, FINAL_CANVAS, NAME_CANVAS, isEmptyDrawing, type Drawing } from "@/shared/strokes";
 import { fetchProfile, linkSeat, saveProfile, setRemembering, wantsRemembering } from "@/client/playerProfile";
-import { REACTIONS, type MiniView } from "@/shared/protocol";
+import { REACTIONS } from "@/shared/lists";
+import type { MiniView } from "@/shared/protocol";
 import { MiniPad } from "@/components/minigames/MiniPad";
 import { PARTY_KINDS } from "@/shared/minigames";
 
@@ -21,7 +22,7 @@ export default function PlayerClient({ code }: { code: string }) {
   const [kicked, setKicked] = useState<string | null>(null);
   useWakeLock();
   const [flash, setFlash] = useState<string | null>(null);
-  const { view, mini, status, error, emit, now, reconnect } = useGame({
+  const { view, mini, status, error, emit, now, reconnect, buzz, pressed, link } = useGame({
     role: "player",
     code,
     onFx: (fx) => {
@@ -39,12 +40,20 @@ export default function PlayerClient({ code }: { code: string }) {
   });
   useBoardTheme(view?.theme);
 
+  // Wanted when an answer is first shown, which is a while off: let the page get going first.
+  useClueFont(2500);
+
   // Browsers only allow sound after a tap, so switch audio on with the player's first touch
   // (joining, drawing their name…). Then the "buzzers are open" alert can play before they ever buzz.
+  //
+  // Starting the sound system holds the page up for 40 ms or more, so it must not come before
+  // the touch has been dealt with: for a phone that reloaded mid-game the first touch is a buzz.
+  // Listening on the way back up (not capture) runs it after the buzzer's own handler, still
+  // inside the same touch, which is what browsers ask for.
   useEffect(() => {
     const unlock = () => void sound().unlock();
-    window.addEventListener("pointerdown", unlock, { once: true, capture: true });
-    return () => window.removeEventListener("pointerdown", unlock, { capture: true });
+    window.addEventListener("pointerdown", unlock, { once: true });
+    return () => window.removeEventListener("pointerdown", unlock);
   }, []);
 
   useEffect(() => {
@@ -122,18 +131,40 @@ export default function PlayerClient({ code }: { code: string }) {
           {view.settings.mode === "team" && me.contestantId ? contestantName(view, me.contestantId) : view.title}
         </div>
         {view.phase === "lobby" ? <span className="money text-sm tracking-widest">{view.code}</span> : <MyScore score={view.scores[me.contestantId ?? ""] ?? 0} />}
-        <StatusDot status={status} />
+        <Signal status={status} link={link} />
       </header>
       <ScoreToast score={view.scores[me.contestantId ?? ""] ?? 0} streak={view.streaks[me.contestantId ?? ""] ?? 0} />
       {flash && <div className="bg-red-600 py-2 text-center font-semibold">{flash}</div>}
       <div className="flex flex-1 flex-col p-4">
-        <PlayerStage view={view} mini={mini} emit={emit} now={now} onFlash={setFlash} />
+        <PlayerStage view={view} mini={mini} emit={emit} buzz={buzz} pressed={pressed} now={now} onFlash={setFlash} />
       </div>
     </main>
   );
 }
 
 type Emit = ReturnType<typeof useGame>["emit"];
+type Buzz = ReturnType<typeof useGame>["buzz"];
+
+/**
+ * The connection light, with the round trip to the server once it has been measured. A phone
+ * on a slow link shows it in amber or red, so its owner knows before the buzzer feels late.
+ */
+function Signal({ status, link }: { status: ReturnType<typeof useGame>["status"]; link: ReturnType<typeof useGame>["link"] }) {
+  const [rtt, setRtt] = useState<number | null>(null);
+  useEffect(() => {
+    const read = () => setRtt(link()?.rtt ?? null);
+    const t = setInterval(read, 2000);
+    return () => clearInterval(t);
+  }, [link]);
+  if (status !== "online" || rtt === null) return <StatusDot status={status} />;
+  const tone = rtt < 150 ? "text-white/40" : rtt < 350 ? "text-yellow-300" : "text-red-400";
+  return (
+    <span className={`flex shrink-0 items-center gap-1 text-[10px] tabular-nums ${tone}`} title={`Round trip to the game: ${rtt} ms`}>
+      <StatusDot status={status} className={rtt < 150 ? "" : rtt < 350 ? "!bg-yellow-400" : "!bg-red-500"} />
+      {rtt} ms
+    </span>
+  );
+}
 
 /** Your score in the header: it counts to the new value instead of jumping. */
 function MyScore({ score }: { score: number }) {
@@ -618,7 +649,7 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
 
 // -------------------------------------------------------------------- stage
 
-function PlayerStage({ view, mini, emit, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; now: () => number; onFlash: (s: string) => void }) {
+function PlayerStage({ view, mini, emit, buzz, pressed, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; buzz: Buzz; pressed: boolean; now: () => number; onFlash: (s: string) => void }) {
   // Before the game, and during a break in the middle of it, the phone is in the lobby.
   if (view.phase === "lobby" || view.onBreak) return <LobbyWait view={view} mini={mini} emit={emit} now={now} />;
   // Reactions stay out of the way while a clue is live so nobody mis-taps the buzzer.
@@ -638,7 +669,7 @@ function PlayerStage({ view, mini, emit, now, onFlash }: { view: GameView; mini:
       ) : view.phase === "board" && !view.clue ? (
         <BetweenClues view={view} />
       ) : (
-        <Buzzer view={view} emit={emit} now={now} onFlash={onFlash} />
+        <Buzzer view={view} press={buzz} sent={pressed} now={now} onFlash={onFlash} />
       )}
       {view.settings.reactions && quiet && <ReactionBar emit={emit} />}
     </>
@@ -952,27 +983,28 @@ function CluePhoto({ media }: { media: Media | null | undefined }) {
   return <MediaView media={media} className="mx-auto mt-2 max-h-40 rounded" />;
 }
 
-function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now: () => number; onFlash: (s: string) => void }) {
+/** `sent`: this phone has a press in the race that is on, and nobody is known to have got in yet. */
+function Buzzer({ view, press, sent, now, onFlash }: { view: GameView; press: Buzz; sent: boolean; now: () => number; onFlash: (s: string) => void }) {
   const me = view.me!;
   const c = view.clue;
   const [pressed, setPressed] = useState(false);
   const lockLeft = useCountdown(me.lockedUntil > now() ? me.lockedUntil : null, now);
   const lastBuzz = useRef(0);
 
-  const buzz = useCallback(async () => {
+  const buzz = useCallback(async (eventTime?: number) => {
     const t = Date.now();
     if (t - lastBuzz.current < 150) return;
     lastBuzz.current = t;
+    // The press leaves before anything else is done: the buzz in the hand and the sound can follow it.
+    // The button answers the thumb at once (`sent`); the server's word follows.
+    const going = press(eventTime);
     navigator.vibrate?.(35);
     if (view.settings.sound.playerBuzzSound) {
       void sound().unlock().then(() => sound().play("buzz", view.players.find((p) => p.id === me.playerId)?.index ?? 0));
     }
-    const res = await emit("player:buzz", {});
-    if (res.ok) {
-      const d = res.data as { accepted: boolean; first: boolean; locked: boolean };
-      if (d.locked && !d.first) onFlash("Too early! Wait for the host to open buzzers");
-    }
-  }, [emit, me.playerId, onFlash, view.players, view.settings.sound.playerBuzzSound]);
+    const res = await going;
+    if (res.ok && res.data?.locked && !res.data.first) onFlash("Too early! Wait for the host to open buzzers");
+  }, [press, me.playerId, onFlash, view.players, view.settings.sound.playerBuzzSound]);
 
   const answeringMe = c?.answering === me.playerId;
   const answeringOther = c?.answering && !answeringMe;
@@ -992,7 +1024,13 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
     if (answeringMe) navigator.vibrate?.([70, 40, 70]);
   }, [answeringMe]);
 
+  // How the race went, in the times the server judged by: yours, and the gap to the other one.
+  const mine = c?.buzzes.find((b) => b.playerId === me.playerId);
+  const winner = c?.answering ? c.buzzes.find((b) => b.playerId === c.answering) : undefined;
+  const runnerUp = answeringMe && c ? [...c.buzzes].filter((b) => b.playerId !== me.playerId).sort((a, b) => a.at - b.at)[0] : undefined;
+
   let label = "Waiting for a clue…";
+  let detail = "";
   let tone = "bg-neutral-700 text-white/50";
   let enabled = false;
   if (view.paused) label = "Paused";
@@ -1001,14 +1039,20 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
     if (c.stage === "revealed") label = "Answer revealed";
     else if (answeringMe) {
       label = "You're in! Answer now";
+      if (mine && c.openedAt !== null) detail = `${Math.max(0, mine.at - c.openedAt)} ms${runnerUp ? ` · ${Math.max(0, runnerUp.at - mine.at)} ms ahead of ${playerName(view, runnerUp.playerId)}` : ""}`;
       tone = "bg-gold text-black podium-buzzed";
     } else if (answeringOther) {
       label = `Locked — ${playerName(view, c.answering)} buzzed in`;
+      if (mine && winner) detail = `${Math.max(0, mine.at - winner.at)} ms ahead of you`;
       tone = "bg-neutral-800 text-white/60";
     } else if (attempted) label = "You already answered this one";
     else if (locked) {
       label = "Too early — locked";
       tone = "bg-red-900 text-white/70";
+    } else if (c.stage === "open" && sent) {
+      // Pressed, and the press is with the server: no dead moment while it decides.
+      label = "Buzzed!";
+      tone = "bg-gold/80 text-black";
     } else if (c.stage === "open") {
       label = "BUZZ!";
       tone = "bg-red-600 text-white anim-buzz-ready";
@@ -1019,6 +1063,20 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
       enabled = true; // pressing early triggers the lockout penalty, like the real thing
     }
   }
+
+  // A player at a keyboard (a laptop at the table, a remote player) buzzes with Space or Enter.
+  useEffect(() => {
+    if (!enabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || (e.code !== "Space" && e.code !== "Enter") || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+      e.preventDefault();
+      void buzz(e.timeStamp);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [enabled, buzz]);
 
   return (
     <div className="flex flex-1 flex-col gap-4">
@@ -1040,15 +1098,18 @@ function Buzzer({ view, emit, now, onFlash }: { view: GameView; emit: Emit; now:
         onPointerDown={(e) => {
           e.preventDefault();
           if (!enabled) return;
+          void buzz(e.timeStamp);
           setPressed(true);
-          void buzz();
         }}
         onPointerUp={() => setPressed(false)}
         onPointerLeave={() => setPressed(false)}
         onContextMenu={(e) => e.preventDefault()}
         className={`flex min-h-[50vh] flex-1 items-center justify-center rounded-[2rem] border-4 border-black/25 text-center text-4xl font-black uppercase transition-transform duration-75 select-none [touch-action:manipulation] [-webkit-touch-callout:none] ${tone} ${pressed ? "translate-y-1 scale-[0.97] shadow-none" : "shadow-[inset_0_-0.7rem_0_rgba(0,0,0,0.28),inset_0_0.35rem_0_rgba(255,255,255,0.16)]"}`}
       >
-        <span className="px-6">{label}</span>
+        <span className="px-6">
+          {label}
+          {detail && <span className="mt-3 block text-base font-semibold normal-case tracking-normal opacity-75">{detail}</span>}
+        </span>
       </button>
       )}
     </div>
@@ -1216,9 +1277,20 @@ function Finished({ view }: { view: GameView }) {
   useEffect(() => {
     if (!won || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     navigator.vibrate?.([60, 60, 60, 60, 200]);
-    void confetti({ particleCount: 140, spread: 80, origin: { y: 0.35 } });
-    const t = setTimeout(() => void confetti({ particleCount: 90, spread: 110, origin: { y: 0.5 } }), 700);
-    return () => clearTimeout(t);
+    // Fetched only now: one player in a game ever sees it, so it is not part of every phone's page.
+    let over = false;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    void import("canvas-confetti")
+      .then(({ default: confetti }) => {
+        if (over) return;
+        void confetti({ particleCount: 140, spread: 80, origin: { y: 0.35 } });
+        t = setTimeout(() => void confetti({ particleCount: 90, spread: 110, origin: { y: 0.5 } }), 700);
+      })
+      .catch(() => {});
+    return () => {
+      over = true;
+      clearTimeout(t);
+    };
   }, [won]);
   const medals = ["🥇", "🥈", "🥉"];
   return (

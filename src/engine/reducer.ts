@@ -11,6 +11,10 @@ import {
   type Settings,
   type Setup,
 } from "./types";
+import { readingTimeMs } from "./reading";
+
+// Kept importable from here; it lives in reading.ts so the big screen can use it without the engine.
+export { readingTimeMs };
 
 /** Sound / animation cues produced while applying an action. */
 export type Cue =
@@ -158,15 +162,6 @@ function addScore(s: GameState, entry: LogEntry, contestantId: string, delta: nu
   });
 }
 
-/**
- * How long a clue needs to be read aloud before buzzers open automatically:
- * about 3 words per second plus a beat, between 2 and 15 seconds.
- */
-export function readingTimeMs(text: string): number {
-  const words = text.trim().split(/\s+/).filter(Boolean).length;
-  return Math.min(15_000, Math.max(2_000, 1_200 + words * 330));
-}
-
 function clueInCurrentRound(s: GameState, clueId: string) {
   const found = findClue(s.board, clueId);
   if (!found || found.round !== s.roundIndex) return null;
@@ -286,7 +281,9 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (s.phase !== "clue" || !c || c.dailyDouble || c.allPlay || s.paused) return false;
       const contestant = contestantOf(s, a.playerId);
       if (!contestant) return false;
-      if (c.stage === "reading") {
+      // Pressed before the buzzers opened, even if the press only got here once they had.
+      const lateEarly = !!a.early && (c.stage === "open" || c.stage === "answering") && !c.buzzes.some((b) => b.playerId === a.playerId);
+      if (c.stage === "reading" || lateEarly) {
         if (s.settings.earlyBuzzLockoutMs > 0) {
           c.lockouts[a.playerId] = at + s.settings.earlyBuzzLockoutMs;
           fx.push({ cue: "earlyBuzz", playerId: a.playerId });

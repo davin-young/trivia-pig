@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import QRCode from "qrcode";
 import type { GameView, PlayerView } from "@/engine/views";
 import type { Media } from "@/shared/board";
 import type { PresenceStatus } from "@/shared/protocol";
@@ -25,16 +24,6 @@ export function useBoardTheme(theme: BoardTheme | null | undefined) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-}
-
-export function Qr({ value, className }: { value: string; className?: string }) {
-  const [svg, setSvg] = useState("");
-  useEffect(() => {
-    QRCode.toString(value, { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#000000", light: "#ffffff" } })
-      .then(setSvg)
-      .catch(() => setSvg(""));
-  }, [value]);
-  return <div className={className} dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
 export function useOrigin() {

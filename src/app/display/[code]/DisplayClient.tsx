@@ -3,11 +3,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import { useGame, useTick } from "@/client/useGame";
-import { readingTimeMs } from "@/engine/reducer";
+import { readingTimeMs } from "@/engine/reading";
 import { sound } from "@/client/sound";
+import { useClueFont } from "@/client/warmFont";
 import { useWakeLock } from "@/client/useWakeLock";
 import type { GameView } from "@/engine/views";
-import { TEAM_COLORS, type FxEvent, type MiniView, type PresenceStatus, type PresenceView } from "@/shared/protocol";
+import { TEAM_COLORS } from "@/shared/lists";
+import type { FxEvent, MiniView, PresenceStatus, PresenceView } from "@/shared/protocol";
 import { MiniScreen } from "@/components/minigames/MiniScreen";
 import { LOBBY_GAME_INFO, PARTY_KINDS } from "@/shared/minigames";
 import { Ink } from "@/components/Ink";
@@ -15,7 +17,6 @@ import {
   APP_NAME,
   ConnBanner,
   MediaView,
-  Qr,
   Signature,
   TimerBar,
   contestantName,
@@ -28,6 +29,7 @@ import {
   useDelta,
   useOrigin,
   type Contestant, useBoardTheme } from "@/components/game";
+import { Qr } from "@/components/Qr";
 
 /**
  * The big screen. The same screen also serves two other uses:
@@ -118,6 +120,7 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     void emit("display:sound", { on: soundOn });
   }, [status, soundOn, watching, mute, emit]);
   useBoardTheme(view?.theme);
+  useClueFont();
   viewRef.current = view;
 
   useEffect(() => {

@@ -5,12 +5,13 @@ import Link from "next/link";
 import { useGame } from "@/client/useGame";
 import { useWakeLock } from "@/client/useWakeLock";
 import { sound } from "@/client/sound";
+import { useClueFont } from "@/client/warmFont";
 import type { GameView } from "@/engine/views";
 import type { FxEvent, HostIntent, PresenceView } from "@/shared/protocol";
 import { ConnBanner, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
 import { MainPane } from "./main";
 import { usePrivacyMode } from "./Peek";
-import { DevicesPanel, DisplayPanel, HistoryPanel, PlayersPanel, SettingsPanel, SoundPanel } from "./panels";
+import { DevicesPanel, DisplayPanel, HistoryPanel, PlayersPanel, SettingsPanel, SoundPanel, SpeedPanel } from "./panels";
 
 /** More contestants than this and a wide host screen shows the scores in two columns. */
 const SCORES_ONE_COLUMN = 9;
@@ -30,6 +31,8 @@ export interface HostCtx {
   setPrivacy: (on: boolean) => void;
   /** This screen is connected right now. */
   online: boolean;
+  /** The server's timing figures, while the Speed panel is open. */
+  diag: import("@/shared/protocol").DiagView | null;
 }
 const Ctx = createContext<HostCtx | null>(null);
 
@@ -50,7 +53,7 @@ export function useHost(): HostCtx {
   return c;
 }
 
-type Panel = "players" | "display" | "sound" | "settings" | "history" | "devices" | null;
+type Panel = "players" | "display" | "sound" | "settings" | "history" | "speed" | "devices" | null;
 
 export default function HostClient({ code, gameId, role }: { code: string; gameId: string; role: string }) {
   // Game sounds normally come from the big screen. When no display is connected (testing, or
@@ -66,13 +69,14 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
     if (fx.cue === "sfx" && fx.id) sound().play(fx.id);
     else sound().play(fx.cue, idx);
   };
-  const { view, presence, mini, status, error, emit, now } = useGame({
+  const { view, presence, mini, status, error, emit, now, diag } = useGame({
     role: "host",
     code,
     onFx,
     onRedirect: (next) => window.location.replace(`/host/${next}`),
   });
   useBoardTheme(view?.theme);
+  useClueFont();
   live.current = { view, presence };
   // Browsers only allow audio after a tap or key press; the host taps constantly, so the first one unlocks it.
   useEffect(() => {
@@ -128,7 +132,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
     );
   }
 
-  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast, privacy, setPrivacy, online: status === "online" };
+  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast, privacy, setPrivacy, online: status === "online", diag };
   const scorekeeper = role === "SCOREKEEPER";
   const manyScores = contestants(view).length > SCORES_ONE_COLUMN;
 
@@ -174,6 +178,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
               <TabBtn onClick={() => setPanel("sound")} label="Sound" icon="🔊" />
               <TabBtn onClick={() => setPanel("settings")} label="Settings" icon="⚙️" />
               <TabBtn onClick={() => setPanel("history")} label="History" icon="🕘" />
+              <TabBtn onClick={() => setPanel("speed")} label="Speed" icon="⚡" />
             </>
           )}
           <TabBtn onClick={() => setPanel("devices")} label="Devices" icon="📱" />
@@ -186,6 +191,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
           {panel === "sound" && <SoundPanel />}
           {panel === "settings" && <SettingsPanel />}
           {panel === "history" && <HistoryPanel />}
+          {panel === "speed" && <SpeedPanel />}
           {panel === "devices" && <DevicesPanel />}
         </Sheet>
       )}
@@ -198,6 +204,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
 
 const PANEL_TITLES: Record<Exclude<Panel, null>, string> = {
   players: "Players & teams",
+  speed: "Speed",
   display: "Display controls",
   sound: "Sound",
   settings: "Game settings",

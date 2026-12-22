@@ -3,15 +3,18 @@ import type { Server, Socket } from "socket.io";
 import type { HostRole, Prisma } from "@prisma/client";
 import { nanoid } from "nanoid";
 import { GameHistory } from "@/engine/history";
-import { activePlayers, own, resolveDailyDoubles, type Cue } from "@/engine/reducer";
+import { activePlayers, contestantOf, own, resolveDailyDoubles, type Cue } from "@/engine/reducer";
 import { storedSettings, type GameAction, type GameState, type LogEntry, type Settings, type Setup } from "@/engine/types";
 import { buildView, type Audience, type GameView } from "@/engine/views";
-import { encodeInk, WIRE_LEVEL } from "@/shared/inkWire";
+import { encodeInk, inkAsRefs, WIRE_INK, WIRE_PATCH } from "@/shared/inkWire";
+import { applyPatch, diff, type Patch } from "@/shared/patch";
 import { boardContentSchema, findClue } from "@/shared/board";
-import { BOT_NAMES, TEAM_COLORS, type HostIntent, type PresenceStatus, type PresenceView } from "@/shared/protocol";
+import { BOT_NAMES, TEAM_COLORS, type BuzzDecision, type DiagView, type HostIntent, type PresenceStatus, type PresenceView, type ScreenPerf } from "@/shared/protocol";
+export type { BuzzDecision, DiagView, ScreenPerf };
 import { computeAwards } from "@/engine/awards";
 import { prisma } from "./db";
-import { BUZZ_WINDOW_MS, orderBuzzes, type PendingBuzz } from "./buzzQueue";
+import { BUZZ_WINDOW_MS, EARLY_GRACE_MS, decideAt, type HeldBuzz, type NetStats } from "./buzzQueue";
+import { metrics } from "./metrics";
 import { watchTokenFor } from "./watchToken";
 import { recordResults } from "./playerResults";
 import { LobbyGames } from "./lobbyGames";
@@ -35,6 +38,12 @@ export interface SocketData {
   history?: boolean;
   /** A big screen that said whether its sound can be heard. Unset: it never said (a tab from before an update, or one muted on purpose). */
   soundOn?: boolean;
+  /** What the server has measured about this screen's link. */
+  net?: NetStats;
+  /** A host screen with the Speed panel open: it is sent the timing figures while it is. */
+  diag?: boolean;
+  /** The last timings this screen reported about itself. */
+  perf?: ScreenPerf;
 }
 
 /** The view for someone who came in through a watch link: the same game, without the way in to play. */
@@ -43,6 +52,17 @@ export function withoutRoomCode(view: GameView): GameView {
 }
 export type GameSocket = Socket<Record<string, never>, Record<string, never>, Record<string, never>, SocketData>;
 const NO_INK: ReadonlySet<number> = new Set();
+/** A phone the server has no measurements of yet is waited for as long as the old fixed window. */
+const UNKNOWN_LINK = { credit: BUZZ_WINDOW_MS, quietUntil: 0 };
+/** Screens are told the opening moment this long ahead at least, and never more than this. */
+export const ARM_LEAD_MIN_MS = 60;
+export const ARM_LEAD_MAX_MS = 250;
+/** A press this long after an opening that was called off is let go without a penalty: the phone had lit. */
+const ARM_GRACE_MS = 1_500;
+/** Buzzers due to open on their own this long ago missed their moment: they open now instead. */
+const OPEN_MISSED_MS = 250;
+/** Presses that come after someone has got in are told to the screens in batches this far apart. */
+export const LATE_BATCH_MS = 120;
 
 const RECONNECT_GRACE_MS = 20_000;
 /** Name and drawing entries one player may add to a game's log (the first join counts). */
@@ -78,7 +98,17 @@ export class LiveGame {
   /** When the game last changed (steady clock); lets a deploy wait for a quiet moment. */
   lastActivity = gameNow();
   private saveFailures = 0;
-  private pendingBuzzes: PendingBuzz<(ok: boolean) => void>[] = [];
+  /** Presses waiting for the decision of who got in. */
+  private held: HeldBuzz[] = [];
+  private heldOrder = 0;
+  /** The moment the buzzers will open, told to the screens ahead of time so they all light together. */
+  private armed: { clueId: string; at: number; sent: boolean; cancelled: boolean } | null = null;
+  /** The last opening that screens were told of and that was then called off: some may have lit for an instant. */
+  private calledOff: { clueId: string; at: number } | null = null;
+  /** The last few decisions, for the Speed panel. */
+  private decisions: BuzzDecision[] = [];
+  /** Effects of changes made together, sent once at the end. */
+  private batching: Cue[] | null = null;
   /** Stands in for "last seen" for players who have not connected since this process loaded the game. */
   private loadedAt = gameNow();
   private buzzTimer: NodeJS.Timeout | null = null;
@@ -116,21 +146,143 @@ export class LiveGame {
   }
 
   /**
-   * Buzz with latency compensation: while buzzers are open, the first buzz
-   * waits a few milliseconds for competitors, then the earliest estimated
-   * *press* wins. Outside that moment (early buzzes, someone already
-   * answering) buzzes are applied immediately.
+   * A press. While the buzzers are open it is held for a moment, in case a press made earlier
+   * is still on its way from a slower phone; then the earliest press wins. `at` is when the
+   * press was made (from the phone's own stamp when it has one), `arrivedAt` when it got here.
+   *
+   * How long it is held is worked out for the phones in the room (see decideAt in buzzQueue.ts):
+   * a room of quick links is decided in a few milliseconds, where it used to be 80 every time.
    */
-  buzz(playerId: string, rttMs: number): Promise<boolean> {
-    const now = gameNow();
+  buzz(playerId: string, press: { arrivedAt?: number; at?: number; stamped?: boolean; clueId?: string } = {}): Promise<boolean> {
+    const now = press.arrivedAt ?? gameNow();
     const c = this.state.clue;
-    if (!this.state.settings.fairBuzz || !c || c.stage !== "open") {
-      return Promise.resolve(this.dispatch({ type: "player/buzz", playerId }, `player:${playerId}`, now).ok);
+    const by = `player:${playerId}`;
+    // Pressed for a clue that is gone (the press was stuck on a bad link): not this clue's business.
+    if (press.clueId && c?.id !== press.clueId) return Promise.resolve(false);
+    if (!this.state.settings.fairBuzz || !c) return Promise.resolve(this.dispatch({ type: "player/buzz", playerId }, by, now).ok);
+    const at = Math.min(now, press.at ?? now);
+    const stamped = !!press.stamped;
+    if (c.stage === "reading") {
+      const lit = (o: { clueId: string; at: number } | null) => stamped && !!o && o.clueId === c.id && at >= o.at - EARLY_GRACE_MS && at <= o.at + ARM_GRACE_MS;
+      // This phone lit at the agreed moment and the opening is a hair away: the press waits for it.
+      if (this.armed && !this.armed.cancelled && lit(this.armed)) return this.hold(playerId, now, Math.max(at, this.armed.at), stamped);
+      // The host called it off (or put it at another moment) just as this phone lit: no penalty.
+      if (lit(this.calledOff)) return Promise.resolve(false);
+      return Promise.resolve(this.dispatch({ type: "player/buzz", playerId }, by, this.notBefore(at)).ok);
     }
-    return new Promise((resolve) => {
-      this.pendingBuzzes.push({ playerId, arrivedAt: now, rttMs, order: this.pendingBuzzes.length, payload: resolve });
-      this.buzzTimer ??= setTimeout(() => this.flushBuzzes(), BUZZ_WINDOW_MS);
+    // Made before the buzzers opened, and only got here after: still too early.
+    if (stamped && c.openedAt !== null && at < c.openedAt - EARLY_GRACE_MS && (c.stage === "open" || c.stage === "answering")) {
+      // The buzzers are open again after a wrong answer, and this press was for the race before
+      // (it was stuck on a bad link): it lost that one, and it is not early for this one.
+      if (c.attempted.length) return Promise.resolve(false);
+      return Promise.resolve(this.dispatch({ type: "player/buzz", playerId, early: true }, by, this.notBefore(at)).ok);
+    }
+    if (c.stage === "open") {
+      // A press that cannot count (locked out, already had a turn, a second tap) is not worth holding anyone up for.
+      const contestant = contestantOf(this.state, playerId);
+      const counts =
+        !!contestant &&
+        (own(c.lockouts, playerId) ?? 0) <= at &&
+        (this.state.settings.allowRebuzz || !c.attempted.includes(contestant)) &&
+        !c.buzzes.some((b) => b.playerId === playerId) &&
+        !this.held.some((b) => b.playerId === playerId);
+      return counts ? this.hold(playerId, now, at, stamped) : Promise.resolve(false);
+    }
+    if (c.stage === "answering") return Promise.resolve(this.holdLate(playerId, c, at));
+    return Promise.resolve(this.dispatch({ type: "player/buzz", playerId }, by, this.notBefore(at)).ok);
+  }
+
+  /**
+   * A press after someone has got in. It is still written down (that phone is shown how far
+   * behind it was, and the host sees the order), but nobody is waiting on it: a dozen thumbs
+   * landing in the same quarter second go out as one message to each screen, not a dozen.
+   */
+  private late: { playerId: string; clue: string; at: number }[] = [];
+  private holdLate(playerId: string, c: NonNullable<GameState["clue"]>, at: number): boolean {
+    const contestant = contestantOf(this.state, playerId);
+    const counts =
+      !!contestant &&
+      !this.state.paused &&
+      (own(c.lockouts, playerId) ?? 0) <= at &&
+      (this.state.settings.allowRebuzz || !c.attempted.includes(contestant)) &&
+      !c.buzzes.some((b) => b.playerId === playerId) &&
+      !this.late.some((b) => b.playerId === playerId && b.clue === c.id);
+    if (!counts) return false;
+    this.late.push({ playerId, clue: c.id, at });
+    if (!this.timers.has("lateBuzzes")) this.later("lateBuzzes", LATE_BATCH_MS, () => this.flushLate());
+    return true;
+  }
+
+  private flushLate() {
+    this.cancel("lateBuzzes");
+    const batch = this.late;
+    this.late = [];
+    // Only while that same answer is still being given: once the buzzers are open again, an old press is not a new buzz.
+    const still = (b: { clue: string }) => this.state.clue?.id === b.clue && this.state.clue.stage === "answering";
+    if (!batch.some(still)) return;
+    batch.sort((a, b) => a.at - b.at);
+    this.together(() => {
+      for (const b of batch) if (still(b)) this.dispatch({ type: "player/buzz", playerId: b.playerId }, `player:${b.playerId}`, this.notBefore(b.at));
     });
+  }
+
+  /** The log only ever moves forward in time. */
+  private notBefore(at: number): number {
+    return Math.max(at, this.history.log.at(-1)?.at ?? 0);
+  }
+
+  private hold(playerId: string, arrivedAt: number, at: number, stamped: boolean): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.held.push({ playerId, arrivedAt, at, stamped, order: this.heldOrder++, resolve });
+      this.settle();
+    });
+  }
+
+  /** The phones that could still turn up with a press for this clue. */
+  private *stillOut(leaderAt: number): Iterable<{ credit: number; quietUntil: number }> {
+    const c = this.state.clue;
+    if (!c) return;
+    const holding = new Set(this.held.map((b) => b.playerId));
+    for (const s of this.sockets.values()) {
+      const pid = s.data.playerId;
+      if (s.data.role !== "player" || !pid || holding.has(pid)) continue;
+      const contestant = contestantOf(this.state, pid);
+      if (!contestant || (!this.state.settings.allowRebuzz && c.attempted.includes(contestant))) continue;
+      // Locked out past the leader's press: no press of theirs before it can count.
+      if ((own(c.lockouts, pid) ?? 0) > leaderAt || c.buzzes.some((b) => b.playerId === pid)) continue;
+      yield s.data.net ?? UNKNOWN_LINK;
+    }
+  }
+
+  /** Decide who got in as soon as nobody can still turn up with an earlier press. Safe to call at any time. */
+  private settle() {
+    if (!this.held.length) return;
+    const c = this.state.clue;
+    // Held for an opening that is a moment away: open() comes back here.
+    if (c?.stage === "reading" && this.armed && !this.armed.cancelled && this.armed.clueId === c.id) return;
+    if (this.buzzTimer) clearTimeout(this.buzzTimer);
+    this.buzzTimer = null;
+    if (c?.stage !== "open") return this.flushBuzzes();
+    const leaderAt = Math.max(c.openedAt ?? 0, Math.min(...this.held.map((b) => b.at)));
+    // Until every phone still out has been heard from or given up on, and never longer than the host's limit.
+    const firstIn = Math.max(c.openedAt ?? 0, Math.min(...this.held.map((b) => b.arrivedAt)));
+    const wait = Math.min(decideAt(leaderAt, this.stillOut(leaderAt)), firstIn + this.state.settings.buzzMaxWaitMs) - gameNow();
+    if (wait <= 0) return this.flushBuzzes();
+    this.buzzTimer = setTimeout(() => {
+      this.buzzTimer = null;
+      this.flushBuzzes();
+    }, wait);
+  }
+
+  /** A phone that has not pressed was heard from: it may be the one the decision was waiting for. */
+  heardFrom() {
+    if (this.held.length) this.settle();
+  }
+
+  /** A clue is being read or its buzzers are open: the moments when timing matters. */
+  get hot(): boolean {
+    const c = this.state.clue;
+    return !!c && !this.state.paused && (c.stage === "reading" || c.stage === "open");
   }
 
   /** The host pressed "open buzzers" and the random wait is running. */
@@ -150,25 +302,126 @@ export class LiveGame {
     const id = c.id;
     const wasPaused = this.state.paused;
     const delay = OPEN_DELAY_MIN_MS + Math.random() * (OPEN_DELAY_MAX_MS - OPEN_DELAY_MIN_MS);
+    const at = gameNow() + Math.round(delay);
+    this.arm(id, at);
     this.opening = new Promise((resolve) => {
       this.later("openBuzzers", delay, () => {
         this.opening = null;
         const cur = this.state.clue;
         const still = cur?.id === id && cur.stage === "reading" && (wasPaused || !this.state.paused);
-        resolve(still ? this.dispatch({ type: "buzzers/unlock" }, by).ok : true);
+        if (!still) this.disarm();
+        resolve(still ? this.open(by, at) : true);
       });
     });
     return this.opening;
   }
 
+  /**
+   * Open the buzzers as of `at`, the moment that was planned (the timer that brings us here
+   * runs a few milliseconds late, and the screens lit at the planned moment, not at this one).
+   */
+  private open(by: string, at: number): boolean {
+    metrics.observe("open.late", gameNow() - at);
+    // From here the state itself says "open": the notice has done its work.
+    const told = this.armed;
+    this.armed = null;
+    const ok = this.dispatch({ type: "buzzers/unlock" }, by, this.notBefore(at)).ok;
+    if (!ok && told) {
+      this.armed = told;
+      this.disarm();
+    }
+    // Presses made in the instant between the planned moment and now were waiting for this.
+    this.settle();
+    return ok;
+  }
+
+  /**
+   * Tell every screen when the buzzers will open, a moment ahead, so they all light at that
+   * instant on their own clocks. Before, each lit when its message landed: a phone on a slow
+   * link saw "BUZZ!" a quarter of a second after one on a fast link, and the host's screen
+   * could trail them both.
+   *
+   * The notice goes out only just ahead (long enough for the slowest link in the room, never
+   * more than a quarter of a second), so the wait before it is as secret as it was.
+   */
+  private arm(clueId: string, at: number) {
+    const cur = this.armed;
+    if (cur && !cur.cancelled && cur.clueId === clueId && cur.at === at) return;
+    this.disarm();
+    const armed: NonNullable<LiveGame["armed"]> = { clueId, at, sent: false, cancelled: false };
+    this.armed = armed;
+    let slowest = 0;
+    for (const s of this.sockets.values()) if ((s.data.wire ?? 1) >= WIRE_PATCH && s.data.net) slowest = Math.max(slowest, s.data.net.rttHigh / 2);
+    const lead = Math.min(ARM_LEAD_MAX_MS, Math.max(ARM_LEAD_MIN_MS, Math.ceil(slowest) + 30));
+    this.later("arm", Math.max(0, at - lead - gameNow()), () => {
+      if (this.armed !== armed || armed.cancelled) return;
+      armed.sent = true;
+      metrics.observe("open.lead", at - gameNow());
+      for (const s of this.sockets.values()) if ((s.data.wire ?? 1) >= WIRE_PATCH) (s as Socket).emit("arm", { c: clueId, at });
+    });
+  }
+
+  /** The opening that screens were told about is not going to happen. */
+  private disarm() {
+    const a = this.armed;
+    if (!a || a.cancelled) return;
+    a.cancelled = true;
+    if (a.sent) this.calledOff = { clueId: a.clueId, at: a.at };
+    this.cancel("arm");
+    if (a.sent) for (const s of this.sockets.values()) if ((s.data.wire ?? 1) >= WIRE_PATCH) (s as Socket).emit("arm", { c: a.clueId, at: null });
+    // Presses that were waiting for it: let them go, without a penalty.
+    if (this.state.clue?.stage !== "open") {
+      for (const b of this.held) b.resolve(false);
+      this.held = [];
+    }
+  }
+
   private flushBuzzes() {
+    if (this.buzzTimer) clearTimeout(this.buzzTimer);
     this.buzzTimer = null;
-    const batch = this.pendingBuzzes;
-    this.pendingBuzzes = [];
+    const batch = this.held;
+    this.held = [];
+    if (!batch.length) return;
+    const decidedAt = gameNow();
+    const clue = this.state.clue?.id ?? "";
+    // The host shut the buzzers again in the instant these were held: they were not early, so no penalty.
+    if (this.state.clue?.stage === "reading") return batch.forEach((b) => b.resolve(false));
+    batch.sort((a, b) => a.at - b.at || a.order - b.order);
     // A press can't be dated before the action that opened the buzzers.
     const floor = this.history.log.at(-1)?.at ?? 0;
-    for (const b of orderBuzzes(batch, floor)) {
-      b.payload(this.dispatch({ type: "player/buzz", playerId: b.playerId }, `player:${b.playerId}`, b.at).ok);
+    const results: boolean[] = [];
+    // Every press in the decision becomes one message to each screen, not one message a press.
+    this.together(() => {
+      for (const b of batch) results.push(this.dispatch({ type: "player/buzz", playerId: b.playerId }, `player:${b.playerId}`, Math.max(floor, b.at)).ok);
+    });
+    batch.forEach((b, i) => b.resolve(results[i]));
+    const waitMs = decidedAt - Math.min(...batch.map((b) => b.arrivedAt));
+    const decision: BuzzDecision = {
+      clue,
+      winner: this.state.clue?.answering ?? null,
+      held: batch.length,
+      waitMs,
+      marginMs: batch.length > 1 ? batch[1].at - batch[0].at : null,
+      stamped: batch.filter((b) => b.stamped).length,
+    };
+    this.decisions.push(decision);
+    if (this.decisions.length > 12) this.decisions.shift();
+    metrics.observe("buzz.wait", waitMs);
+    metrics.observe("buzz.held", batch.length);
+    for (const b of batch) metrics.observe("buzz.credit", b.arrivedAt - b.at);
+    logEvent("buzz.decided", { game: this.code, ...decision, creditMs: Math.max(...batch.map((b) => b.arrivedAt - b.at)) });
+  }
+
+  /** Make several changes and tell the screens once, at the end. */
+  private together(fn: () => void) {
+    if (this.batching) return fn();
+    const fx: Cue[] = (this.batching = []);
+    try {
+      fn();
+    } finally {
+      this.batching = null;
+      this.broadcast();
+      for (const cue of fx) this.emitFx(cue);
     }
   }
 
@@ -226,8 +479,11 @@ export class LiveGame {
   private afterChange(fx: Cue[], action: GameAction | null) {
     this.lastActivity = gameNow();
     this.scheduleSave();
-    this.broadcast();
-    for (const cue of fx) this.emitFx(cue);
+    if (this.batching) this.batching.push(...fx);
+    else {
+      this.broadcast();
+      for (const cue of fx) this.emitFx(cue);
+    }
     if (action) this.scheduleAutomation(action);
     this.syncTimers();
     if (action?.type === "player/kick" || action?.type === "player/ban") {
@@ -279,12 +535,19 @@ export class LiveGame {
     const c = this.state.clue;
     if (c && c.stage === "reading" && c.autoUnlockAt && !c.allPlay && !c.dailyDouble && !this.state.paused) {
       const id = c.id;
-      this.later("autoUnlock", Math.max(0, c.autoUnlockAt - gameNow()), () => {
+      // Long past (the server was down at that moment): they open now, and reaction times count from now.
+      const at = gameNow() - c.autoUnlockAt > OPEN_MISSED_MS ? gameNow() : c.autoUnlockAt;
+      if (!this.opening) this.arm(id, at);
+      this.later("autoUnlock", Math.max(0, at - gameNow()), () => {
         const cur = this.state.clue;
         if (this.opening) return; // the host just pressed "open": their random wait decides
-        if (cur?.id === id && cur.stage === "reading" && cur.autoUnlockAt && !this.state.paused) this.dispatch({ type: "buzzers/unlock" }, "system");
+        if (cur?.id === id && cur.stage === "reading" && cur.autoUnlockAt && !this.state.paused) this.open("system", at);
       });
-    } else this.cancel("autoUnlock");
+    } else {
+      this.cancel("autoUnlock");
+      // An opening the screens were told about that is no longer coming (paused, closed).
+      if (!this.opening) this.disarm();
+    }
     if (c?.allPlay?.stage === "writing") {
       const id = c.id;
       this.later("allPlay", Math.max(0, c.allPlay.endsAt - gameNow() + 1600), () => {
@@ -388,7 +651,7 @@ export class LiveGame {
         // Each bot decides once per opening of the buzzers; about 2 in 3 go for it.
         plan(`buzz:${c.id}:${c.attempted.length}:${b.id}`, 450, 3200, () => {
           const cur = this.state.clue;
-          if (cur?.id === c.id && cur.stage === "open" && Math.random() < 0.67) void this.buzz(b.id, 0);
+          if (cur?.id === c.id && cur.stage === "open" && Math.random() < 0.67) void this.buzz(b.id);
         });
       }
     }
@@ -519,6 +782,8 @@ export class LiveGame {
 
   /** Per screen: the drawings in the last state it was sent (see inkWire.ts). */
   private inkHad = new WeakMap<GameSocket, Set<number>>();
+  /** Per screen that takes patches: the state it has now, and how many patches it has been sent since it got one whole. */
+  private sentTo = new WeakMap<GameSocket, { n: number; view: GameView }>();
 
   /**
    * Send one screen the state. Every screen has to hear a change at the same moment, so the
@@ -527,7 +792,7 @@ export class LiveGame {
    */
   private emitState(socket: GameSocket, cache?: Map<string, GameView>) {
     const d = socket.data;
-    const lean = (d.wire ?? 1) >= WIRE_LEVEL;
+    const lean = (d.wire ?? 1) >= WIRE_INK;
     const withHistory = d.role === "host" && (!lean || !!d.history);
     const key = `${d.role === "player" ? `p:${d.playerId ?? ""}` : d.role}${d.viaWatch ? ":w" : ""}${withHistory ? ":h" : ""}`;
     let view = cache?.get(key);
@@ -536,24 +801,123 @@ export class LiveGame {
       if (d.viaWatch) view = withoutRoomCode(view);
       cache?.set(key, view);
     }
+    let wholeInk = 0;
     if (lean) {
       const sent = encodeInk(view, this.inkHad.get(socket) ?? NO_INK);
       this.inkHad.set(socket, sent.has);
+      wholeInk = sent.whole;
       view = sent.view;
+    }
+    if ((d.wire ?? 1) >= WIRE_PATCH) {
+      // What this screen holds is kept as a copy of our own, in the form it has after the trip
+      // (plain JSON, every drawing a number). A view shares objects with the live game, which
+      // changes in place: compared with an old view, a new buzz would look like no change at all.
+      const asHeld = (v: GameView) => (wholeInk ? inkAsRefs(v) : v);
+      const last = this.sentTo.get(socket);
+      if (last) {
+        // Only what changed (shared/patch.ts). The time of sending is not a change: these screens read the clock on their own.
+        const patch = diff(last.view, { ...view, serverNow: last.view.serverNow });
+        if (!patch) return;
+        last.view = asHeld(applyPatch(last.view, JSON.parse(JSON.stringify(patch)) as Patch));
+        (socket as Socket).emit("d", ++last.n, patch);
+        return;
+      }
+      this.sentTo.set(socket, { n: 0, view: asHeld(JSON.parse(JSON.stringify(view)) as GameView) });
     }
     (socket as Socket).emit("state", view);
   }
 
   broadcast() {
+    const done = metrics.timer("broadcast");
     const cache = new Map<string, GameView>();
-    for (const socket of this.sockets.values()) this.emitState(socket, cache);
+    // Phones first: who presses when is decided by what the phones show.
+    for (const socket of this.sockets.values()) if (socket.data.role === "player") this.emitState(socket, cache);
+    for (const socket of this.sockets.values()) if (socket.data.role !== "player") this.emitState(socket, cache);
+    done();
   }
 
   /** The state for a screen that has just connected, or lost its place: everything whole. */
   sendState(socket: GameSocket) {
     this.inkHad.delete(socket);
+    this.sentTo.delete(socket);
     this.emitState(socket);
     if (this.miniOn) (socket as Socket).emit("mini", this.mini.view(gameNow(), socket.data.role !== "player", socket.data.playerId ?? null));
+  }
+
+  // ------------------------------------------------------------ timing figures
+
+  /** A screen says how the last clue went on its side. */
+  perfFrom(socket: GameSocket, perf: ScreenPerf) {
+    socket.data.perf = perf;
+    const role = socket.data.role;
+    if (perf.openLag !== undefined) metrics.observe(`client.${role}.openLag`, perf.openLag);
+    if (perf.clockErr !== undefined) metrics.observe(`client.${role}.clockErr`, perf.clockErr);
+    for (const key of ["ack", "result", "paint", "input"] as const) if (perf[key] !== undefined) metrics.observe(`client.${role}.${key}`, perf[key]!);
+    this.perfSeen.push({ role, ...perf });
+    // One line for the clue in the event log, once every screen has had its say.
+    if (!this.timers.has("perfLog"))
+      this.later("perfLog", 1500, () => {
+        const seen = this.perfSeen;
+        this.perfSeen = [];
+        const of = (key: "openLag" | "ack" | "result" | "paint", role?: string) => seen.filter((p) => (!role || p.role === role) && p[key] !== undefined).map((p) => p[key]!).sort((a, b) => a - b);
+        const mid = (a: number[]) => (a.length ? a[Math.floor(a.length / 2)] : undefined);
+        const lags = of("openLag", "player");
+        logEvent("clue.timing", {
+          game: this.code,
+          screens: seen.length,
+          armed: seen.filter((p) => p.armed).length,
+          phoneOpenLagMid: mid(lags),
+          phoneOpenLagMax: lags.at(-1),
+          hostOpenLag: mid(of("openLag", "host")),
+          displayOpenLag: mid(of("openLag", "display")),
+          ackMid: mid(of("ack")),
+          resultMid: mid(of("result")),
+          paintMid: mid(of("paint")),
+        });
+      });
+  }
+  private perfSeen: (ScreenPerf & { role: string })[] = [];
+
+  /** A host opened or closed the Speed panel: the figures go out now and every two seconds while it is open. */
+  setDiag(socket: GameSocket, on: boolean) {
+    socket.data.diag = on;
+    if (on) this.sendDiag();
+  }
+
+  private sendDiag() {
+    const watching = [...this.sockets.values()].filter((s) => s.data.role === "host" && s.data.diag);
+    if (!watching.length) return this.cancel("diag");
+    const view = this.diagView();
+    for (const s of watching) (s as Socket).emit("diag", view);
+    this.later("diag", 2000, () => this.sendDiag());
+  }
+
+  diagView(): DiagView {
+    const brief = (name: string) => {
+      const s = metrics.get(name);
+      return s ? { p50: s.p50, p90: s.p90, max: s.max } : null;
+    };
+    const wire: DiagView["wire"] = {};
+    for (const [name, s] of Object.entries(metrics.snapshot("wire.out."))) wire[name.slice("wire.out.".length)] = { n: s.n, mean: s.mean, max: s.max, sum: s.sum };
+    return {
+      screens: [...this.sockets.values()].map((s) => {
+        const net = s.data.net;
+        return {
+          role: s.data.role,
+          playerId: s.data.playerId ?? undefined,
+          wire: s.data.wire ?? 1,
+          rtt: Math.round(net?.rtt.value ?? 0),
+          rttHigh: Math.round(net?.rttHigh ?? 0),
+          clockErr: net?.synced ? Math.round(net.clock.error * 10) / 10 : null,
+          credit: net?.credit ?? BUZZ_WINDOW_MS,
+          perf: s.data.perf ?? null,
+        };
+      }),
+      decisions: this.decisions,
+      wire,
+      broadcastMs: brief("broadcast"),
+      waitMs: brief("buzz.wait"),
+    };
   }
 
   /** A host opened or closed the step history: send it now, and with every change while it is open. */
