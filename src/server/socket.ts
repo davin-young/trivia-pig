@@ -200,7 +200,16 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     // server knows it need not wait any longer for that phone before saying who got in.
     raw.on("h", (stamp?: unknown) => {
       if (role !== "player" || !light.take()) return;
+      socket.data.away = false;
       net.heard(gameNow(), stamp);
+      live?.heardFrom();
+    });
+    // "My page is hidden" (the phone is locked, or its owner is in another app) and "it is back".
+    // A hidden page cannot be pressed, and it stops saying "still not pressed": without this
+    // every buzz in the room would wait out that phone's whole allowance.
+    raw.on("a", (hidden?: unknown) => {
+      if (role !== "player" || !light.take()) return;
+      socket.data.away = hidden === 1 || hidden === true;
       live?.heardFrom();
     });
 
@@ -254,7 +263,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
 }
 
 /** Every message a screen can send: the names the byte counts are kept under. */
-const KNOWN_IN: ReadonlySet<string> = new Set([...Object.keys(clientEvents), "clock", "h"]);
+const KNOWN_IN: ReadonlySet<string> = new Set([...Object.keys(clientEvents), "clock", "h", "a", "g"]);
 
 /** Events whose refusals are routine (tapping fast, a lobby game that just ended): not worth a log line each. */
 const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:react", "player:cheer"]);
@@ -309,6 +318,9 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     }
     const action = game.resolveIntent(intent);
     if (!action) return { ok: false, error: "Nothing to do" };
+    if (action.type === "clue/judge" && !action.correct) {
+      return game.ruleWrong(action, `host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+    }
     const res = game.dispatch(action, `host:${socket.data.userId}`);
     return res.ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" };
   },
@@ -460,6 +472,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (!pid) return { ok: false, error: "Join first" };
     const arrivedAt = gameNow();
     const net = socket.data.net;
+    socket.data.away = false;
     // When the thumb came down: from the phone's own stamp if its clock is known, else from its round trip.
     const press = net ? net.pressed(arrivedAt, payload.t) : { at: arrivedAt, stamped: false };
     const accepted = await game.buzz(pid, { arrivedAt, at: press.at, stamped: press.stamped, clueId: payload.c });

@@ -6,6 +6,7 @@ import { useGame, useTick } from "@/client/useGame";
 import { readingTimeMs } from "@/engine/reading";
 import { sound } from "@/client/sound";
 import { useClueFont } from "@/client/warmFont";
+import { buzzTimes } from "@/client/buzzTimes";
 import { useWakeLock } from "@/client/useWakeLock";
 import type { GameView } from "@/engine/views";
 import { TEAM_COLORS } from "@/shared/lists";
@@ -648,8 +649,7 @@ function ClueScreen({ view, now }: { view: GameView; now: () => number }) {
 function BuzzTimes({ view }: { view: GameView }) {
   const c = view.clue!;
   if (c.openedAt === null || !c.buzzes.length) return null;
-  const opened = c.openedAt;
-  const ranked = [...c.buzzes].sort((a, b) => a.at - b.at);
+  const ranked = buzzTimes(c);
   return (
     <div className="flex max-w-full flex-wrap justify-center gap-[1vmin] text-[2.2vmin]" aria-label="Buzz times">
       {ranked.map((b, i) => (
@@ -660,7 +660,7 @@ function BuzzTimes({ view }: { view: GameView }) {
         >
           <span>{i === 0 ? "⚡" : `${i + 1}.`}</span>
           <span className="max-w-[22vmin] truncate">{playerName(view, b.playerId)}</span>
-          <span className="tabular-nums">{Math.max(0, b.at - opened)} ms</span>
+          <span className="tabular-nums">{b.ms} ms</span>
         </span>
       ))}
     </div>

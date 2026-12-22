@@ -7,6 +7,7 @@ import type { BoardCellView } from "@/engine/views";
 import { Ink } from "@/components/Ink";
 import { MediaView, Signature, TimerBar, contestantName, contestants, formatScore, playerName, useCountdown } from "@/components/game";
 import { useTick } from "@/client/useGame";
+import { buzzTimes } from "@/client/buzzTimes";
 import { useHost } from "./HostClient";
 import { Peek } from "./Peek";
 
@@ -449,9 +450,11 @@ function ClueControl() {
             <div className="card !p-3 text-sm">
               <div className="mb-1 text-white/60">Buzz order</div>
               <ol className="flex flex-wrap gap-2">
-                {c.buzzes.map((b, i) => (
-                  <li key={b.playerId} className={`rounded-full px-3 py-1 ${i === 0 ? "bg-gold text-black" : "bg-white/10"}`}>
-                    {i + 1}. {playerName(view, b.playerId)} <span className="opacity-60">+{b.at - c.buzzes[0].at}ms</span>
+                {/* The same figure the big screen shows (ms after the buzzers opened), then the gap to the first. */}
+                {buzzTimes(c).map((b, i) => (
+                  <li key={b.playerId} className={`rounded-full px-3 py-1 tabular-nums ${i === 0 ? "bg-gold text-black" : "bg-white/10"}`}>
+                    {i + 1}. {playerName(view, b.playerId)} <span className="opacity-80">{b.ms} ms</span>
+                    {i > 0 && <span className="opacity-60"> · {b.behind} behind</span>}
                   </li>
                 ))}
               </ol>

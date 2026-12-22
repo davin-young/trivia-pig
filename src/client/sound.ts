@@ -22,6 +22,8 @@ class SoundEngine {
   private musicNodes: AudioScheduledSourceNode[] = [];
   private musicStop: (() => void) | null = null;
   private noiseBuf: AudioBuffer | null = null;
+  /** While a cue is being set up by playIn: the sources it makes, so it can be called off. */
+  private made: AudioScheduledSourceNode[] | null = null;
   settings: SoundSettings = { master: 0.8, muted: false, music: true, sfx: true };
 
   get unlocked() {
@@ -82,6 +84,7 @@ class SoundEngine {
     osc.start(start);
     osc.stop(start + dur + 0.05);
     if (opts.bus === "music") this.musicNodes.push(osc);
+    this.made?.push(osc);
     return osc;
   }
 
@@ -109,6 +112,7 @@ class SoundEngine {
     src.start(start, Math.random());
     src.stop(start + dur + 0.05);
     if (opts.bus === "music") this.musicNodes.push(src);
+    this.made?.push(src);
   }
 
   private chord(freqs: number[], start: number, dur: number, opts: Parameters<SoundEngine["tone"]>[3] = {}) {
@@ -141,7 +145,40 @@ class SoundEngine {
         .catch(() => {});
       return;
     }
-    const t = ctx.currentTime + 0.01;
+    this.cue(cue, ctx.currentTime + 0.01, arg);
+  }
+
+  /**
+   * Play a cue `inMs` from now, timed by the sound hardware's own clock: it starts at that
+   * moment however busy the page is just then. Returns a function that calls it off (a sound
+   * already going is cut short).
+   *
+   * The time sound takes to leave the speaker is not taken off: it is about what a screen takes
+   * to show a change, so the sound and the light of an opening land together, and a phone with
+   * its sound on is not ahead of one without.
+   */
+  playIn(cue: string, inMs: number, arg?: number): () => void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return () => {};
+    const made: AudioScheduledSourceNode[] = [];
+    this.made = made;
+    try {
+      this.cue(cue, ctx.currentTime + Math.max(0.005, inMs / 1000), arg);
+    } finally {
+      this.made = null;
+    }
+    return () => {
+      for (const node of made) {
+        try {
+          node.stop();
+        } catch {
+          // It had ended already.
+        }
+      }
+    };
+  }
+
+  private cue(cue: string, t: number, arg?: number) {
     const n = (semi: number) => 440 * Math.pow(2, (semi - 9) / 12); // semitones from C4
     switch (cue) {
       case "boardFill":

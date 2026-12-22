@@ -62,6 +62,8 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
   const [epoch, setEpoch] = useState(0);
   /** A press of this phone's is in the race that is on (see GameLink). */
   const [pressed, setPressed] = useState(false);
+  /** The buzzers of this clue open at `at` (performance.now() time), a moment from now (see GameLink.onOpening). */
+  const [opening, setOpening] = useState<{ clue: string; at: number } | null>(null);
 
   useEffect(() => {
     const socket = io({
@@ -93,9 +95,11 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       },
       onFx: (fx) => cbs.current.onFx?.(fx),
       onPressed: setPressed,
+      onOpening: (o) => setOpening(o ? { clue: o.clue, at: performance.now() + o.inMs } : null),
       onResync: (why) => report("state.resync", { role, why }),
     });
     linkRef.current = link;
+    link.setHidden(document.visibilityState === "hidden");
 
     // What a drop looked like from this device, told to the server's event log once the
     // connection is back (while it is down there is no way to say anything).
@@ -145,6 +149,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       socket.connect();
     };
     const onWake = () => {
+      link.setHidden(document.visibilityState === "hidden");
       if (document.visibilityState !== "visible") return;
       link.wake();
       if (!socket.connected) {
@@ -171,6 +176,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       window.removeEventListener("online", onWake);
       link.dispose();
       setPressed(false);
+      setOpening(null);
       if (linkRef.current === link) linkRef.current = null;
       socket.removeAllListeners();
       socket.disconnect();
@@ -221,7 +227,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     return l && l.sync.ready ? { rtt: Math.round(l.sync.rtt), clockErr: Math.round(l.sync.error) } : null;
   }, []);
 
-  return { view, presence, mini: (view?.phase === "lobby" || view?.onBreak) && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now, buzz, pressed, link, diag };
+  return { view, presence, mini: (view?.phase === "lobby" || view?.onBreak) && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now, buzz, pressed, opening, link, diag };
 }
 
 /** Re-render every `ms` (for countdowns). */

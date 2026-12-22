@@ -565,6 +565,11 @@ export function SpeedPanel() {
           {slow.map((s) => name(s.playerId)).join(", ")} {slow.length === 1 ? "is" : "are"} on a slow link. Their presses still count from when they were made, but the wait to decide a buzz is longer while they could still press.
         </p>
       )}
+      {diag.loopMs && diag.loopMs.max >= 30 && (
+        <p className="text-white/60">
+          The server itself ran up to {ms(diag.loopMs.max)} ms behind in the last five minutes (usually {ms(diag.loopMs.p50)} ms). Everything waits behind that.
+        </p>
+      )}
       {old > 0 && <p className="text-white/60">{old} screen{old === 1 ? " is" : "s are"} still on the page from before the last update. A reload brings {old === 1 ? "it" : "them"} up to date.</p>}
 
       <div>
@@ -585,6 +590,7 @@ export function SpeedPanel() {
                   <td className="max-w-[9rem] truncate py-1 pr-2">
                     {s.role === "player" ? name(s.playerId) : s.role === "host" ? "Host screen" : "Big screen"}
                     {s.wire < 3 && <span className="ml-1 text-xs text-white/40">(old page)</span>}
+                    {s.away && <span className="ml-1 text-xs text-white/40" title="Its page is hidden: the phone is locked or in another app. Nobody waits for it.">(screen off)</span>}
                   </td>
                   <td className={`px-2 ${s.rttHigh >= 250 ? "text-yellow-300" : ""}`}>
                     {ms(s.rtt)}–{ms(s.rttHigh)} ms

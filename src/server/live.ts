@@ -42,6 +42,8 @@ export interface SocketData {
   net?: NetStats;
   /** A host screen with the Speed panel open: it is sent the timing figures while it is. */
   diag?: boolean;
+  /** A phone whose page is hidden, by its own word: it cannot press, so no decision waits for it. */
+  away?: boolean;
   /** The last timings this screen reported about itself. */
   perf?: ScreenPerf;
 }
@@ -54,9 +56,20 @@ export type GameSocket = Socket<Record<string, never>, Record<string, never>, Re
 const NO_INK: ReadonlySet<number> = new Set();
 /** A phone the server has no measurements of yet is waited for as long as the old fixed window. */
 const UNKNOWN_LINK = { credit: BUZZ_WINDOW_MS, quietUntil: 0 };
-/** Screens are told the opening moment this long ahead at least, and never more than this. */
-export const ARM_LEAD_MIN_MS = 60;
-export const ARM_LEAD_MAX_MS = 250;
+/**
+ * A wrong answer takes effect this long after the host rules, at an instant every screen is
+ * told ahead: long enough for the slowest link in the room, within these bounds (see ruleWrong).
+ */
+/**
+ * Small messages sent behind a notice of the opening, this long after it. The notice is the
+ * last thing sent to a phone for a while, and a network stack learns that its last packet was
+ * lost only from a timer: 200 ms and more, longer than the notice after a wrong answer gives.
+ * A packet behind it shows the gap at once, and the notice is sent again in about one round
+ * trip (RFC 8985). The phone does the same behind a press (GUARD_AFTER_MS in gameLink.ts).
+ */
+export const NOTICE_GUARD_MS = [4, 12];
+export const REOPEN_LEAD_MIN_MS = 100;
+export const REOPEN_LEAD_MAX_MS = 250;
 /** A press this long after an opening that was called off is let go without a penalty: the phone had lit. */
 const ARM_GRACE_MS = 1_500;
 /** Buzzers due to open on their own this long ago missed their moment: they open now instead. */
@@ -102,7 +115,9 @@ export class LiveGame {
   private held: HeldBuzz[] = [];
   private heldOrder = 0;
   /** The moment the buzzers will open, told to the screens ahead of time so they all light together. */
-  private armed: { clueId: string; at: number; sent: boolean; cancelled: boolean } | null = null;
+  private armed: { clueId: string; at: number; sent: boolean; cancelled: boolean; out?: string } | null = null;
+  /** A wrong answer that takes effect at `at`, when the buzzers open again (see ruleWrong). */
+  private ruling: { clueId: string; playerId: string; at: number; done: Promise<boolean>; resolve: (ok: boolean) => void } | null = null;
   /** The last opening that screens were told of and that was then called off: some may have lit for an instant. */
   private calledOff: { clueId: string; at: number } | null = null;
   /** The last few decisions, for the Speed panel. */
@@ -162,8 +177,8 @@ export class LiveGame {
     if (!this.state.settings.fairBuzz || !c) return Promise.resolve(this.dispatch({ type: "player/buzz", playerId }, by, now).ok);
     const at = Math.min(now, press.at ?? now);
     const stamped = !!press.stamped;
+    const lit = (o: { clueId: string; at: number } | null) => stamped && !!o && o.clueId === c.id && at >= o.at - EARLY_GRACE_MS && at <= o.at + ARM_GRACE_MS;
     if (c.stage === "reading") {
-      const lit = (o: { clueId: string; at: number } | null) => stamped && !!o && o.clueId === c.id && at >= o.at - EARLY_GRACE_MS && at <= o.at + ARM_GRACE_MS;
       // This phone lit at the agreed moment and the opening is a hair away: the press waits for it.
       if (this.armed && !this.armed.cancelled && lit(this.armed)) return this.hold(playerId, now, Math.max(at, this.armed.at), stamped);
       // The host called it off (or put it at another moment) just as this phone lit: no penalty.
@@ -188,7 +203,17 @@ export class LiveGame {
         !this.held.some((b) => b.playerId === playerId);
       return counts ? this.hold(playerId, now, at, stamped) : Promise.resolve(false);
     }
-    if (c.stage === "answering") return Promise.resolve(this.holdLate(playerId, c, at));
+    if (c.stage === "answering") {
+      // A wrong answer is a hair from taking effect, and this phone lit at the agreed moment: the press waits for it.
+      if (this.ruling && this.armed && !this.armed.cancelled && this.armed.clueId === c.id) {
+        if (lit(this.armed)) return this.hold(playerId, now, Math.max(at, this.armed.at), stamped);
+        // Pressed before the agreed moment by the server's reckoning (that phone's clock is off, or
+        // not known): turned down without a penalty, so the phone is free to press again. Written
+        // down as a late press it would be dropped when the ruling lands, with the phone left on "Buzzed!".
+        return Promise.resolve(false);
+      }
+      return Promise.resolve(this.holdLate(playerId, c, at));
+    }
     return Promise.resolve(this.dispatch({ type: "player/buzz", playerId }, by, this.notBefore(at)).ok);
   }
 
@@ -250,6 +275,8 @@ export class LiveGame {
       if (!contestant || (!this.state.settings.allowRebuzz && c.attempted.includes(contestant))) continue;
       // Locked out past the leader's press: no press of theirs before it can count.
       if ((own(c.lockouts, pid) ?? 0) > leaderAt || c.buzzes.some((b) => b.playerId === pid)) continue;
+      // Its page is hidden (the phone is locked, or its owner is in another app): nobody can press on it.
+      if (s.data.away) continue;
       yield s.data.net ?? UNKNOWN_LINK;
     }
   }
@@ -260,6 +287,8 @@ export class LiveGame {
     const c = this.state.clue;
     // Held for an opening that is a moment away: open() comes back here.
     if (c?.stage === "reading" && this.armed && !this.armed.cancelled && this.armed.clueId === c.id) return;
+    // Held for a wrong answer that is a moment from taking effect: ruleWrong comes back here.
+    if (c?.stage === "answering" && this.ruling && this.armed && !this.armed.cancelled && this.armed.clueId === c.id) return;
     if (this.buzzTimer) clearTimeout(this.buzzTimer);
     this.buzzTimer = null;
     if (c?.stage !== "open") return this.flushBuzzes();
@@ -336,29 +365,106 @@ export class LiveGame {
   }
 
   /**
-   * Tell every screen when the buzzers will open, a moment ahead, so they all light at that
+   * Tell every screen when the buzzers will open, ahead of time, so they all light at that
    * instant on their own clocks. Before, each lit when its message landed: a phone on a slow
    * link saw "BUZZ!" a quarter of a second after one on a fast link, and the host's screen
    * could trail them both.
    *
-   * The notice goes out only just ahead (long enough for the slowest link in the room, never
-   * more than a quarter of a second), so the wait before it is as secret as it was.
+   * The notice goes out the moment the opening is planned, the whole wait ahead. The more
+   * notice a phone has, the longer its link can stall without making it late (a notice sent
+   * 60 ms ahead is late on any phone whose Wi-Fi hiccups for 100). A page shows nothing until
+   * the moment, so the wait is as secret to the people in the room as it was; a page that has
+   * been tampered with could use 60 ms of notice as well as a second of it (docs/BUZZER.md).
    */
-  private arm(clueId: string, at: number) {
+  private arm(clueId: string, at: number, out?: string) {
     const cur = this.armed;
     if (cur && !cur.cancelled && cur.clueId === clueId && cur.at === at) return;
     this.disarm();
-    const armed: NonNullable<LiveGame["armed"]> = { clueId, at, sent: false, cancelled: false };
-    this.armed = armed;
-    let slowest = 0;
-    for (const s of this.sockets.values()) if ((s.data.wire ?? 1) >= WIRE_PATCH && s.data.net) slowest = Math.max(slowest, s.data.net.rttHigh / 2);
-    const lead = Math.min(ARM_LEAD_MAX_MS, Math.max(ARM_LEAD_MIN_MS, Math.ceil(slowest) + 30));
-    this.later("arm", Math.max(0, at - lead - gameNow()), () => {
-      if (this.armed !== armed || armed.cancelled) return;
-      armed.sent = true;
-      metrics.observe("open.lead", at - gameNow());
-      for (const s of this.sockets.values()) if ((s.data.wire ?? 1) >= WIRE_PATCH) (s as Socket).emit("arm", { c: clueId, at });
+    const armed = (this.armed = { clueId, at, sent: true, cancelled: false, out });
+    metrics.observe("open.lead", at - gameNow());
+    for (const s of this.sockets.values()) this.tellArmed(s);
+    NOTICE_GUARD_MS.forEach((ms, i) =>
+      this.later(`guard${i}`, ms, () => {
+        if (this.armed !== armed || armed.cancelled) return;
+        for (const s of this.sockets.values()) if ((s.data.wire ?? 1) >= WIRE_PATCH) (s as Socket).emit("g");
+      }),
+    );
+  }
+
+  /** The opening that is planned, to one screen (every screen when it is planned; a screen that connects meanwhile). */
+  private tellArmed(s: GameSocket) {
+    const a = this.armed;
+    if (a && !a.cancelled && a.at > gameNow() && (s.data.wire ?? 1) >= WIRE_PATCH) (s as Socket).emit("arm", a.out ? { c: a.clueId, at: a.at, out: a.out } : { c: a.clueId, at: a.at });
+  }
+
+  /**
+   * Rule the answer wrong. That opens the buzzers again, and the phones race again. If the
+   * ruling took effect at once, each phone would light when the news reached it: the one on
+   * the quickest link first, by as much as its link is quicker, and it would win the second
+   * race on its link and not on its thumb. So the ruling takes effect a moment from now, at an
+   * instant every screen is told ahead, exactly as when the buzzers first open; until then no
+   * screen shows anything of it. The host's own voice is the only cue before it, and everybody
+   * in the room hears that at once.
+   *
+   * Resolves when the ruling has taken effect (false: it could not, or the host did something
+   * else to the clue meanwhile). Pressing "wrong" twice is one ruling.
+   */
+  ruleWrong(action: Extract<GameAction, { type: "clue/judge" }>, by: string): Promise<boolean> {
+    const c = this.state.clue;
+    const playerId = action.playerId ?? c?.answering ?? null;
+    const lead = this.reopenLead();
+    const now = c && this.state.settings.fairBuzz && c.stage === "answering" && !!playerId && c.answering === playerId && !c.dailyDouble && !c.allPlay && !this.state.paused && lead > 0;
+    if (!c || !playerId || !now) return Promise.resolve(this.dispatch(action, by).ok);
+    const pending = this.ruling;
+    if (pending && pending.clueId === c.id && pending.playerId === playerId) return pending.done;
+    this.dropRuling();
+    const at = gameNow() + lead;
+    let resolve!: (ok: boolean) => void;
+    const done = new Promise<boolean>((r) => (resolve = r));
+    const ruling = (this.ruling = { clueId: c.id, playerId, at, done, resolve });
+    this.arm(c.id, at, contestantOf(this.state, playerId) ?? undefined);
+    this.later("ruling", lead, () => {
+      if (this.ruling !== ruling) return;
+      this.ruling = null;
+      metrics.observe("open.late", gameNow() - at);
+      // From here the state itself says "open": the notice has done its work.
+      const told = this.armed;
+      this.armed = null;
+      // It is that player's answer that is wrong, whoever may be answering by now.
+      const cur = this.state.clue;
+      const ok = cur?.id === ruling.clueId && cur.stage === "answering" && cur.answering === playerId && this.dispatch({ ...action, playerId }, by, this.notBefore(at)).ok;
+      if (!ok && told) {
+        this.armed = told;
+        this.disarm();
+      }
+      // Presses made in the instant between the planned moment and now were waiting for this.
+      this.settle();
+      resolve(ok);
     });
+    return done;
+  }
+
+  /** How far ahead the screens are told of a reopening: 0 when no screen in the room can be told. */
+  private reopenLead(): number {
+    let slowest = -1;
+    for (const s of this.sockets.values()) {
+      if (s.data.role !== "player" || (s.data.wire ?? 1) < WIRE_PATCH || s.data.away) continue;
+      slowest = Math.max(slowest, (s.data.net?.rttHigh ?? 0) / 2);
+    }
+    return slowest < 0 ? 0 : Math.min(REOPEN_LEAD_MAX_MS, Math.max(REOPEN_LEAD_MIN_MS, Math.ceil(slowest) + 30));
+  }
+
+  /** The wrong answer that was about to take effect will not (the host did something else to the clue). */
+  private dropRuling(answer = false) {
+    const r = this.ruling;
+    if (!r) return;
+    this.ruling = null;
+    this.cancel("ruling");
+    this.disarm();
+    // The buzzers are open by another road (the one answering was removed, say), and a press was
+    // waiting for the ruling: it is decided like any other. Not from here: a change is under way.
+    if (this.held.length) this.later("heldForRuling", 0, () => this.settle());
+    r.resolve(answer);
   }
 
   /** The opening that screens were told about is not going to happen. */
@@ -366,8 +472,8 @@ export class LiveGame {
     const a = this.armed;
     if (!a || a.cancelled) return;
     a.cancelled = true;
+    // A phone whose link is stalled may still light at that moment: a press made then is not held against it.
     if (a.sent) this.calledOff = { clueId: a.clueId, at: a.at };
-    this.cancel("arm");
     if (a.sent) for (const s of this.sockets.values()) if ((s.data.wire ?? 1) >= WIRE_PATCH) (s as Socket).emit("arm", { c: a.clueId, at: null });
     // Presses that were waiting for it: let them go, without a penalty.
     if (this.state.clue?.stage !== "open") {
@@ -432,6 +538,11 @@ export class LiveGame {
   }
 
   undoLast(): boolean {
+    // "Wrong", then "undo" in the same breath: the ruling has yet to take effect, and it is what the host means to take back.
+    if (this.ruling) {
+      this.dropRuling(true);
+      return true;
+    }
     if (!this.history.undoLast()) return false;
     this.afterChange([], null);
     return true;
@@ -533,6 +644,9 @@ export class LiveGame {
    */
   private syncTimers() {
     const c = this.state.clue;
+    // A wrong answer on its way stands only while that player is still the one answering that clue.
+    const r = this.ruling;
+    if (r && !(c && c.id === r.clueId && c.stage === "answering" && c.answering === r.playerId)) this.dropRuling();
     if (c && c.stage === "reading" && c.autoUnlockAt && !c.allPlay && !c.dailyDouble && !this.state.paused) {
       const id = c.id;
       // Long past (the server was down at that moment): they open now, and reaction times count from now.
@@ -546,7 +660,7 @@ export class LiveGame {
     } else {
       this.cancel("autoUnlock");
       // An opening the screens were told about that is no longer coming (paused, closed).
-      if (!this.opening) this.disarm();
+      if (!this.opening && !this.ruling) this.disarm();
     }
     if (c?.allPlay?.stage === "writing") {
       const id = c.id;
@@ -910,6 +1024,7 @@ export class LiveGame {
           rttHigh: Math.round(net?.rttHigh ?? 0),
           clockErr: net?.synced ? Math.round(net.clock.error * 10) / 10 : null,
           credit: net?.credit ?? BUZZ_WINDOW_MS,
+          away: s.data.away || undefined,
           perf: s.data.perf ?? null,
         };
       }),
@@ -917,6 +1032,8 @@ export class LiveGame {
       wire,
       broadcastMs: brief("broadcast"),
       waitMs: brief("buzz.wait"),
+      // The worst of the last five minutes: one stall long ago is not this game's news.
+      loopMs: metrics.get("loop.lag") ? { ...brief("loop.lag")!, max: metrics.recentMax("loop.lag", 150) } : null,
     };
   }
 
@@ -1044,6 +1161,7 @@ export class LiveGame {
     this.sockets.set(socket.id, socket);
     if (socket.data.playerId) this.playerLastSeen.delete(socket.data.playerId);
     this.sendState(socket);
+    this.tellArmed(socket);
     this.broadcastPresence();
   }
 

@@ -14,11 +14,31 @@ little as possible). This page says how each is done, and how to measure all thr
    clock is hours out is no worse off.
 
 2. **Screens light "buzzers open" at an agreed instant.** The host presses *open*; the server
-   waits its random 0.3 to 1 second. Just before the end of that wait (long enough for the
-   slowest link in the room, 60 to 250 ms) it tells every screen the exact instant. Each screen
-   lights then, by its own reading of the server's clock. Before, each lit when its message
-   arrived: a phone on a slow link saw "BUZZ!" up to a quarter of a second after one on a fast
-   link, and the host's screen could trail both.
+   picks its random 0.3 to 1 second and tells every screen the exact instant at once, the whole
+   wait ahead. Each screen lights then, by its own reading of the server's clock. A page shows
+   nothing until the instant, so the wait is as secret to the room as it was. Before, each
+   screen lit when its message arrived: a phone on a slow link saw "BUZZ!" up to a quarter of
+   a second after one on a fast link, and the host's screen could trail both. (For a while the
+   notice went out only 60 to 250 ms ahead; a link that stalled for longer than that lit late.)
+
+   Two tiny messages follow the notice, 4 and 12 ms behind it. A notice lost on the way is the
+   last thing sent to that phone for a while, and a network stack finds a lost last packet only
+   by a timer of 200 ms or more; a packet behind it shows the gap at once, so the notice is
+   sent again within about one round trip. (Reasoned from how TCP recovers, RFC 8985; the
+   benchmark's links do not lose packets, so it is not measured.)
+
+   **On a phone the light does not wait for the page.** A moment ahead (160 ms) the page sets
+   an animation going that the browser runs by itself, timed to the instant, and the alert
+   sound is set on the sound hardware's clock the same way. A cheap phone, or a page that is
+   busy just then, lights when a fast idle one does. Before, it lit as much later as its page
+   took: in headless Chrome, 19 ms on a fast page, 28 ms on one six times slower, 204 ms on one
+   held busy for a quarter of a second; now 11, 9 and 15 (`npm run bench:light`, medians of ten). Chrome and
+   its kin draw an animation as it stood at the start of a frame, so there the animation
+   starts one measured frame ahead, to reach the glass at the first refresh at or after the
+   instant; other browsers get no head start. (The frame is measured when the clue comes up,
+   so a phone that hears of an opening late has the same head start as one that hears early.)
+   While the light is on and the page has yet to catch up, a press on it counts. The sound is not moved earlier by the speaker's
+   delay: that delay is about a screen's own, so the sound and the light land together.
 
 3. **The phone stamps its press** with its own clock and the clue it was for. The server turns
    the stamp into its own time and believes it only as far as that phone's link allows: never
@@ -39,6 +59,16 @@ little as possible). This page says how each is done, and how to measure all thr
    never longer than the host's setting *Longest wait for a slow phone* (150 ms by default; every
    buzz used to cost a fixed 80). A room of quick links is decided in a few milliseconds.
 
+   A phone whose page is hidden (locked, or its owner is in another app) says so, and is not
+   waited for: nobody can press on it, and a hidden page's timers stop, so it would otherwise
+   cost every buzz in the room that phone's whole allowance. It says so again when it is back.
+
+   Behind a press the phone sends three 7-byte messages, 8, 20 and 40 ms later. They carry
+   nothing. If the press's packet is lost on the way, the packets behind it are how the
+   phone's network stack finds out at once and sends it again; a lost packet with nothing
+   behind it waits for a timer, 200 ms and more. (Reasoned from how TCP recovers a loss,
+   RFC 8985. Not measured: the benchmark's links delay packets, they do not drop them.)
+
 5. **One message per screen.** All presses of a decision go out together, phones first. Presses
    that come after someone is in are written down in batches (120 ms), and a phone is told only
    of the winner, the runner-up and its own press; the full order goes to the host and the big
@@ -47,6 +77,20 @@ little as possible). This page says how each is done, and how to measure all thr
 A wrong answer opens the buzzers again on the same clue. That is a new race: every phone that
 lost the first one may press again, and a press from the first race that was stuck on the way
 is dropped, not taken for an early one.
+
+**The second race starts at an agreed instant too.** When the host rules an answer wrong, the
+ruling takes effect a moment later (100 to 250 ms: long enough for the slowest link in the
+room), at an instant every screen is told ahead, exactly as when the buzzers first open. Until
+then no screen shows anything of the ruling; then every phone lights together. The ruling used
+to take effect at once, and each phone lit when the news reached it: in a simulated room of
+mixed links the first phone lit a tenth of a second before the last, and the second race went
+to the quick link, not the quick thumb. Over 120 simulated second races the phones on the
+slowest links got in 7 times where an even share was 27; with the instant agreed, 31 times,
+and the phones lit 2 ms apart (`WRONG=1 npm run bench:buzz`). The host's voice is the only cue before the instant,
+and the whole room hears that together. A press before the instant costs nothing and does
+nothing (the buzzers are not open). Pressing "wrong" twice is one ruling; a ruling the host
+overtakes with something else inside that moment (the answer was right after all) is dropped. If the host presses "undo" before the ruling has landed, it is the ruling that is taken back. A press the
+server reckons was made before the instant is turned down without a penalty, and that phone can press again.
 
 The phone's button answers the thumb at once ("Buzzed!"), then shows the reaction time and the
 margin: "212 ms · 9 ms ahead of Sam", or "14 ms ahead of you". The press is sent before anything
@@ -87,9 +131,10 @@ site and the new one on a laptop).
 
 ### In a game: the Speed panel
 Host screen, **Speed** tab. For each screen: round trip (quickest and slowest of the last few),
-how long after the server opened the buzzers it lit, and press to result. For the room: how
-long deciding a buzz took, how long telling every screen took, and the bytes of each kind of
-message. It is only computed and sent while the panel is open.
+how long after the server opened the buzzers it lit, and press to result. A phone whose page
+is hidden is marked "screen off". For the room: how long deciding a buzz took, how long
+telling every screen took, and the bytes of each kind of message; and a line when the server
+itself has run 30 ms or more behind. It is only computed and sent while the panel is open.
 
 ### On the server: metrics and the event log
 `GET /api/admin/metrics` (admins) returns every series since the server started, each with
@@ -105,6 +150,7 @@ count afresh.
 | `buzz.credit` | ms a press was dated before it arrived |
 | `buzz.held` | presses in one decision |
 | `open.lead`, `open.late` | ms of notice the screens were given; ms the server's own timer ran late |
+| `loop.lag` | ms the server's own timers ran late, the worst in each two seconds: what a busy server adds to everything |
 | `rtt.<role>` | round trips measured by the server |
 | `client.<role>.openLag` | ms after the opening that a screen showed it (reported by the screen) |
 | `client.<role>.ack`, `.result`, `.paint`, `.input` | press to the server's answer; press to knowing who got in; state landing to on the glass; ms the page kept the press waiting |
@@ -124,12 +170,28 @@ link in both directions, with jitter and stalls (`NET=lan|wifi|mixed|bad`). The 
 page's own connection code. The script knows the true moment of every press, so it reports
 whether the phone really pressed first got in, how long the server added, how far apart the
 screens lit, and the bytes per clue and per message. `LEGACY=1` makes the phones behave as
-they did before stamps and patches, for a comparison on the same server. `MIN_FAIR_PCT`,
-`MAX_PHONE_BYTES`, `MAX_SERVER_ADDED_P50` and `MAX_OPEN_SPREAD_P90` turn it into a pass/fail
+they did before stamps and patches, for a comparison on the same server. `AWAY=3` hides the
+page of three of the phones. `WRONG=0.5` rules half of the first answers wrong, so the other
+phones race a second time; the report then says how far apart the phones lit for that race and
+whether each kind of link won its even share of them. The report also says, for each kind of link, how often its phones
+pressed first and how often they got in: a kind that gets in less often than it pressed first
+is being short-changed. `MIN_FAIR_PCT`,
+`MAX_PHONE_BYTES`, `MAX_SERVER_ADDED_P50`, `MAX_OPEN_SPREAD_P90` and `MAX_AGAIN_SPREAD_P50` turn it into a pass/fail
 check (CI runs a short one).
 
 It is a simulation: links are modelled, not real radios. Numbers from it compare one build with
 another; they are not a promise about a given living room.
+
+### When the button really lights
+```bash
+npm run build && npm start
+npm run bench:light                                  # PAGES=idle,slow6,slow20,busy40,busy250 TRIALS=10
+```
+Opens the phone's page in a real Chrome (headless) and reads the lighting off the frames the
+browser draws, with the page idle, slowed down, and held busy across the opening moment. A
+frame that shows the button red before the server's moment fails the run. A headless browser
+has no display to wait for, so the numbers compare builds and states of the page; they are not
+what a given phone's glass does.
 
 ### Page weight
 ```bash
@@ -146,10 +208,22 @@ does and adds up the HTML, scripts, styles and fonts they ask for, compressed an
   150 ms, where the old half-round-trip credit stopped at 80 ms. `MAX_CREDIT_MS` in
   `src/server/buzzQueue.ts` is the knob; lower it and honest phones on bad links are believed
   less.
-- The advance notice (step 2) tells every page the opening moment 60 to 250 ms ahead. A page that
-  has been tampered with could press at that very instant, with no reaction time. Before, such a
-  page could only answer the state as it arrived, a few milliseconds slower. `buzz.decided` in the
-  event log and the reaction times on the host's screen show it: nobody reacts in under 100 ms.
+- The advance notice (step 2) tells every page the opening moment ahead of time: the whole wait,
+  0.3 to 1 second, or the whole reading time when clues open by themselves. A page that has been
+  tampered with could press at that very instant, with no reaction time. With 60 ms of notice it
+  could do the same, and with none it could answer the state as it arrived, a few milliseconds
+  slower. `buzz.decided` in the event log and the reaction times on the host's screen show it:
+  nobody reacts in under 100 ms.
+- The phone's lighting (step 2) was measured in desktop Chrome, headless. It has not been
+  measured on a phone's glass. In WebKit, the engine Safari is built on, the page was tried
+  once by hand (a test build of the engine, not an iPhone): nothing showed before the instant
+  and the button lit 4 to 6 ms after it, by the page's own timer as before; the animation was
+  not seen to light it sooner there, and a busy page in Safari was not tried. The head start is given only to Chrome and its kin,
+  is at most 16 ms, and is one frame as measured on that phone: if a browser showed frames
+  sooner than that, the light would be early by the difference. Filming two phones side by
+  side in slow motion would settle it.
+- A phone says by its own word that its page is hidden. A page that lied would only hurt
+  itself: its own late press is not waited for.
 - On a very lopsided link (all the delay in one direction) clock readings are off by up to half
   the round trip. The bounds in step 3 keep the effect inside that phone's own allowance.
 - A phone that goes quiet mid-race (its link stalls) is waited for until its allowance or the

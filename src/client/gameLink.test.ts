@@ -223,6 +223,146 @@ describe("the agreed moment", () => {
     expect(s.fx).toEqual(["buzzersOpen"]);
   });
 
+  it("told seconds ahead, sets its timer again close to the moment with the clock read afresh", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.say("state", view());
+    const at = Date.now() + 4000;
+    s.say("arm", { c: "c1", at });
+    const soon: ({ clue: string; inMs: number } | null)[] = [];
+    (s.link as unknown as { opts: { onOpening: (o: { clue: string; inMs: number } | null) => void } }).opts.onOpening = (o) => soon.push(o);
+    vi.advanceTimersByTime(3000);
+    // The clock turns out to be 40 ms further on than was thought: the moment is 40 ms sooner.
+    s.state.ahead = 40;
+    vi.advanceTimersByTime(700);
+    expect(s.link.view?.clue?.stage).toBe("reading");
+    expect(soon).toHaveLength(0);
+    vi.advanceTimersByTime(200);
+    // The page is told a moment ahead, for its own lighting...
+    expect(soon).toHaveLength(1);
+    expect(soon[0]).toMatchObject({ clue: "c1" });
+    expect(soon[0]!.inMs).toBeGreaterThan(0);
+    expect(soon[0]!.inMs).toBeLessThanOrEqual(150);
+    vi.advanceTimersByTime(61);
+    // ...and it lights 40 ms before the first reading would have had it.
+    expect(s.link.view?.clue?.stage).toBe("open");
+    expect(Date.now()).toBeLessThan(at);
+    expect(soon.at(-1)).toBeNull();
+  });
+
+  it("takes back what it told the page when the notice is put at another moment, or is long past", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.say("state", view());
+    const soon: unknown[] = [];
+    (s.link as unknown as { opts: { onOpening: (o: unknown) => void } }).opts.onOpening = (o) => soon.push(o);
+    s.say("arm", { c: "c1", at: Date.now() + 100 });
+    expect(soon.at(-1)).toMatchObject({ clue: "c1" });
+    // The moment is now seconds off: the page's lighting for the first must not stand.
+    s.say("arm", { c: "c1", at: Date.now() + 5000 });
+    expect(soon.at(-1)).toBeNull();
+    // A notice that sat on a stalled link for seconds is not acted on, and the page is not left waiting on the last.
+    s.say("arm", { c: "c1", at: Date.now() + 100 });
+    expect(soon.at(-1)).toMatchObject({ clue: "c1" });
+    s.say("arm", { c: "c1", at: Date.now() - 5000 });
+    expect(soon.at(-1)).toBeNull();
+    vi.advanceTimersByTime(300);
+    expect(s.link.view?.clue?.stage).toBe("reading");
+  });
+
+  it("acts on a notice that came before its first reading of the clock", () => {
+    const s = linked();
+    s.say("state", view());
+    s.say("arm", { c: "c1", at: Date.now() + 800 });
+    readClock(s, 0);
+    vi.advanceTimersByTime(299);
+    expect(s.link.view?.clue?.stage).toBe("reading");
+    vi.advanceTimersByTime(2);
+    expect(s.link.view?.clue?.stage).toBe("open");
+  });
+
+  describe("after a wrong answer", () => {
+    /** Bob is answering; the buzzers first opened at 900. */
+    const bobAnswering = (me = "a") =>
+      view({
+        clue: { id: "c1", stage: "answering", answering: "b", buzzes: [{ playerId: "b", at: 1000 }], openedAt: 900, attempted: [], dailyDouble: null, allPlay: null, autoUnlockAt: null },
+        me: { playerId: me, contestantId: me, canBuzz: false, lockedUntil: 0 },
+        timer: { startedAt: 1000, endsAt: 9000, label: "answer" },
+      } as unknown as Partial<GameView>);
+
+    it("lights at the instant it was told, before the ruling arrives, and is in that race from then", () => {
+      const s = linked();
+      readClock(s, 0);
+      s.say("state", bobAnswering());
+      const soon: unknown[] = [];
+      (s.link as unknown as { opts: { onOpening: (o: unknown) => void } }).opts.onOpening = (o) => soon.push(o);
+      const at = Date.now() + 150;
+      s.say("arm", { c: "c1", at, out: "b" });
+      expect(soon).toHaveLength(1);
+      vi.advanceTimersByTime(149);
+      // Nothing of the ruling shows before the instant.
+      expect(s.link.view?.clue).toMatchObject({ stage: "answering", answering: "b" });
+      vi.advanceTimersByTime(2);
+      expect(s.link.view?.clue).toMatchObject({ stage: "open", openedAt: at, answering: null, attempted: ["b"], buzzes: [] });
+      expect(s.link.view?.me?.canBuzz).toBe(true);
+      expect(s.link.view?.timer).toBeNull();
+      // No "buzzers open" sound: the room has just heard the ruling.
+      expect(s.fx).toEqual([]);
+      vi.advanceTimersByTime(30);
+      expect(s.of("h").length).toBeGreaterThan(0);
+
+      void s.link.buzz();
+      const said = s.of("h").length;
+      // Something else changes meanwhile, and then the ruling itself lands: the press stands through both.
+      s.say("d", 1, { scores: { b: [-100] } });
+      expect(s.link.view?.clue?.stage).toBe("open");
+      s.say("d", 2, { clue: { stage: ["open"], answering: [null], openedAt: [at], attempted: [["b"]], buzzes: [[]] }, timer: [null] });
+      expect(s.link.view?.clue).toMatchObject({ stage: "open", openedAt: at });
+      expect(s.pressed.at(-1)).toBe(true);
+      vi.advanceTimersByTime(100);
+      // It has pressed: it does not go back to saying "still not pressed".
+      expect(s.of("h").length).toBe(said);
+      // Cy got in: that is the end of this race.
+      s.say("d", 3, { clue: { stage: ["answering"], answering: ["c"] } });
+      expect(s.link.view?.clue).toMatchObject({ stage: "answering", answering: "c" });
+      expect(s.pressed.at(-1)).toBe(false);
+    });
+
+    it("does not light the phone of the one who answered, or tell its page an opening is coming", () => {
+      const s = linked();
+      readClock(s, 0);
+      s.say("state", bobAnswering("b"));
+      const soon: unknown[] = [];
+      (s.link as unknown as { opts: { onOpening: (o: unknown) => void } }).opts.onOpening = (o) => soon.push(o);
+      s.say("arm", { c: "c1", at: Date.now() + 150, out: "b" });
+      vi.advanceTimersByTime(151);
+      expect(s.link.view?.clue).toMatchObject({ stage: "open", attempted: ["b"] });
+      expect(s.link.view?.me?.canBuzz).toBe(false);
+      expect(soon.filter(Boolean)).toHaveLength(0);
+      vi.advanceTimersByTime(100);
+      expect(s.of("h")).toHaveLength(0);
+    });
+
+    it("stays as it was when the ruling is called off, and goes dark again if the ruling never comes", () => {
+      const s = linked();
+      readClock(s, 0);
+      s.say("state", bobAnswering());
+      s.say("arm", { c: "c1", at: Date.now() + 150, out: "b" });
+      s.say("arm", { c: "c1", at: null });
+      vi.advanceTimersByTime(200);
+      expect(s.link.view?.clue).toMatchObject({ stage: "answering", answering: "b" });
+
+      const lost = linked();
+      readClock(lost, 0);
+      lost.say("state", bobAnswering());
+      lost.say("arm", { c: "c1", at: Date.now() + 150, out: "b" });
+      vi.advanceTimersByTime(160);
+      expect(lost.link.view?.clue?.stage).toBe("open");
+      vi.advanceTimersByTime(3200);
+      expect(lost.link.view?.clue).toMatchObject({ stage: "answering", answering: "b" });
+    });
+  });
+
   it("does nothing when the host calls it off, or the clue is gone, or the game is paused", () => {
     const s = linked();
     readClock(s, 0);
@@ -380,6 +520,59 @@ describe("pressing", () => {
     const late = s.of("h").find((m) => (m[1] as number) > last)![1] as number;
     expect(late).toBe(last + 12);
     expect(Date.now()).toBeGreaterThan(late + 50);
+  });
+
+  it("sends three small messages behind a press, so a lost packet is noticed at once", () => {
+    const s = linked();
+    s.say("state", openView());
+    void s.link.buzz();
+    expect(s.of("g")).toHaveLength(0);
+    vi.advanceTimersByTime(45);
+    expect(s.of("g")).toHaveLength(3);
+    vi.advanceTimersByTime(500);
+    expect(s.of("g")).toHaveLength(3);
+  });
+
+  it("tells the server when the page is hidden and when it is back, and says nothing while hidden", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.say("state", openView());
+    vi.advanceTimersByTime(50);
+    s.link.setHidden(true);
+    s.link.setHidden(true);
+    expect(s.of("a")).toEqual([["a", 1]]);
+    const said = s.of("h").length;
+    vi.advanceTimersByTime(200);
+    expect(s.of("h").length).toBe(said);
+    // A new connection is told again.
+    s.say("connect");
+    expect(s.of("a")).toEqual([["a", 1], ["a", 1]]);
+    s.link.setHidden(false);
+    expect(s.of("a").at(-1)).toEqual(["a", 0]);
+    vi.advanceTimersByTime(100);
+    expect(s.of("h").length).toBeGreaterThan(said);
+    // A big screen has nothing to say about it.
+    const tv = linked("display");
+    tv.link.setHidden(true);
+    expect(tv.of("a")).toHaveLength(0);
+  });
+
+  it("tells the server the page is back when it came back while the link was down", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.link.setHidden(true);
+    expect(s.of("a")).toEqual([["a", 1]]);
+    // The link drops; the player unlocks the phone; the same session comes back, still marked hidden on the server.
+    s.socket.connected = false;
+    s.link.setHidden(false);
+    expect(s.of("a")).toHaveLength(1);
+    s.socket.connected = true;
+    s.say("connect");
+    expect(s.of("a").at(-1)).toEqual(["a", 0]);
+    // A page that was never hidden has nothing to take back.
+    const t = linked();
+    t.say("connect");
+    expect(t.of("a")).toHaveLength(0);
   });
 
   it("says 'still not pressed' while the buzzers are open, and stops once it has pressed", () => {

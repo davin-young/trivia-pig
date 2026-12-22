@@ -68,9 +68,10 @@ jobs:
           for i in $(seq 1 60); do curl -fsS http://localhost:3000/healthz && break; sleep 1; done
       - run: npx tsx scripts/smoke.ts
       # Simulated phones on slow links (docs/BUZZER.md). The limits are loose: they catch a buzz
-      # going back to sending the whole game, or the wrong phone getting in most of the time.
+      # going back to sending the whole game, the wrong phone getting in most of the time, or
+      # the phones lighting one after another when the buzzers open again after a wrong answer.
       - name: Buzzer benchmark (fairness and bytes, with limits)
-        run: NET=wifi PLAYERS=8 CLUES=12 MIN_FAIR_PCT=60 MAX_PHONE_BYTES=6000 npx tsx scripts/bench-buzz.ts
+        run: NET=wifi PLAYERS=8 CLUES=12 WRONG=0.5 MIN_FAIR_PCT=60 MAX_PHONE_BYTES=6000 MAX_AGAIN_SPREAD_P50=15 npx tsx scripts/bench-buzz.ts
       - name: Page weight (what a phone downloads to open the game)
         run: BUDGET_PLAY_KB=260 npx tsx scripts/page-weight.ts
       - name: Crash recovery (hard-kill the server mid-game, restart, resume)

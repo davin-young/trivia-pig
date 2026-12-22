@@ -18,6 +18,7 @@ import { prisma } from "@/server/db";
 import { checkDbEncoding, dbReady, startJanitor, startWatchdog, waitForDb, withTimeout } from "@/server/ops";
 import { flushLog, logEvent } from "@/server/log";
 import { StaticBrotli } from "@/server/staticBrotli";
+import { watchEventLoop } from "@/server/metrics";
 
 const dev = process.env.NODE_ENV !== "production";
 const port = env.port;
@@ -100,6 +101,7 @@ async function main() {
   });
 
   startJanitor();
+  watchEventLoop();
   const stopWatchdog = dev ? () => {} : startWatchdog();
 
   const shutdown = async (reason: string, code: number) => {
