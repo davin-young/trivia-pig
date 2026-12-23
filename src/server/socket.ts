@@ -1,12 +1,13 @@
 import { gameNow } from "@/shared/clock";
 import type { Server, Socket } from "socket.io";
 import { nanoid } from "nanoid";
-import { clientEvents, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent } from "@/shared/protocol";
+import { clientEvents, handshakeSchema, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent } from "@/shared/protocol";
 import { containsProfanity, cleanName } from "./profanity";
 import { TokenBucket, hit } from "./rateLimit";
-import { RttTracker } from "./buzzQueue";
+import { NetStats } from "./buzzQueue";
+import { metrics } from "./metrics";
 import { authorizeSocket, SocketAuthError, type SocketAuthDeps } from "./socketAuth";
-import { getManager, type GameSocket, type LiveGame } from "./live";
+import { getManager, type GameSocket, type LiveGame, type ScreenPerf } from "./live";
 import { prisma } from "./db";
 import { randomToken, sha256 } from "./crypto";
 import { gameIdFromWatchToken } from "./watchToken";
@@ -14,8 +15,10 @@ import { userFromSessionToken } from "./auth";
 import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
 import { compactDrawing } from "@/shared/strokes";
-import { own, vipOf } from "@/engine/reducer";
+import { FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
+import { env } from "./env";
+import { isPushEndpoint, type PushSubscriptionJson } from "./push";
 
 export const prismaSocketAuthDeps: SocketAuthDeps = {
   async findGame(code) {
@@ -80,6 +83,7 @@ const COST: Partial<Record<ClientEvent, number>> = {
   "player:react": 2,
   "player:seats": 2,
   "player:reclaim": 6,
+  "player:push": 5,
 };
 
 export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSocketAuthDeps) {
@@ -102,6 +106,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
         playerId: id.role === "player" ? id.playerId : undefined,
         spectator: id.role === "display" ? id.spectator : undefined,
         viaWatch: id.role !== "host" && id.viaWatch ? true : undefined,
+        wire: handshakeSchema.safeParse(socket.handshake.auth).data?.wire,
       };
       next();
     } catch (err) {
@@ -156,29 +161,69 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     });
 
     const bucket = new TokenBucket(20, 10);
+    // A screen's detailed records (client:detail) have an allowance of their own: the few it
+    // sends together after a busy stretch must not use up what a press or a host's action needs.
+    const details = new TokenBucket(8, 0.5);
     const handlers = handlersFor(socket.data.role);
+    const role = socket.data.role;
+    let live: LiveGame | null = null;
+    void gameP.then((game) => (live = game));
 
-    // Players: measure round-trip time from the server side (clients can't fake it)
-    // so buzzes can be ordered by when the button was pressed.
-    let rttTimer: NodeJS.Timeout | null = null;
-    if (socket.data.role === "player") {
-      const tracker = new RttTracker();
-      rtts.set(socket, tracker);
-      const probe = () => {
-        const sent = gameNow();
-        raw.timeout(3000).emit("rtt", (err: Error | null) => {
-          if (!err) tracker.add(gameNow() - sent);
-        });
-      };
-      probe();
-      setTimeout(probe, 500);
-      rttTimer = setInterval(probe, 4000);
-    }
+    // Every message, counted as it goes on and comes off the wire (see metrics.ts).
+    raw.conn?.on("packetCreate", (p: { type: string; data?: unknown }) => p.type === "message" && metrics.wire("out", role, p.data));
+    raw.conn?.on("packet", (p: { type: string; data?: unknown }) => p.type === "message" && metrics.wire("in", role, p.data, KNOWN_IN));
+
+    // Measure the round trip to every screen from this side (a screen cannot fake it). A current
+    // screen answers with its own clock, so the server also learns how that clock relates to its
+    // own: that is what lets a press be dated to when it was made (see buzzQueue.ts).
+    const net = new NetStats();
+    socket.data.net = net;
+    socket.data.device = device;
+    const probe = () => {
+      const sent = gameNow();
+      raw.timeout(3000).emit("rtt", (err: Error | null, clock?: unknown) => {
+        if (err) return;
+        const now = gameNow();
+        net.probe(sent, now, clock);
+        metrics.observe(`rtt.${role}`, now - sent);
+      });
+    };
+    probe();
+    setTimeout(probe, 400);
+    setTimeout(probe, 1000);
+    // Every 4 seconds; twice a second while a clue is being read or its buzzers are open.
+    let ticks = 0;
+    const rttTimer: NodeJS.Timeout = setInterval(() => {
+      if (++ticks % 8 === 0 || live?.hot) probe();
+    }, 500);
+
+    // Two messages that are sent often and must cost nothing: outside the event table, with their own allowance.
+    const light = new TokenBucket(300, 100);
+    // "What time is it there?" A screen reads the server's clock from the answer (shared/clockSync.ts).
+    raw.on("clock", (ack?: unknown) => {
+      if (typeof ack === "function" && light.take()) (ack as (now: number) => void)(gameNow());
+    });
+    // "Still not pressed", with the phone's clock: while the buzzers are open, this is how the
+    // server knows it need not wait any longer for that phone before saying who got in.
+    raw.on("h", (stamp?: unknown) => {
+      if (role !== "player" || !light.take()) return;
+      socket.data.away = false;
+      net.heard(gameNow(), stamp);
+      live?.heardFrom();
+    });
+    // "My page is hidden" (the phone is locked, or its owner is in another app) and "it is back".
+    // A hidden page cannot be pressed, and it stops saying "still not pressed": without this
+    // every buzz in the room would wait out that phone's whole allowance.
+    raw.on("a", (hidden?: unknown) => {
+      if (role !== "player" || !light.take()) return;
+      socket.data.away = hidden === 1 || hidden === true;
+      live?.heardFrom();
+    });
 
     for (const event of Object.keys(clientEvents) as ClientEvent[]) {
       raw.on(event, async (payload: unknown, ack?: (a: Ack) => void) => {
         const reply = typeof ack === "function" ? ack : () => {};
-        if (!bucket.take(COST[event] ?? 1)) return reply({ ok: false, error: "Slow down" });
+        if (!(event === "client:detail" ? details : bucket).take(COST[event] ?? 1)) return reply({ ok: false, error: "Slow down" });
         const handler = handlers[event];
         if (!handler) return reply({ ok: false, error: "Not allowed" });
         const parsed = clientEvents[event].safeParse(payload ?? {});
@@ -191,7 +236,9 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
         const game = await gameP;
         if (!game) return reply({ ok: false, error: "Game not found" });
         try {
+          const done = metrics.timer(`handle.${event}`);
           const res = await handler(game, socket, parsed.data as never);
+          done();
           // A refusal is what the person saw as "nothing happened" or an error message.
           if (!res.ok && !QUIET_REFUSALS.has(event)) {
             const type = event === "host:action" ? (parsed.data as { action?: { type?: string } }).action?.type : undefined;
@@ -209,30 +256,48 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     // "ping timeout" (it stopped answering), "client namespace disconnect" (the page closed it).
     raw.on("disconnect", (reason) => {
       const sec = Math.round((gameNow() - connectedAt) / 1000);
-      const rttMs = rtts.get(socket)?.value || undefined;
+      const rttMs = Math.round(net.rtt.value) || undefined;
       void gameP.then((game) => logEvent("socket.disconnect", { ...who(), name: game ? playerNameOf(game) : undefined, reason, sec, rttMs, sockets: game?.sockets.size }));
     });
     raw.on("disconnect", () => {
       const left = (socketsByIp.get(ip) ?? 1) - 1;
       if (left > 0) socketsByIp.set(ip, left);
       else socketsByIp.delete(ip);
-      if (rttTimer) clearInterval(rttTimer);
+      clearInterval(rttTimer);
       void gameP.then((game) => game?.detach(socket));
     });
   });
 }
 
-const rtts = new WeakMap<object, RttTracker>();
+/** Every message a screen can send: the names the byte counts are kept under. */
+const KNOWN_IN: ReadonlySet<string> = new Set([...Object.keys(clientEvents), "clock", "h", "a", "g"]);
+
 /** Events whose refusals are routine (tapping fast, a lobby game that just ended): not worth a log line each. */
-const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:react", "player:cheer"]);
+const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:react", "player:cheer", "client:detail"]);
 
 function handlersFor(role: "display" | "host" | "player"): Partial<Record<ClientEvent, Handler>> {
   const common: Partial<Record<ClientEvent, Handler>> = {
     "presence:ping": () => ({ ok: true }),
+    "state:resync": (game, socket) => {
+      game.sendState(socket);
+      return { ok: true };
+    },
+    // Its step-by-step record of the clue. "off": the server keeps no such records, and the screen stops sending them.
+    "client:detail": (game, socket, payload: Record<string, unknown>) => (game.detailFrom(socket, payload) ? { ok: true } : { ok: false, error: "off" }),
+    "client:perf": (game, socket, payload: ScreenPerf) => {
+      game.perfFrom(socket, payload);
+      return { ok: true };
+    },
   };
   if (role === "host") return { ...common, ...hostHandlers };
   if (role === "player") return { ...common, ...playerHandlers };
-  return common;
+  return {
+    ...common,
+    "display:sound": (game, socket, payload: { on: boolean }) => {
+      game.setDisplaySound(socket, payload.on);
+      return { ok: true };
+    },
+  };
 }
 
 const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
@@ -254,8 +319,17 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (intent.type === "bots/remove") {
       return game.removeBots(`host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "No bots in this game" };
     }
+    if (intent.type === "final/showWagerAll") {
+      return game.showAllFinalWagers(`host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Rule on an answer first: there is no wager to reveal yet" };
+    }
+    if (intent.type === "buzzers/unlock") {
+      return game.openBuzzers(`host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+    }
     const action = game.resolveIntent(intent);
     if (!action) return { ok: false, error: "Nothing to do" };
+    if (action.type === "clue/judge" && !action.correct) {
+      return game.ruleWrong(action, `host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+    }
     const res = game.dispatch(action, `host:${socket.data.userId}`);
     return res.ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" };
   },
@@ -271,8 +345,20 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
     return game.backToLobby() ? { ok: true } : { ok: false, error: "The game is already under way. Use History to undo steps." };
   },
+  // A scorekeeper may do this too: it only takes back a ruling they are allowed to make.
+  "host:history": (game, socket, payload: { on: boolean }) => {
+    game.setHistory(socket, payload.on);
+    return { ok: true };
+  },
+  "host:diag": (game, socket, payload: { on: boolean }) => {
+    game.setDiag(socket, payload.on);
+    return { ok: true };
+  },
+  "host:undoFinal": (game, _socket, payload: { contestantId: string }) => {
+    return game.undoFinalRuling(payload.contestantId) ? { ok: true } : { ok: false, error: "There is no ruling to undo for them" };
+  },
   "host:minigame": (game, _socket, payload: { kind?: import("@/shared/minigames").LobbyGameKind; mix?: boolean; restart?: boolean; stop?: boolean; hide?: string }) => {
-    return game.miniControl(payload) ? { ok: true } : { ok: false, error: "Lobby games are off, or the game has started" };
+    return game.miniControl(payload) ? { ok: true } : { ok: false, error: "Lobby games are off, or the game is being played" };
   },
   "host:sound": (game, socket, payload: { id: string }) => {
     if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
@@ -390,23 +476,61 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     logEvent("player.seat", { game: game.code, player: payload.playerId, name: own(game.state.players, payload.playerId)?.name, how: "reclaimed", phase: game.state.phase });
     return { ok: true, data: { playerId: payload.playerId, playerToken: token } };
   },
-  "player:buzz": async (game, socket) => {
+  "player:buzz": async (game, socket, payload: { c?: string; t?: number }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
-    const at = gameNow();
-    const accepted = await game.buzz(pid, rtts.get(socket)?.value ?? 0);
+    const arrivedAt = gameNow();
+    const net = socket.data.net;
+    socket.data.away = false;
+    // When the thumb came down: from the phone's own stamp if its clock is known, else from its round trip.
+    const press = net ? net.pressed(arrivedAt, payload.t) : { at: arrivedAt, stamped: false };
+    const accepted = await game.buzz(pid, { arrivedAt, at: press.at, stamped: press.stamped, clueId: payload.c });
     const c = game.state.clue;
     const first = c?.answering === pid;
-    const locked = (c?.lockouts[pid] ?? 0) > at;
+    const locked = (c?.lockouts[pid] ?? 0) > arrivedAt;
     // A press that did nothing is the one a player complains about: record why.
-    if (!accepted) logEvent("buzz.ignored", { game: game.code, player: pid, phase: game.state.phase, stage: c?.stage, answering: c?.answering ?? undefined, paused: game.state.paused || undefined, rttMs: rtts.get(socket)?.value || undefined });
+    if (!accepted) {
+      logEvent("buzz.ignored", {
+        game: game.code,
+        player: pid,
+        phase: game.state.phase,
+        stage: c?.stage,
+        answering: c?.answering ?? undefined,
+        paused: game.state.paused || undefined,
+        rttMs: Math.round(net?.rtt.value ?? 0),
+        creditMs: arrivedAt - press.at,
+        stamped: press.stamped || undefined,
+        stale: (payload.c && payload.c !== c?.id) || undefined,
+      });
+    }
     return { ok: true, data: { accepted, first, locked } };
   },
   "player:finalWager": (game, socket, payload: { amount: number }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
     const res = game.dispatch({ type: "player/finalWager", playerId: pid, amount: payload.amount }, `player:${pid}`);
-    return res.ok ? { ok: true } : { ok: false, error: "Wager must be between 0 and your score" };
+    if (res.ok) return { ok: true };
+    const f = game.state.final;
+    if (!f || !["category", "clue", "writing"].includes(f.stage)) return { ok: false, error: "Wagers are closed" };
+    return { ok: false, error: game.state.settings.finalAnyWager ? `Wager must be between 0 and ${FINAL_WAGER_CEILING.toLocaleString("en-US")}` : "Wager must be between 0 and your score" };
+  },
+  "player:pick": (game, socket, payload: { clueId: string }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/pick", playerId: pid, clueId: payload.clueId }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "That clue can't be picked right now" };
+  },
+  "player:ddWager": (game, socket, payload: { amount: number }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/ddWager", playerId: pid, amount: payload.amount }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "That wager isn't allowed" };
+  },
+  "player:vote": (game, socket, payload: { correct: boolean }) => {
+    const pid = socket.data.playerId;
+    if (!pid) return { ok: false, error: "Join first" };
+    const res = game.dispatch({ type: "player/vote", playerId: pid, correct: payload.correct }, `player:${pid}`);
+    return res.ok ? { ok: true } : { ok: false, error: "Voting has closed" };
   },
   "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
     const pid = socket.data.playerId;
@@ -446,6 +570,14 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (now - (lastReactAt.get(socket) ?? 0) < 600) return { ok: false, error: "Slow down" };
     lastReactAt.set(socket, now);
     game.emitReaction(pid, payload.emoji);
+    return { ok: true };
+  },
+  "player:push": (game, socket, payload: { subscription: PushSubscriptionJson | null }) => {
+    const pid = socket.data.playerId;
+    if (!pid || !game.state.players[pid] || game.state.players[pid].removed) return { ok: false, error: "Join first" };
+    if (!env.pushEnabled) return { ok: false, error: "Alerts are not set up on this server" };
+    if (payload.subscription && !isPushEndpoint(payload.subscription.endpoint)) return { ok: false, error: "This browser's push service isn't supported" };
+    game.push.subscribe(pid, payload.subscription);
     return { ok: true };
   },
 };

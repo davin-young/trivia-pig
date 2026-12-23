@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { BoardContent, Round } from "@/shared/board";
+import type { BoardContent, Category, Round } from "@/shared/board";
 import { roundFromBulkPaste } from "@/shared/importBoard";
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
@@ -356,5 +356,122 @@ export function ImportBoardButton({ className, label = "Import CSV / JSON" }: { 
         }}
       />
     </>
+  );
+}
+
+// ------------------------------------------------------- category from another board
+
+type Source = { boardId: string; title: string; owner: string; mine: boolean; categories: { id: string; name: string; round: string; clues: number }[] };
+type SourceClue = { id: string; text: string; answer: string; media?: { type: string; url: string } | null };
+
+/**
+ * Pick a category from any board you can see (yours, your team's, or as an admin anyone's),
+ * choose which clues to bring, and get a copy with its pictures moved into your own uploads.
+ */
+export function ImportCategoryDialog({ rows, onApply, onClose }: { rows: number; onApply: (c: Category) => void; onClose: () => void }) {
+  const [sources, setSources] = useState<Source[] | null>(null);
+  const [q, setQ] = useState("");
+  const [pick, setPick] = useState<{ boardId: string; categoryId: string; name: string; clues: SourceClue[] } | null>(null);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/categories")
+      .then((r) => r.json())
+      .then((d) => setSources(d.sources ?? []))
+      .catch(() => setError("Could not load your boards"));
+  }, []);
+
+  async function open(boardId: string, categoryId: string) {
+    setError(null);
+    const d = await fetch(`/api/boards/${boardId}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const cat = (d?.content as BoardContent | undefined)?.rounds.flatMap((r) => r.categories).find((c) => c.id === categoryId);
+    if (!cat) return setError("That board could not be opened");
+    const clues = cat.clues.filter((c) => c.text || c.answer || c.media);
+    setPick({ boardId, categoryId, name: cat.name, clues });
+    setChosen(clues.slice(0, rows).map((c) => c.id));
+  }
+
+  function toggle(id: string) {
+    setChosen((list) => (list.includes(id) ? list.filter((x) => x !== id) : list.length >= rows ? list : [...list, id]));
+  }
+
+  async function add() {
+    if (!pick) return;
+    setBusy(true);
+    setError(null);
+    const res = await fetch("/api/categories/copy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ boardId: pick.boardId, categoryId: pick.categoryId, clueIds: chosen }),
+    });
+    const d = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) return setError(d.error ?? "Copy failed");
+    onApply(d.category as Category);
+  }
+
+  const term = q.trim().toLowerCase();
+  const shown = (sources ?? [])
+    .map((s) => {
+      const boardHit = !term || s.title.toLowerCase().includes(term) || s.owner.toLowerCase().includes(term);
+      return { ...s, categories: boardHit ? s.categories : s.categories.filter((c) => c.name.toLowerCase().includes(term)) };
+    })
+    .filter((s) => s.categories.length);
+
+  return (
+    <Modal title={pick ? `Add “${pick.name || "untitled"}”` : "Add a category from another board"} onClose={onClose} wide>
+      {error && <div className="mb-2 rounded bg-red-900/40 px-3 py-2 text-sm text-red-200">{error}</div>}
+      {!pick ? (
+        <div className="flex flex-col gap-3">
+          <input className="input" autoFocus placeholder="Search boards, owners or categories" value={q} onChange={(e) => setQ(e.target.value)} />
+          {!sources && !error && <div className="text-sm text-white/60">Loading…</div>}
+          {sources && !shown.length && <div className="text-sm text-white/60">No categories match.</div>}
+          {shown.map((s) => (
+            <div key={s.boardId}>
+              <div className="mb-1 text-sm font-semibold">
+                {s.title} <span className="font-normal text-white/50">· {s.mine ? "yours" : s.owner}</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {s.categories.map((c) => (
+                  <button key={c.id} className="btn-ghost !px-3 !py-1.5 text-sm" onClick={() => void open(s.boardId, c.id)} title={`${c.round} · ${c.clues} clues`}>
+                    {c.name || "untitled"} <span className="text-white/40">({c.clues})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <p className="text-sm text-white/70">
+            Pick up to {rows} clues. They fill the rows top to bottom in the order you tick them. Pictures are copied into your own uploads.
+          </p>
+          <div className="flex flex-col gap-1.5">
+            {pick.clues.map((c) => {
+              const n = chosen.indexOf(c.id);
+              return (
+                <label key={c.id} className={`flex cursor-pointer items-center gap-3 rounded-lg border p-2 text-sm ${n >= 0 ? "border-gold bg-gold/10" : "border-line"}`}>
+                  <input type="checkbox" checked={n >= 0} onChange={() => toggle(c.id)} disabled={n < 0 && chosen.length >= rows} />
+                  <span className="w-6 text-center font-bold text-gold">{n >= 0 ? n + 1 : ""}</span>
+                  {c.media?.type === "image" && <img src={c.media.url} alt="" className="h-10 w-14 rounded object-cover" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{c.text || (c.media ? `(${c.media.type})` : "—")}</span>
+                    <span className="block truncate text-white/50">{c.answer}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex justify-between gap-2">
+            <button className="btn-ghost" onClick={() => setPick(null)}>← Back</button>
+            <button className="btn-primary" disabled={busy || !chosen.length} onClick={() => void add()}>
+              {busy ? "Copying…" : `Add category (${chosen.length} clue${chosen.length === 1 ? "" : "s"})`}
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }

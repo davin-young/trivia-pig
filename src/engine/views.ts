@@ -1,10 +1,10 @@
 import { gameNow } from "@/shared/clock";
-import { findClue, isPlayable, type BoardContent, type Media } from "@/shared/board";
+import { findClue, isPlayable, type Media } from "@/shared/board";
 import type { Drawing } from "@/shared/strokes";
 import type { BoardTheme } from "@/shared/theme";
 import { describeAction } from "./history";
 import { computeAwards, currentStreaks, type Award } from "./awards";
-import { audienceMembers, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf } from "./reducer";
+import { audienceMembers, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf, voters } from "./reducer";
 import { PLAYER_ACTIONS, type FinalStage, type GameState, type LogEntry, type Settings, type Team, type Timer, type Screen, type ClueStage } from "./types";
 
 /**
@@ -69,12 +69,33 @@ export interface ClueView {
   answerMedia: Media | null;
   answering: string | null;
   buzzes: { playerId: string; at: number }[];
+  /** When the buzzers opened (server clock), so screens can show each buzz's reaction time. */
+  openedAt: number | null;
   attempted: string[];
   dailyDouble: null | { contestantId: string; wager: number | null; max: number };
   nobody: boolean;
   /** When buzzers will open on their own (autoUnlock setting), else null. */
   autoUnlockAt: number | null;
   allPlay: AllPlayView | null;
+  /** Buzzers reopened after a wrong answer: the others can steal until the timer runs out. */
+  steal: boolean;
+}
+
+export interface VoteView {
+  kind: "clue" | "final";
+  contestantId: string;
+  playerId: string | null;
+  endsAt: number;
+  /** How many have voted, and how many of those said right (values only, never who). */
+  votes: number;
+  yes: number;
+  /** How many people may vote. */
+  voters: number;
+  /** player audience: may this phone vote, and what it voted. */
+  canVote: boolean;
+  myVote: boolean | null;
+  /** The correct response: for the people judging and the host only. */
+  answer: string | null;
 }
 
 export interface FinalView {
@@ -88,6 +109,10 @@ export interface FinalView {
   order: string[];
   current: string | null;
   revealed: Record<string, { answer: boolean; judged: boolean | null; wager: boolean }>;
+  /** Every revealed answer is on the big screen at once; off, only `current`. */
+  wall: boolean;
+  /** The host put the correct response on the big screen. */
+  answerShown: boolean;
   /** who has locked in a wager / an answer (no values) */
   hasWager: Record<string, boolean>;
   hasAnswer: Record<string, boolean>;
@@ -118,6 +143,8 @@ export interface GameView {
   /** The board's colours and lettering, or null for the classic look. */
   theme: BoardTheme | null;
   phase: GameState["phase"];
+  /** A break mid-game: every screen shows the lobby (games, the way in, scores) until the host carries on. */
+  onBreak: boolean;
   settings: Settings;
   rounds: { name: string; kind: "single" | "double" }[];
   roundIndex: number;
@@ -165,12 +192,14 @@ export interface GameView {
   awards: Award[] | null;
   /** contestant id -> right answers in a row right now (2 or more only). */
   streaks: Record<string, number>;
+  /** An answer being judged by the players (vote judging). */
+  vote: VoteView | null;
   /** host audience only */
   host?: {
+    /** The last 300 steps. Empty unless the host screen has the history open (it is only sent then). */
     history: HistoryItemView[];
     dailyDoubles: Record<number, string[]>;
     bannedNames: string[];
-    fullBoard: BoardContent;
   };
 }
 
@@ -227,7 +256,10 @@ export function buildView(
       answer: isHost || revealed ? (found?.clue.answer ?? "") : null,
       answerMedia: isHost || revealed ? (found?.clue.answerMedia ?? null) : null,
       answering: c.answering,
-      buzzes: c.buzzes,
+      // A phone shows who got in, by how much, and where its own press came. The rest of the
+      // order is for the host and the big screen: a dozen late thumbs are not sent to every phone.
+      buzzes: ctx.audience === "player" ? c.buzzes.filter((b, i) => i < 2 || b.playerId === ctx.playerId) : c.buzzes,
+      openedAt: c.openedAt,
       attempted: c.attempted,
       dailyDouble: c.dailyDouble
         ? { ...c.dailyDouble, max: c.dailyDouble.contestantId ? maxDailyDoubleWager(s, c.dailyDouble.contestantId) : 0 }
@@ -235,6 +267,7 @@ export function buildView(
       nobody: c.nobody,
       autoUnlockAt: c.stage === "reading" ? (c.autoUnlockAt ?? null) : null,
       allPlay: null,
+      steal: !!c.steal && c.stage === "open" && s.timer?.label === "steal",
     };
     if (c.allPlay) {
       const ap = c.allPlay;
@@ -263,7 +296,7 @@ export function buildView(
     const fc = s.board.final;
     const textVisible = isHost || f.stage !== "category";
     const anyCorrectShown = Object.values(f.revealed).some((r) => r.judged === true);
-    const answerVisible = isHost || f.stage === "done" || anyCorrectShown;
+    const answerVisible = isHost || f.stage === "done" || anyCorrectShown || f.answerShown;
     const answers: Record<string, Drawing> = {};
     const typed: Record<string, string> = {};
     const wagers: Record<string, number> = {};
@@ -286,6 +319,8 @@ export function buildView(
       order: f.order,
       current: f.current,
       revealed: f.revealed,
+      wall: !!f.wall,
+      answerShown: f.answerShown,
       hasWager: Object.fromEntries(f.eligible.map((id) => [id, f.wagers[id] !== undefined])),
       hasAnswer: Object.fromEntries(f.eligible.map((id) => [id, !!f.answers[id] || !!f.typed[id]])),
       answers,
@@ -328,6 +363,7 @@ export function buildView(
     title: ctx.title,
     theme: s.board.theme ?? null,
     phase: s.phase,
+    onBreak: s.onBreak,
     settings: s.settings,
     rounds: s.board.rounds.map((r) => ({ name: r.name, kind: r.kind })),
     roundIndex: s.roundIndex,
@@ -353,7 +389,28 @@ export function buildView(
     serverNow: ctx.now ?? gameNow(),
     awards: s.phase === "finished" ? computeAwards(s) : null,
     streaks: currentStreaks(s),
+    vote: null,
   };
+
+  if (s.vote) {
+    const v = s.vote;
+    const who = voters(s, v);
+    const canVote = ctx.audience === "player" && !!ctx.playerId && who.includes(ctx.playerId);
+    const all = Object.values(v.votes);
+    const answer = v.kind === "final" ? (s.board.final?.answer ?? "") : s.clue ? (findClue(s.board, s.clue.id)?.clue.answer ?? "") : "";
+    view.vote = {
+      kind: v.kind,
+      contestantId: v.contestantId,
+      playerId: v.playerId,
+      endsAt: v.endsAt,
+      votes: all.length,
+      yes: all.filter(Boolean).length,
+      voters: who.length,
+      canVote,
+      myVote: canVote ? (v.votes[ctx.playerId!] ?? null) : null,
+      answer: isHost || canVote ? answer : null,
+    };
+  }
 
   if (ctx.audience === "player" && ctx.playerId) {
     const pid = ctx.playerId;
@@ -400,7 +457,6 @@ export function buildView(
       })),
       dailyDoubles: s.dailyDoubles,
       bannedNames: s.bannedNames,
-      fullBoard: s.board,
     };
   }
 

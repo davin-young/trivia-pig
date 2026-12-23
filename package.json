@@ -16,6 +16,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench:buzz": "tsx scripts/bench-buzz.ts",
+    "bench:page": "tsx scripts/page-weight.ts",
+    "bench:light": "tsx scripts/bench-light.ts",
+    "buzz:report": "tsx scripts/buzz-report.ts",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
@@ -42,6 +46,7 @@
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
     "tsx": "^4.23.15",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -52,8 +57,9 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
     "esbuild": "^0.28.2",
-    "eslint": "^10.14.0",
+    "eslint": "^10.17.0",
     "eslint-config-next": "^16.4.6",
     "fast-check": "^4.10.2",
     "postcss": "^8.5.32",
@@ -68,7 +74,13 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.10"
+    },
+    "@prisma/config": {
+      "effect": "^3.22.1"
+    },
+    "prisma": {
+      "mysql2": "^3.25.0"
     }
   }
 }

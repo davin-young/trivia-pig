@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { compactDrawing, drawingSchema, isEmptyDrawing } from "@/shared/strokes";
+import { drawingSchema } from "@/shared/strokeSchema";
+import { compactDrawing, isEmptyDrawing } from "@/shared/strokes";
 import { cleanName, containsProfanity } from "@/server/profanity";
 import { currentProfile, forgetProfile, profileView, saveProfile } from "@/server/playerProfile";
 import { hit } from "@/server/rateLimit";

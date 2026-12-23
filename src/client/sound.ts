@@ -22,6 +22,8 @@ class SoundEngine {
   private musicNodes: AudioScheduledSourceNode[] = [];
   private musicStop: (() => void) | null = null;
   private noiseBuf: AudioBuffer | null = null;
+  /** While a cue is being set up by playIn: the sources it makes, so it can be called off. */
+  private made: AudioScheduledSourceNode[] | null = null;
   settings: SoundSettings = { master: 0.8, muted: false, music: true, sfx: true };
 
   get unlocked() {
@@ -35,6 +37,16 @@ class SoundEngine {
 
   /** Must be called from a user gesture (browser autoplay rules). */
   async unlock(): Promise<boolean> {
+    // iPhone plays Web Audio as "ambient" sound, which the ring/silent switch mutes. Game sounds
+    // are the point of the page, so ask for "playback" (Safari 16.4+): plays in silent mode too.
+    const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+    if (session && session.type !== "playback") {
+      try {
+        session.type = "playback";
+      } catch {
+        /* older Safari: no Audio Session API */
+      }
+    }
     if (!this.ctx) {
       const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!Ctx) return false;
@@ -82,6 +94,7 @@ class SoundEngine {
     osc.start(start);
     osc.stop(start + dur + 0.05);
     if (opts.bus === "music") this.musicNodes.push(osc);
+    this.made?.push(osc);
     return osc;
   }
 
@@ -109,6 +122,7 @@ class SoundEngine {
     src.start(start, Math.random());
     src.stop(start + dur + 0.05);
     if (opts.bus === "music") this.musicNodes.push(src);
+    this.made?.push(src);
   }
 
   private chord(freqs: number[], start: number, dur: number, opts: Parameters<SoundEngine["tone"]>[3] = {}) {
@@ -117,9 +131,64 @@ class SoundEngine {
 
   // ------------------------------------------------------------------ cues
 
+  /** Tells `cb` whenever this device's audio starts or stops running: the browser can stop it on its own. */
+  watch(cb: (running: boolean) => void): () => void {
+    const ctx = this.ctx;
+    if (!ctx) return () => {};
+    const on = () => cb(ctx.state === "running");
+    ctx.addEventListener("statechange", on);
+    return () => ctx.removeEventListener("statechange", on);
+  }
+
   play(cue: string, arg?: number) {
-    if (!this.ctx || this.ctx.state !== "running") return;
-    const t = this.ctx.currentTime + 0.01;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (ctx.state !== "running") {
+      // Audio that was on can be put to sleep by the browser (another app took the sound, the
+      // device dozed). Wake it and play a moment late; a sound that would come much later is dropped.
+      const asked = Date.now();
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === "running" && Date.now() - asked < 400) this.play(cue, arg);
+        })
+        .catch(() => {});
+      return;
+    }
+    this.cue(cue, ctx.currentTime + 0.01, arg);
+  }
+
+  /**
+   * Play a cue `inMs` from now, timed by the sound hardware's own clock: it starts at that
+   * moment however busy the page is just then. Returns a function that calls it off (a sound
+   * already going is cut short).
+   *
+   * The time sound takes to leave the speaker is not taken off: it is about what a screen takes
+   * to show a change, so the sound and the light of an opening land together, and a phone with
+   * its sound on is not ahead of one without.
+   */
+  playIn(cue: string, inMs: number, arg?: number): () => void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return () => {};
+    const made: AudioScheduledSourceNode[] = [];
+    this.made = made;
+    try {
+      this.cue(cue, ctx.currentTime + Math.max(0.005, inMs / 1000), arg);
+    } finally {
+      this.made = null;
+    }
+    return () => {
+      for (const node of made) {
+        try {
+          node.stop();
+        } catch {
+          // It had ended already.
+        }
+      }
+    };
+  }
+
+  private cue(cue: string, t: number, arg?: number) {
     const n = (semi: number) => 440 * Math.pow(2, (semi - 9) / 12); // semitones from C4
     switch (cue) {
       case "boardFill":
@@ -132,6 +201,33 @@ class SoundEngine {
       case "buzzersOpen":
         this.tone(n(19), t, 0.09, { type: "sine", gain: 0.12 });
         this.tone(n(24), t + 0.07, 0.14, { type: "sine", gain: 0.12 });
+        break;
+      case "yourTurn": // the phone of whoever won the buzz: a quick rising "go!"
+        [0, 4, 7, 12].forEach((s, i) => this.tone(n(19 + s), t + i * 0.06, 0.16, { type: "triangle", gain: 0.2 }));
+        break;
+      case "lockout": // buzzed too early: two short low blips
+        [0, 0.13].forEach((d) => this.tone(n(-3), t + d, 0.09, { type: "square", gain: 0.14 }));
+        break;
+      case "submit": // a wager or Final answer locked in
+        this.tone(n(16), t, 0.06, { type: "sine", gain: 0.2 });
+        this.tone(n(23), t + 0.05, 0.12, { type: "sine", gain: 0.18 });
+        break;
+      case "steal": // a wrong answer: everyone else can steal it. A quick rising two-tone siren.
+        [0, 0.2].forEach((d) => {
+          this.tone(n(12), t + d, 0.18, { type: "square", gain: 0.13, glideTo: n(19) });
+          this.tone(n(19), t + d + 0.09, 0.1, { type: "triangle", gain: 0.1 });
+        });
+        break;
+      case "vote": // your turn to judge: a curious "hm?" up-tick
+        this.tone(n(16), t, 0.12, { type: "sine", gain: 0.18 });
+        this.tone(n(21), t + 0.12, 0.22, { type: "sine", gain: 0.18, glideTo: n(23) });
+        break;
+      case "streak": // on fire: a whoosh and a climbing arpeggio that gets longer with the streak
+        this.noise(t, 0.45, { filter: "bandpass", freq: 300, freqTo: 4000, q: 1.5, gain: 0.1 });
+        for (let i = 0; i < Math.min(7, 2 + (arg ?? 3)); i++) this.tone(n(19 + i * 3), t + 0.08 + i * 0.05, 0.14, { type: "triangle", gain: 0.12 });
+        break;
+      case "phoneOpen": // the phone's own "buzzers are open" alert: three quick, bright pings
+        [0, 0.11, 0.22].forEach((d, i) => this.tone(n(24 + i * 5), t + d, 0.12, { type: "square", gain: 0.16 }));
         break;
       case "dailyDouble":
         this.noise(t, 0.8, { filter: "bandpass", freq: 200, freqTo: 5000, q: 3, gain: 0.2 });

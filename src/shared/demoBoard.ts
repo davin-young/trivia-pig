@@ -18,30 +18,31 @@ function round(kind: "single" | "double", name: string, category: string, rows: 
   };
 }
 
-export const DEMO_TITLE = "Kava & Kratom";
+export const DEMO_TITLE = "Pig Trivia";
 
+/** The board every new account starts with: short, easy, and enough to try a whole game. */
 export function demoBoard(): BoardContent {
   return {
     rounds: [
-      round("single", "Jeopardy!", "Kava & Kratom", [
-        [100, "Kratom's plant family, shared with coffee", "What is the coffee family?"],
-        [200, 'Kava\'s plant family; its name means "intoxicating pepper"', "What is the pepper family?"],
-        [300, "Region where kava comes from", "What is the South Pacific?"],
-        [400, "Region where kratom comes from", "What is Southeast Asia?"],
-        [500, "The three kratom vein colors", "What are red, white, and green?"],
+      round("single", "Jeopardy!", "Famous Pigs", [
+        [100, "The spider who saves Wilbur the pig in a 1952 children's book", "Who is Charlotte?"],
+        [200, "The Muppet pig with a karate chop and a crush on Kermit", "Who is Miss Piggy?"],
+        [300, "The 1995 film about a pig who learns to herd sheep", "What is Babe?"],
+        [400, 'The stuttering cartoon pig who signs off with "That\'s all, folks!"', "Who is Porky Pig?"],
+        [500, "The George Orwell novel in which a pig named Napoleon takes over the farm", "What is Animal Farm?"],
       ]),
-      round("double", "Double Jeopardy!", "Kava & Kratom", [
-        [200, "Eye side effect of heavy kava use", "What is light sensitivity?"],
-        [400, "Kratom's effect at high amounts", "What is sedating?"],
-        [600, "When kava feels stronger with repeated use", "What is reverse tolerance?"],
-        [800, "Kava's six main active compounds", "What are kavalactones?"],
-        [1000, "How kratom acts on opioid receptors", "What is a partial opioid agonist?"],
+      round("double", "Double Jeopardy!", "Pig Facts", [
+        [200, "A baby pig", "What is a piglet?"],
+        [400, "A pig's nose", "What is a snout?"],
+        [600, "Pigs can hardly sweat, so they roll in this to cool off", "What is mud?"],
+        [800, "The pricey underground fungus that pigs are used to sniff out", "What are truffles?"],
+        [1000, "The Pig is the last of this many animals in the Chinese zodiac", "What is twelve?"],
       ]),
     ],
     final: {
-      category: "Kava & Kratom",
-      text: "The calming brain system that kava affects",
-      answer: "What is GABA?",
+      category: "Pig Tales",
+      text: "In the nursery tale, the third little pig builds his house out of these",
+      answer: "What are bricks?",
       media: null,
       answerMedia: null,
     },

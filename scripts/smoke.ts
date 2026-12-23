@@ -6,6 +6,7 @@
  */
 import { io, type Socket } from "socket.io-client";
 import type { GameView } from "../src/engine/views";
+import { DEMO_TITLE } from "../src/shared/demoBoard";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const EMAIL = process.env.SEED_EMAIL ?? "demo@example.com";
@@ -51,7 +52,7 @@ async function main() {
   const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
 
   const boards = await (await api("/api/boards", { cookie })).json();
-  const board = boards.boards.find((b: { title: string }) => b.title === "Kava & Kratom");
+  const board = boards.boards.find((b: { title: string }) => b.title === DEMO_TITLE);
   assert(board, "demo board exists");
 
   const created = await api("/api/games", { method: "POST", cookie, body: JSON.stringify({ boardId: board.id, settings: { earlyBuzzLockoutMs: 300, startCountdownSec: 0 } }) });
@@ -83,15 +84,15 @@ async function main() {
 
   assert((await host.emit("host:action", { action: { type: "game/start" } })).ok, "host starts game");
   const hv = await host.until((v) => v.phase === "board", "board");
-  const clueId = hv.host!.fullBoard.rounds[0].categories[0].clues[0].id;
+  const clueId = hv.board!.categories[0].clues[0].id;
   const dv = await display.until((v) => v.phase === "board", "display board");
-  assert(!JSON.stringify(dv).includes("coffee family"), "display board has no answers");
+  assert(!JSON.stringify(dv).includes("Charlotte"), "display board has no answers");
 
   await host.emit("host:action", { action: { type: "clue/open", clueId } });
   const opened = await display.until((v) => v.phase === "clue", "clue open on display");
   assert(opened.clue?.answer === null, "display doesn't get the answer while the clue is up");
   const p2v = await p2.until((v) => v.phase === "clue", "player sees clue");
-  assert(p2v.clue?.answer === null && !JSON.stringify(p2v).includes("coffee family?"), "player doesn't get the answer");
+  assert(p2v.clue?.answer === null && !JSON.stringify(p2v).includes("Charlotte"), "player doesn't get the answer");
 
   const early = await p2.emit("player:buzz", {});
   assert((early.data as { locked: boolean }).locked, "early buzz gets locked out");
@@ -103,7 +104,7 @@ async function main() {
   assert(!(b2.data as { first: boolean }).first, "second buzz doesn't");
   await host.emit("host:action", { action: { type: "clue/judge", correct: true } });
   const after = await display.until((v) => v.clue?.stage === "revealed", "revealed");
-  assert(after.clue?.answer === "What is the coffee family?", "answer revealed to display after judging");
+  assert(after.clue?.answer === "Who is Charlotte?", "answer revealed to display after judging");
   const alice = after.players.find((p) => p.name === "Alice")!.id;
   assert(after.scores[alice] === 100, "Alice scored 100");
 
@@ -116,21 +117,57 @@ async function main() {
   console.log("  ✓ undo/redo of a specific step");
 
   await host.emit("host:action", { action: { type: "clue/close" } });
+
+  // A break: every screen goes back to the lobby with the scores, and nothing can be played.
+  assert((await host.emit("host:action", { action: { type: "break/set", on: true } })).ok, "host starts a break");
+  const onBreak = await display.until((v) => v.onBreak, "display is on a break");
+  assert(onBreak.scores[alice] === 100, "scores are shown during the break");
+  await p1.until((v) => v.onBreak, "phone is on a break");
+  assert(!(await host.emit("host:action", { action: { type: "clue/open", clueId: hv.board!.categories[0].clues[1].id } })).ok, "no clue can be opened during a break");
+  assert((await host.emit("host:minigame", { restart: true })).ok, "lobby games run during a break");
+  assert((await host.emit("host:action", { action: { type: "break/set", on: false } })).ok, "host ends the break");
+  await display.until((v) => !v.onBreak, "display is back on the board");
+  assert(!(await host.emit("host:minigame", { restart: true })).ok, "lobby games stop when the game carries on");
+  console.log("  ✓ break in the middle of the game");
+  // The server allows a host a burst of actions, then about ten a second: this script is faster than any hand.
+  await new Promise((r) => setTimeout(r, 2500));
+
   await host.emit("host:action", { action: { type: "final/start" } });
+  const pf = await p2.until((v) => v.phase === "final", "final");
+  assert(pf.me?.finalEligible === true, "a player with no points plays the Final too");
   await p1.until((v) => v.phase === "final", "final");
-  assert((await p1.emit("player:finalWager", { amount: 999 })).ok === false, "over-wager rejected");
-  assert((await p1.emit("player:finalWager", { amount: 50 })).ok, "valid wager accepted");
+  assert((await p1.emit("player:finalWager", { amount: 10_000_001 })).ok === false, "a wager over the limit is refused");
+  assert((await p1.emit("player:finalWager", { amount: 999 })).ok, "a wager above the score is accepted");
+  assert((await p1.emit("player:finalWager", { amount: 50 })).ok, "the wager can be changed");
   await host.emit("host:action", { action: { type: "final/showClue" } });
   await host.emit("host:action", { action: { type: "final/startTimer" } });
   await p1.until((v) => v.final?.stage === "writing", "writing");
   assert((await p1.emit("player:finalAnswer", { drawing: { v: 1, w: 800, h: 450, strokes: [{ c: "#ffffff", s: 8, p: [[1, 1, 0.5], [100, 100, 0.5]] }] } })).ok, "final answer submitted");
   const dfinal = await display.until((v) => v.final?.hasAnswer[alice] === true, "display sees answered flag");
   assert(Object.keys(dfinal.final!.answers).length === 0, "display can't see answer drawings before reveal");
+  assert(!(await host.emit("host:action", { action: { type: "final/showAnswer", show: true } })).ok, "the answer cannot be shown while people are writing");
   await host.emit("host:action", { action: { type: "final/close" } });
+  const closed = await display.until((v) => v.final?.stage === "closed", "answers closed");
+  assert(closed.final?.answer === null, "display has no Final answer yet");
+  assert((await host.emit("host:action", { action: { type: "final/showAnswer", show: true } })).ok, "host shows the Final answer");
+  await display.until((v) => v.final?.answer === "What are bricks?", "display shows the Final answer");
+  assert((await host.emit("host:action", { action: { type: "final/showAnswer", show: false } })).ok, "host hides the Final answer");
+  await display.until((v) => v.final?.answer === null, "Final answer is off the display again");
   await host.emit("host:action", { action: { type: "final/reveal", contestantId: alice } });
   await display.until((v) => !!v.final?.answers[alice], "display gets revealed drawing");
-  await host.emit("host:action", { action: { type: "final/judge", contestantId: alice, correct: true } });
+  await new Promise((r) => setTimeout(r, 2500));
+  // Fat finger: ruled wrong and the points taken, then taken back and ruled again.
+  await host.emit("host:action", { action: { type: "final/judge", contestantId: alice, correct: false } });
   await host.emit("host:action", { action: { type: "final/showWager", contestantId: alice } });
+  await display.until((v) => v.scores[alice] === 50, "wrong ruling took the wager");
+  assert((await host.emit("host:undoFinal", { contestantId: alice })).ok, "host takes the Final ruling back");
+  const undone = await display.until((v) => v.scores[alice] === 100, "the points are back");
+  assert(undone.final?.revealed[alice]?.judged === null && !undone.final?.revealed[alice]?.wager, "the ruling is open again");
+  assert(!(await host.emit("host:undoFinal", { contestantId: alice })).ok, "nothing more to take back");
+  const again = await host.emit("host:action", { action: { type: "final/judge", contestantId: alice, correct: true } });
+  assert(again.ok, `host rules again${again.ok ? "" : `: ${again.error}`}`);
+  const paid = await host.emit("host:action", { action: { type: "final/showWager", contestantId: alice } });
+  assert(paid.ok, `host shows the wager${paid.ok ? "" : `: ${paid.error}`}`);
   await display.until((v) => v.scores[alice] === 150, "final wager applied");
   console.log("  ✓ Final Jeopardy reveal flow");
   await host.emit("host:action", { action: { type: "game/end" } });
@@ -158,7 +195,7 @@ async function main() {
 
   await h2.emit("host:action", { action: { type: "game/start" } });
   const hb = await h2.until((v) => v.phase === "board", "board 2");
-  const cl = hb.host!.fullBoard.rounds[0].categories[0].clues;
+  const cl = hb.board!.categories[0].clues;
   await h2.emit("host:action", { action: { type: "clue/open", clueId: cl[0].id } });
   const reading = await d2.until((v) => v.phase === "clue", "clue 2 open");
   assert(reading.clue?.stage === "reading" && !!reading.clue.autoUnlockAt, "display knows when the buzzers will open");

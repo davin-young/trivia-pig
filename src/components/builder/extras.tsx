@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isPlayable, type Clue, type Round } from "@/shared/board";
 import type { BoardIssue } from "@/shared/boardCheck";
 import { DEFAULT_THEME, FONTS, FONT_IDS, THEME_PRESETS, safeTheme, sameTheme, themeVars, type BoardTheme } from "@/shared/theme";
@@ -17,6 +17,30 @@ export function useNarrow(): boolean {
     return () => mq.removeEventListener("change", on);
   }, []);
   return narrow;
+}
+
+/**
+ * Which uploaded media URLs are gone from storage. Each URL is probed once with a 1-byte
+ * range request; network errors count as "don't know", not missing.
+ */
+export function useMissingMedia(urls: string[]): ReadonlySet<string> {
+  const exists = useRef(new Map<string, boolean>());
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const key = urls.join(" ");
+  useEffect(() => {
+    let live = true;
+    const list = key ? key.split(" ") : [];
+    const update = () => live && setMissing(new Set(list.filter((u) => exists.current.get(u) === false)));
+    const probe = (u: string) =>
+      fetch(u, { headers: { range: "bytes=0-0" }, cache: "no-store" })
+        .then((r) => void exists.current.set(u, r.status !== 404))
+        .catch(() => {});
+    void Promise.all(list.filter((u) => !exists.current.has(u)).map(probe)).then(update);
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return missing;
 }
 
 // ------------------------------------------------------------------ theme

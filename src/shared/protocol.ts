@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { LOBBY_GAMES } from "./minigames";
-import { drawingSchema } from "./strokes";
-import { settingsSchema } from "@/engine/types";
+import { drawingSchema } from "./strokeSchema";
+import { REACTIONS, SOUNDBOARD } from "./lists";
+import { settingsPatchSchema, settingsSchema } from "@/engine/types";
 
 /**
  * Every socket message is validated against these schemas.
@@ -18,16 +19,12 @@ const id = z
 const shortText = z.string().max(2000);
 const int = z.number().int().min(-10_000_000).max(10_000_000);
 
-export const SOUNDBOARD = ["applause", "boo", "drumroll", "timer", "ding", "buzzer", "laugh", "fanfare"] as const;
-export type SoundboardId = (typeof SOUNDBOARD)[number];
-
-/** Emoji players can send to the big screen. */
-export const REACTIONS = ["👏", "😂", "🔥", "😱", "🤔", "💀", "🎉", "❤️"] as const;
-
-export const BOT_NAMES = ["Botty McBuzz", "Ada Bot", "Sir Buzzalot", "Robo Trebek", "Quizzy", "Beep Boop", "Dot Matrix", "Captain Clue"];
+// The plain lists live in lists.ts, so pages can use them without the schemas (and the
+// validation library) coming along. Server code can keep importing them from here.
+export { BOT_NAMES, REACTIONS, SOUNDBOARD, TEAM_COLORS, type SoundboardId } from "./lists";
 
 export const hostIntentSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("settings/update"), settings: settingsSchema.partial().extend({ sound: settingsSchema.shape.sound.unwrap().partial().optional() }) }),
+  z.object({ type: z.literal("settings/update"), settings: settingsPatchSchema }),
   z.object({ type: z.literal("lobby/lock"), locked: z.boolean() }),
   z.object({ type: z.literal("player/rename"), playerId: id, name: z.string().min(1).max(40) }),
   z.object({ type: z.literal("player/resetSignature"), playerId: id }),
@@ -77,6 +74,11 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("final/judge"), contestantId: id, correct: z.boolean() }),
   z.object({ type: z.literal("final/showWager"), contestantId: id }),
   z.object({ type: z.literal("final/hostWager"), contestantId: id, amount: int }),
+  z.object({ type: z.literal("final/revealAll") }),
+  /** Reveal the wager of everyone already ruled on, and update their scores. */
+  z.object({ type: z.literal("final/showWagerAll") }),
+  z.object({ type: z.literal("final/showAnswer"), show: z.boolean() }),
+  z.object({ type: z.literal("break/set"), on: z.boolean() }),
   z.object({ type: z.literal("game/end") }),
   z.object({ type: z.literal("board/resetUsed") }),
 ]);
@@ -91,6 +93,7 @@ export const SCOREKEEPER_INTENTS: ReadonlySet<HostIntent["type"]> = new Set([
   "dd/wager",
   "final/judge",
   "final/showWager",
+  "final/showWagerAll",
   "final/hostWager",
   "control/set",
 ]);
@@ -102,6 +105,8 @@ export const handshakeSchema = z.object({
   playerToken: z.string().min(10).max(100).optional(),
   /** A display that is only watching (the /watch link or a stream overlay), not the room's big screen. */
   watch: z.boolean().optional(),
+  /** How this screen wants the state sent (WIRE_LEVEL in inkWire.ts). Left out by older screens. */
+  wire: z.number().int().min(1).max(99).optional(),
 });
 export type Handshake = z.infer<typeof handshakeSchema>;
 
@@ -110,6 +115,8 @@ export const clientEvents = {
   "host:undo": z.object({ seq: z.number().int().positive(), undone: z.boolean().default(true) }),
   "host:undoLast": z.object({}),
   "host:backToLobby": z.object({}),
+  /** Take back a Final ruling (and the points, if the wager was already shown) for one contestant. */
+  "host:undoFinal": z.object({ contestantId: id }),
   /** Lobby games: pick one, switch shuffling, start a fresh round, or stop the round. */
   "host:minigame": z.object({ kind: z.enum(LOBBY_GAMES).optional(), mix: z.boolean().optional(), restart: z.boolean().optional(), stop: z.boolean().optional(), hide: z.string().max(40).optional() }),
   "host:sound": z.object({ id: z.enum(SOUNDBOARD) }),
@@ -129,7 +136,11 @@ export const clientEvents = {
   /** Seats whose phone is offline, for "that's me" on the join screen. */
   "player:seats": z.object({}),
   "player:reclaim": z.object({ playerId: id }),
-  "player:buzz": z.object({}),
+  /**
+   * A press. `c` is the clue it was for and `t` the moment it was made on the phone's own clock
+   * (the server knows how that clock relates to its own). Left out by tabs from before an update.
+   */
+  "player:buzz": z.object({ c: id.optional(), t: z.number().finite().optional() }),
   /** Lobby games: taps since the last message, or (Count the pigs) the number picked. */
   "player:tap": z.object({
     n: z.number().int().min(1).max(10).optional(),
@@ -143,10 +154,60 @@ export const clientEvents = {
     ink: drawingSchema.optional(),
   }),
   "player:finalWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
+  /** Auto-host: the player in control picks a clue. */
+  "player:pick": z.object({ clueId: id }),
+  /** Auto-host: the Daily Double wager, from the player who found it. */
+  "player:ddWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
+  /** Vote judging: was the answer right? */
+  "player:vote": z.object({ correct: z.boolean() }),
   "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:react": z.object({ emoji: z.enum(REACTIONS) }),
+  /** Lock-screen alerts: this phone's Web Push subscription (null turns them off). */
+  "player:push": z.object({
+    subscription: z
+      .object({ endpoint: z.string().max(1000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) })
+      .nullable(),
+  }),
   "presence:ping": z.object({}),
+  /** This screen lost its place (a drawing it was only sent the number of): send the state whole. */
+  "state:resync": z.object({}),
+  /** A big screen says whether its sound can be heard (browsers keep a page silent until it is clicked). */
+  "display:sound": z.object({ on: z.boolean() }),
+  /** The host opened or closed the step history: it is only sent while it is open. */
+  "host:history": z.object({ on: z.boolean() }),
+  /** The host opened or closed the Speed panel: timing figures are only sent while it is open. */
+  "host:diag": z.object({ on: z.boolean() }),
+  /** A screen says how the clue that just ended went on its side, in ms (see PerfReport in client/gameLink.ts). */
+  "client:perf": z.object({
+    openLag: z.number().min(-60_000).max(600_000).optional(),
+    armed: z.boolean().optional(),
+    ack: z.number().min(0).max(60_000).optional(),
+    result: z.number().min(0).max(60_000).optional(),
+    paint: z.number().min(0).max(60_000).optional(),
+    input: z.number().min(0).max(1000).optional(),
+    clockErr: z.number().min(0).max(60_000).optional(),
+    rtt: z.number().min(0).max(60_000).optional(),
+  }),
+  /**
+   * A screen's own record of the clue that just ended, step by step (see Trail in
+   * client/gameLink.ts). Sent a moment after the clue is over, never while a race is on.
+   */
+  "client:detail": z.object({
+    clue: z.string().max(40),
+    /** The first entry's time on the server's clock, by this screen's reckoning (null: it has not read that clock). */
+    t0: z.number().min(0).max(1e14).nullable(),
+    /** What this screen knows of the server's clock: plus or minus `err`, the best round trip `rtt`, times it started over. */
+    clock: z.object({ err: z.number().min(0).max(1e7), rtt: z.number().min(0).max(1e7), resets: z.number().min(0).max(1e6) }).partial().optional(),
+    /** Facts about the page and the device: cores, memory, kind of network, frame length. */
+    page: z.record(z.string().max(12), z.union([z.number().min(-1e9).max(1e9), z.string().max(40), z.boolean()])).refine((v) => Object.keys(v).length <= 16).optional(),
+    /** "Still not pressed" messages sent, and the longest gap between two (ms): the page's own timer running late. */
+    beats: z.tuple([z.number().min(0).max(1e6), z.number().min(0).max(1e7)]).optional(),
+    /** The entries: [ms since the first, what, ...figures]. */
+    ev: z.array(z.array(z.union([z.number().min(-1e12).max(1e12), z.string().max(24), z.boolean(), z.null()])).min(2).max(6)).max(160),
+    /** Entries left out because there were too many. */
+    dropped: z.number().int().min(0).max(1e6).optional(),
+  }),
 } as const;
 export type ClientEvent = keyof typeof clientEvents;
 export type ClientPayload<E extends ClientEvent> = z.input<(typeof clientEvents)[E]>;
@@ -161,12 +222,67 @@ export interface PresenceView {
   spectators: number;
   hosts: { role: string; count: number }[];
   players: Record<string, PresenceStatus>;
+  /** A big screen is connected but none of them can be heard (sound not clicked on, or stopped). */
+  displaySilent?: boolean;
   /** True while the server cannot write this game to the database (hosts only see this). */
   saveFailing?: boolean;
 }
 
 export type FxEvent = { cue: string; playerId?: string; id?: string };
 
-export type { MiniView } from "./minigames";
+// ------------------------------------------------------------------ timing figures
 
-export const TEAM_COLORS = ["#ff5d73", "#4ff0b1", "#ffd23f", "#7bdff2", "#c792ff", "#ff8c42", "#b8f35d", "#ff7ad9", "#f2e9dc", "#ffffff"];
+/** What a screen says about a clue once it is over (see PerfReport in client/gameLink.ts). All ms. */
+export interface ScreenPerf {
+  openLag?: number;
+  armed?: boolean;
+  ack?: number;
+  result?: number;
+  paint?: number;
+  input?: number;
+  clockErr?: number;
+  rtt?: number;
+}
+
+/** Who got in on one opening of the buzzers, and how the decision went. */
+export interface BuzzDecision {
+  clue: string;
+  winner: string | null;
+  /** Presses that were in the decision. */
+  held: number;
+  /** First press arriving -> decided. */
+  waitMs: number;
+  /** How far the winner's press was ahead of the next one (null when alone). */
+  marginMs: number | null;
+  /** Presses dated by the phone's own stamp. */
+  stamped: number;
+}
+
+/** The timing figures a host sees on the Speed panel. */
+export interface DiagView {
+  screens: {
+    role: "display" | "host" | "player";
+    playerId?: string;
+    /** 3: a current screen. Lower: a tab from before an update. */
+    wire: number;
+    rtt: number;
+    rttHigh: number;
+    /** How well the server knows this screen's clock (ms), null when it does not. */
+    clockErr: number | null;
+    /** The most a press from this screen is dated before it arrived. */
+    credit: number;
+    /** Its page is hidden: decisions do not wait for it. */
+    away?: boolean;
+    perf: ScreenPerf | null;
+  }[];
+  decisions: BuzzDecision[];
+  /** Bytes per message, by who it went to. */
+  wire: Record<string, { n: number; mean: number; max: number; sum: number }>;
+  broadcastMs: { p50: number; p90: number; max: number } | null;
+  waitMs: { p50: number; p90: number; max: number } | null;
+  /** How late the server's own timers ran (the worst in each two seconds): what a busy server adds to everything. */
+  loopMs?: { p50: number; p90: number; max: number } | null;
+}
+
+
+export type { MiniView } from "./minigames";

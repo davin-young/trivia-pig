@@ -1,50 +1,51 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { prisma } from "@/server/db";
-import { gameLog, gameSetup, gameSummary, summaryStandings } from "@/server/gameAccess";
-import { buildRecap, RECAP_CHART_SERIES, type Recap } from "@/server/recap";
-import { replay } from "@/engine/reducer";
+import { loadPublicRecap } from "@/server/publicRecap";
+import { RECAP_CHART_SERIES } from "@/server/recap";
 import { ScoreChart } from "@/components/ScoreChart";
 import { ShareButton } from "@/components/ShareButton";
 import { APP_NAME } from "@/shared/app";
-import type { Award } from "@/engine/awards";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Game results", robots: { index: false } };
 
 function money(n: number) {
   return (n < 0 ? "-$" : "$") + Math.abs(n).toLocaleString("en-US");
 }
 
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const data = await loadPublicRecap((await params).id);
+  const base: Metadata = { title: "Game results", robots: { index: false } };
+  if (!data) return base;
+  const winners = data.standings.filter((s) => s.score === data.standings[0].score);
+  const title = `${data.title}: results`;
+  const description = !winners.length
+    ? `A game of ${data.title} on ${APP_NAME}.`
+    : `${winners.map((w) => w.name).join(" & ")} ${winners.length > 1 ? "tied" : "won"} with ${money(winners[0].score)}.`;
+  return { ...base, title, description, openGraph: { title, description }, twitter: { card: "summary_large_image", title, description } };
+}
+
 /**
  * Public, read-only recap of a finished game: final standings, how the scores moved,
- * a few facts about the game, and the awards.
+ * a few facts about the game, the highlights and the awards.
  * Reached from the QR on the winner screen or the host's "copy results link".
  * The id is unguessable. Category names and point values appear; clue text and answers never do.
  */
 export default async function PublicResults({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (!/^[a-z0-9]{10,40}$/i.test(id)) notFound();
-  const game = await prisma.game.findUnique({ where: { id }, select: { id: true, status: true, boardTitle: true, finishedAt: true, state: true, code: true, ownerId: true, createdAt: true, updatedAt: true, boardId: true, setup: true, actions: true, rematchOfId: true } });
-  if (!game || game.status !== "FINISHED") notFound();
-  const sum = gameSummary(game);
-  const standings = summaryStandings(sum);
-  const awards = (((game.state ?? {}) as { awards?: Award[] }).awards ?? []).filter((a) => a && typeof a.title === "string");
+  const data = await loadPublicRecap(id);
+  if (!data) notFound();
+  const { standings, awards, recap, highlights } = data;
   const top = standings[0]?.score;
-  let recap: Recap | null = null;
-  try {
-    recap = buildRecap(replay(gameSetup(game), gameLog(game)));
-  } catch {
-    // An old or damaged log: the standings above still stand on their own.
-  }
   // The chart shows the top finishers, in finishing order, so colours follow the podium.
-  const lines = recap ? standings.slice(0, RECAP_CHART_SERIES).map((s) => recap!.series.find((x) => x.id === s.id)).filter((x) => !!x) : [];
+  const lines = recap ? standings.slice(0, RECAP_CHART_SERIES).map((s) => recap.series.find((x) => x.id === s.id)).filter((x) => !!x) : [];
+  const shown = new Set(highlights.map((h) => h.id));
   const facts: { label: string; value: string; detail?: string }[] = [];
   if (recap && recap.steps.length) {
     if (recap.margin !== null) facts.push({ label: "Winning margin", value: recap.margin === 0 ? "A tie" : money(recap.margin) });
-    facts.push({ label: "Lead changes", value: String(recap.leadChanges) });
-    if (recap.biggest) facts.push({ label: "Biggest swing", value: `${recap.biggest.delta >= 0 ? "+" : "-"}${money(Math.abs(recap.biggest.delta))}`, detail: `${recap.biggest.name} · ${recap.biggest.where}` });
+    // Highlights already cover the swing and, with a clear winner, the lead.
+    if (!shown.has("lead")) facts.push({ label: "Lead changes", value: String(recap.leadChanges) });
+    if (recap.biggest && !shown.has("swing")) facts.push({ label: "Biggest swing", value: `${recap.biggest.delta >= 0 ? "+" : "-"}${money(Math.abs(recap.biggest.delta))}`, detail: `${recap.biggest.name} · ${recap.biggest.where}` });
     if (recap.toughest) facts.push({ label: "Toughest category", value: recap.toughest.category, detail: `${recap.toughest.wrong} wrong, ${recap.toughest.right} right` });
     facts.push({ label: "Clues played", value: String(recap.cluesPlayed), detail: recap.nobody ? `${recap.nobody} that nobody got` : undefined });
     if (recap.right + recap.wrong > 0) facts.push({ label: "Answers right", value: `${Math.round((recap.right / (recap.right + recap.wrong)) * 100)}%`, detail: `${recap.right} of ${recap.right + recap.wrong}` });
@@ -59,9 +60,9 @@ export default async function PublicResults({ params }: { params: Promise<{ id: 
           <span className="text-2xl">🐷</span>
           <span className="cat-text">{APP_NAME}</span>
         </Link>
-        <h1 className="cat-text mt-2 text-3xl sm:text-4xl">{game.boardTitle}</h1>
+        <h1 className="cat-text mt-2 text-3xl sm:text-4xl">{data.title}</h1>
         <p className="mt-1 text-sm text-white/50">
-          Final results{game.finishedAt ? ` · ${game.finishedAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}` : ""}
+          Final results{data.finishedAt ? ` · ${data.finishedAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}` : ""}
         </p>
       </header>
 
@@ -80,6 +81,24 @@ export default async function PublicResults({ params }: { params: Promise<{ id: 
         <section>
           <h2 className="mb-2 text-lg font-bold">How it went{standings.length > lines.length ? ` (top ${lines.length})` : ""}</h2>
           <ScoreChart series={lines} steps={recap.steps} />
+        </section>
+      )}
+
+      {highlights.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-lg font-bold">Highlights</h2>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {highlights.map((h) => (
+              <div key={h.id} className="card flex items-center gap-3 !p-3">
+                <span className="text-3xl">{h.emoji}</span>
+                <div className="min-w-0">
+                  <div className="text-xs text-white/60">{h.title}</div>
+                  <div className="truncate text-xl font-bold">{h.value}</div>
+                  <div className="text-xs text-white/60">{h.detail}</div>
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 
@@ -152,7 +171,7 @@ export default async function PublicResults({ params }: { params: Promise<{ id: 
       )}
 
       <footer className="mt-auto flex flex-wrap justify-center gap-2 pt-4">
-        <ShareButton title={`${game.boardTitle}: results`} text={standings[0] ? `${standings[0].name} won ${game.boardTitle} on ${APP_NAME}.` : `${game.boardTitle} on ${APP_NAME}`} />
+        <ShareButton title={`${data.title}: results`} text={standings[0] ? `${standings[0].name} won ${data.title} on ${APP_NAME}.` : `${data.title} on ${APP_NAME}`} />
         <Link href="/join" className="btn-ghost">Join a game</Link>
         <Link href="/" className="btn-primary">Host your own</Link>
       </footer>

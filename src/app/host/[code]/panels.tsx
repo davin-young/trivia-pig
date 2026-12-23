@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import type { Settings } from "@/engine/types";
-import { SOUNDBOARD, type SoundboardId } from "@/shared/protocol";
-import { Qr, Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
-import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode } from "./HostClient";
+import { SOUNDBOARD, type SoundboardId } from "@/shared/lists";
+import { Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
+import { Qr } from "@/components/Qr";
+import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode, type Panel } from "./HostClient";
 import { sound } from "@/client/sound";
 
 // ----------------------------------------------------------------- players
@@ -189,7 +190,13 @@ function LinkRow({ label, hint, url }: { label: string; hint: string; url: strin
 }
 
 export function DisplayPanel() {
-  const { view, act, presence } = useHost();
+  const { view, act, presence, toast } = useHost();
+  // The join QR during the game: for this game, and remembered on the host's account for the next ones.
+  const setJoinQr = async (on: boolean) => {
+    act({ type: "settings/update", settings: { joinQrInGame: on } });
+    const r = await fetch("/api/me/defaults", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ joinQrInGame: on }) }).catch(() => null);
+    toast(r?.ok ? `Join QR ${on ? "on" : "off"} during the game. Your next games start the same way.` : `Join QR ${on ? "on" : "off"} for this game. Couldn't save it for your next games.`);
+  };
   const origin = useOrigin();
   const watchers = presence?.spectators ?? 0;
   const [text, setText] = useState("");
@@ -223,7 +230,11 @@ export function DisplayPanel() {
         )}
       </section>
       <section className="flex flex-col gap-2">
-        <Toggle label="Show join QR code on the display" checked={view.showJoinQr} onChange={(v) => act({ type: "qr/show", show: v })} />
+        <Toggle
+          label={`Keep the join QR code on the big screen during the game (bottom left). Remembered for your next games${view.settings.hideCode ? ". Hidden now: streamer mode is on" : ""}`}
+          checked={view.phase === "lobby" ? view.settings.joinQrInGame : view.showJoinQr}
+          onChange={(v) => void setJoinQr(v)}
+        />
         <Toggle label="Pause game (buzzers disabled)" checked={view.paused} onChange={(v) => act({ type: "game/pause", paused: v })} />
         <Toggle label="Lock lobby (no new joins)" checked={view.lobbyLocked} onChange={(v) => act({ type: "lobby/lock", locked: v })} />
       </section>
@@ -267,11 +278,18 @@ export function SoundPanel() {
   const { presence } = useHost();
   const [here, setHere] = useState<HostSoundMode>(() => hostSoundMode());
   const displayOn = presence?.display === "online";
+  const silent = displayOn && !!presence?.displaySilent;
   return (
     <div className="flex flex-col gap-5">
       <p className="text-sm text-white/60">
         Game audio plays on the big screen (click it once to enable sound).{" "}
-        {displayOn ? "A display is connected." : "No display is connected right now, so this device plays the sounds unless you turn that off below."}
+        {silent ? (
+          <span className="text-yellow-200">The big screen is connected but its sound is off: click it once. Until then this device plays the sounds, unless you turn that off below.</span>
+        ) : displayOn ? (
+          "A display is connected and its sound is on."
+        ) : (
+          "No display is connected right now, so this device plays the sounds unless you turn that off below."
+        )}
       </p>
       <label className="flex flex-col gap-1">
         <span>Sounds on this device</span>
@@ -299,12 +317,21 @@ export function SoundPanel() {
       <Toggle label="Mute everything" checked={s.muted} onChange={(v) => set({ muted: v })} />
       <Toggle label="Music (Final think music)" checked={s.music} onChange={(v) => set({ music: v })} />
       <Toggle label="Sound effects" checked={s.sfx} onChange={(v) => set({ sfx: v })} />
-      <Toggle label="Buzz sound on players' own phones" checked={s.playerBuzzSound} onChange={(v) => set({ playerBuzzSound: v })} />
+      <Toggle label="Sounds on players' own phones (their buzz, and a ping when buzzers open)" checked={s.playerBuzzSound} onChange={(v) => set({ playerBuzzSound: v })} />
       <section>
         <h3 className="mb-2 font-semibold">Soundboard</h3>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {SOUNDBOARD.map((id) => (
-            <button key={id} className="btn-ghost py-4" onClick={async () => { const r = await emit("host:sound", { id }); if (!r.ok) toast(r.error); }}>
+            <button
+              key={id}
+              className="btn-ghost py-4"
+              onClick={async () => {
+                const r = await emit("host:sound", { id });
+                if (!r.ok) toast(r.error);
+                else if (view.settings.sound.muted || !view.settings.sound.sfx) toast(view.settings.sound.muted ? "Everything is muted: turn off “Mute everything” above to hear it" : "Sound effects are off: turn them on above to hear it");
+                else if (here === "off" && (!displayOn || silent)) toast(displayOn ? "Nothing can play it: the big screen's sound is off, and so is this device's" : "Nothing can play it: no big screen is connected and this device's sounds are off");
+              }}
+            >
               {SOUND_LABELS[id]}
             </button>
           ))}
@@ -357,6 +384,19 @@ export function SettingsPanel() {
       <Toggle label="Audience: extra people can join to react and cheer without playing" checked={s.audience} onChange={(v) => set({ audience: v })} />
       {s.audience && <NumField label="Audience limit (0 = up to 5000)" value={s.maxAudience} min={0} max={100000} onSave={(v) => set({ maxAudience: v })} />}
       <span className="text-xs text-white/40">Links for viewers and streaming software are under Display.</span>
+      <h3 className="mt-2 font-semibold">Hands-free</h3>
+      <Toggle label="Auto-host: the game runs itself (players pick clues on their phones, buzzers open, it moves on)" checked={s.autoHost} onChange={(v) => set({ autoHost: v })} />
+      <Field label="Who judges answers">
+        <div className="flex gap-2">
+          {(["host", "vote"] as const).map((j) => (
+            <button key={j} className={`btn-ghost flex-1 ${s.judging === j ? "!border-gold !text-gold" : ""}`} onClick={() => set({ judging: j })}>
+              {j === "host" ? "Me (the host)" : "Players vote 👍/👎"}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs text-white/40">With votes, the other players see the correct response on their phones and vote. You can still overrule.</span>
+      </Field>
+      <Toggle label="Read clues aloud on the big screen (browser voice)" checked={s.readAloud} onChange={(v) => set({ readAloud: v })} />
       <h3 className="mt-2 font-semibold">Accessibility</h3>
       <Field label="Timers">
         <div className="flex gap-2">
@@ -373,7 +413,9 @@ export function SettingsPanel() {
       <NumField label="Answer timer (seconds, 0 = off)" value={s.answerTimerSec} min={0} max={120} onSave={(v) => set({ answerTimerSec: v })} />
       <NumField label="Early-buzz lockout (ms, 0 = off)" value={s.earlyBuzzLockoutMs} min={0} max={5000} onSave={(v) => set({ earlyBuzzLockoutMs: v })} />
       <Toggle label="Players who answered wrong can buzz again" checked={s.allowRebuzz} onChange={(v) => set({ allowRebuzz: v })} />
+      <NumField label="Steal time after a wrong answer (seconds, 0 = no limit)" value={s.stealSec} min={0} max={30} onSave={(v) => set({ stealSec: v })} />
       <Toggle label="Latency-fair buzzing (first press wins, not best Wi-Fi)" checked={s.fairBuzz} onChange={(v) => set({ fairBuzz: v })} />
+      {s.fairBuzz && <NumField label="Longest wait for a slow phone before saying who got in (ms)" value={s.buzzMaxWaitMs} min={0} max={300} onSave={(v) => set({ buzzMaxWaitMs: v })} />}
       <Toggle label="Open buzzers automatically after reading time (lights count down on the display)" checked={s.autoUnlock} onChange={(v) => set({ autoUnlock: v })} />
       <NumField label="All-play writing time (seconds)" value={s.allPlayTimerSec} min={5} max={180} onSave={(v) => set({ allPlayTimerSec: v })} />
       <Toggle label="Emoji reactions from phones on the display" checked={s.reactions} onChange={(v) => set({ reactions: v })} />
@@ -394,6 +436,8 @@ export function SettingsPanel() {
       )}
       <h3 className="mt-2 font-semibold">Other</h3>
       <NumField label="Final Jeopardy timer (seconds)" value={s.finalTimerSec} min={10} max={300} onSave={(v) => set({ finalTimerSec: v })} />
+      <Toggle label="Final: everyone plays, whatever their score. Off: only players with a positive score" checked={s.finalEveryone} onChange={(v) => set({ finalEveryone: v })} />
+      <Toggle label="Final: players can wager any amount. Off: no more than their score" checked={s.finalAnyWager} onChange={(v) => set({ finalAnyWager: v })} />
       <Toggle label="Multi-colour drawing" checked={s.multiColor} onChange={(v) => set({ multiColor: v })} />
       <button
         className="btn-ghost mt-2"
@@ -453,8 +497,20 @@ export function Toggle({ label, checked, onChange }: { label: string; checked: b
 // ----------------------------------------------------------------- history
 
 export function HistoryPanel() {
-  const { view, emit, toast } = useHost();
+  const { view, emit, toast, online } = useHost();
   const [showPlayers, setShowPlayers] = useState(false);
+  // The step history is only sent while this panel is open (it would make every update to the
+  // host screen several times bigger). Asked for again after a reconnect.
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (!online) return;
+    let gone = false;
+    void emit("host:history", { on: true }).then(() => !gone && setAsked(true));
+    return () => {
+      gone = true;
+      void emit("host:history", { on: false });
+    };
+  }, [online, emit]);
   const items = [...(view.host?.history ?? [])].reverse().filter((h) => showPlayers || !h.player);
   return (
     <div className="flex flex-col gap-2">
@@ -477,7 +533,128 @@ export function HistoryPanel() {
           )}
         </div>
       ))}
-      {!items.length && <div className="text-white/50">Nothing yet.</div>}
+      {!items.length && <div className="text-white/50">{asked ? "Nothing yet." : "Loading…"}</div>}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------- speed
+
+/**
+ * How fast and how small the game is running, measured as it goes: each screen's link, how
+ * long deciding a buzz took, and how many bytes a change costs. Only sent while this is open.
+ */
+export function SpeedPanel() {
+  const { view, emit, online, diag } = useHost();
+  useEffect(() => {
+    if (!online) return;
+    void emit("host:diag", { on: true });
+    return () => void emit("host:diag", { on: false });
+  }, [online, emit]);
+  if (!diag) return <div className="text-white/50">Measuring…</div>;
+
+  const name = (id?: string) => view.players.find((p) => p.id === id)?.name ?? "A phone";
+  const phones = diag.screens.filter((s) => s.role === "player" && s.playerId).sort((a, b) => b.rttHigh - a.rttHigh);
+  const others = diag.screens.filter((s) => s.role !== "player");
+  const slow = phones.filter((s) => s.rttHigh >= 250);
+  const old = diag.screens.filter((s) => s.wire < 3).length;
+  const ms = (n: number | undefined | null) => (n === undefined || n === null ? "–" : `${Math.round(n)}`);
+  const bytes = (n: number) => (n >= 10_000 ? `${(n / 1024).toFixed(0)} KB` : n >= 1000 ? `${(n / 1024).toFixed(1)} KB` : `${Math.round(n)} B`);
+  const wire = Object.entries(diag.wire)
+    .map(([key, w]) => ({ role: key.split(".")[0], message: key.split(".").slice(1).join("."), ...w }))
+    .sort((a, b) => b.sum - a.sum)
+    .slice(0, 12);
+  const MESSAGES: Record<string, string> = { state: "whole state", d: "change", ack: "answer", rtt: "round-trip probe", arm: "opening notice", fx: "sound or effect", mini: "lobby game", presence: "who is connected", diag: "this panel" };
+  const ROLES: Record<string, string> = { player: "phones", host: "host screens", display: "big screens" };
+
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      <div className="grid grid-cols-3 gap-2">
+        <Tile label="Deciding who got in" value={diag.waitMs ? `${ms(diag.waitMs.p50)} ms` : "–"} hint={diag.waitMs ? `longest ${ms(diag.waitMs.max)} ms` : "no buzz yet"} />
+        <Tile label="Telling every screen" value={diag.broadcastMs ? `${diag.broadcastMs.p50.toFixed(1)} ms` : "–"} hint={diag.broadcastMs ? `longest ${diag.broadcastMs.max.toFixed(1)} ms` : ""} />
+        <Tile label="A change, to a phone" value={diag.wire["player.d"] ? bytes(diag.wire["player.d"].mean) : "–"} hint={diag.wire["player.d"] ? `largest ${bytes(diag.wire["player.d"].max)}` : ""} />
+      </div>
+      {slow.length > 0 && (
+        <p className="rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-3 py-2 text-yellow-200">
+          {slow.map((s) => name(s.playerId)).join(", ")} {slow.length === 1 ? "is" : "are"} on a slow link. Their presses still count from when they were made, but the wait to decide a buzz is longer while they could still press.
+        </p>
+      )}
+      {diag.loopMs && diag.loopMs.max >= 30 && (
+        <p className="text-white/60">
+          The server itself ran up to {ms(diag.loopMs.max)} ms behind in the last five minutes (usually {ms(diag.loopMs.p50)} ms). Everything waits behind that.
+        </p>
+      )}
+      {old > 0 && <p className="text-white/60">{old} screen{old === 1 ? " is" : "s are"} still on the page from before the last update. A reload brings {old === 1 ? "it" : "them"} up to date.</p>}
+
+      <div>
+        <h3 className="mb-1 font-semibold">Each screen</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left tabular-nums">
+            <thead className="text-xs text-white/50">
+              <tr>
+                <th className="py-1 pr-2 font-normal">Screen</th>
+                <th className="px-2 font-normal" title="There and back, measured from the server: quickest, and slowest of the last few">Round trip</th>
+                <th className="px-2 font-normal" title="How long after the server opened the buzzers this screen showed it, on the last clue">Lit after</th>
+                <th className="px-2 font-normal" title="From a press to that phone knowing who got in, on the last clue it pressed">Press → result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...others, ...phones].map((s, i) => (
+                <tr key={i} className="border-t border-line">
+                  <td className="max-w-[9rem] truncate py-1 pr-2">
+                    {s.role === "player" ? name(s.playerId) : s.role === "host" ? "Host screen" : "Big screen"}
+                    {s.wire < 3 && <span className="ml-1 text-xs text-white/40">(old page)</span>}
+                    {s.away && <span className="ml-1 text-xs text-white/40" title="Its page is hidden: the phone is locked or in another app. Nobody waits for it.">(screen off)</span>}
+                  </td>
+                  <td className={`px-2 ${s.rttHigh >= 250 ? "text-yellow-300" : ""}`}>
+                    {ms(s.rtt)}–{ms(s.rttHigh)} ms
+                  </td>
+                  <td className="px-2">{s.perf?.openLag !== undefined ? `${ms(s.perf.openLag)} ms` : "–"}</td>
+                  <td className="px-2">{s.perf?.result !== undefined ? `${ms(s.perf.result)} ms` : "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <h3 className="mb-1 font-semibold">Last buzzes</h3>
+        {!diag.decisions.length && <div className="text-white/50">None yet.</div>}
+        {[...diag.decisions].reverse().map((d, i) => (
+          <div key={i} className="flex gap-2 border-t border-line py-1">
+            <span className="min-w-0 flex-1 truncate">{d.winner ? `${name(d.winner)} got in` : "Nobody got in"}</span>
+            <span className="shrink-0 text-white/60">
+              {d.held} pressed · decided in {ms(d.waitMs)} ms{d.marginMs !== null ? ` · ${ms(d.marginMs)} ms ahead` : ""}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <div>
+        <h3 className="mb-1 font-semibold">What is being sent</h3>
+        <p className="mb-1 text-xs text-white/50">Since the server started, across every game on it.</p>
+        {wire.map((w) => (
+          <div key={`${w.role}.${w.message}`} className="flex gap-2 border-t border-line py-1 tabular-nums">
+            <span className="min-w-0 flex-1 truncate">
+              {MESSAGES[w.message] ?? w.message} <span className="text-white/50">to {ROLES[w.role] ?? w.role}</span>
+            </span>
+            <span className="shrink-0 text-white/60">
+              {w.n.toLocaleString("en-US")} × {bytes(w.mean)} = {bytes(w.sum)}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Tile({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="rounded-lg border border-line p-2">
+      <div className="text-xs text-white/50">{label}</div>
+      <div className="text-lg font-bold tabular-nums">{value}</div>
+      <div className="text-xs text-white/40">{hint}</div>
     </div>
   );
 }
@@ -548,4 +725,24 @@ export function DevicesPanel() {
       </section>
     </div>
   );
+}
+
+/** The panel the host has open. */
+export default function PanelBody({ panel }: { panel: Exclude<Panel, null> }) {
+  switch (panel) {
+    case "players":
+      return <PlayersPanel />;
+    case "display":
+      return <DisplayPanel />;
+    case "sound":
+      return <SoundPanel />;
+    case "settings":
+      return <SettingsPanel />;
+    case "history":
+      return <HistoryPanel />;
+    case "speed":
+      return <SpeedPanel />;
+    case "devices":
+      return <DevicesPanel />;
+  }
 }

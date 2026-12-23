@@ -6,7 +6,7 @@ import { useTick } from "@/client/useGame";
 import { PartyScreen } from "./PartyScreen";
 import { useCountdown } from "@/components/game";
 import type { GameView } from "@/engine/views";
-import { TEAM_COLORS } from "@/shared/protocol";
+import { TEAM_COLORS } from "@/shared/lists";
 import { CLOCK_TARGET_MS, CLOCK_VISIBLE_MS, LOBBY_GAME_INFO, TUG_SIDES, type MiniRound } from "@/shared/minigames";
 
 /** Where each pig stands in Count the pigs: the same on every screen for a given round. */
