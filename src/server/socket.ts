@@ -158,6 +158,9 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     });
 
     const bucket = new TokenBucket(20, 10);
+    // A screen's detailed records (client:detail) have an allowance of their own: the few it
+    // sends together after a busy stretch must not use up what a press or a host's action needs.
+    const details = new TokenBucket(8, 0.5);
     const handlers = handlersFor(socket.data.role);
     const role = socket.data.role;
     let live: LiveGame | null = null;
@@ -172,6 +175,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     // own: that is what lets a press be dated to when it was made (see buzzQueue.ts).
     const net = new NetStats();
     socket.data.net = net;
+    socket.data.device = device;
     const probe = () => {
       const sent = gameNow();
       raw.timeout(3000).emit("rtt", (err: Error | null, clock?: unknown) => {
@@ -216,7 +220,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
     for (const event of Object.keys(clientEvents) as ClientEvent[]) {
       raw.on(event, async (payload: unknown, ack?: (a: Ack) => void) => {
         const reply = typeof ack === "function" ? ack : () => {};
-        if (!bucket.take(COST[event] ?? 1)) return reply({ ok: false, error: "Slow down" });
+        if (!(event === "client:detail" ? details : bucket).take(COST[event] ?? 1)) return reply({ ok: false, error: "Slow down" });
         const handler = handlers[event];
         if (!handler) return reply({ ok: false, error: "Not allowed" });
         const parsed = clientEvents[event].safeParse(payload ?? {});
@@ -266,7 +270,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
 const KNOWN_IN: ReadonlySet<string> = new Set([...Object.keys(clientEvents), "clock", "h", "a", "g"]);
 
 /** Events whose refusals are routine (tapping fast, a lobby game that just ended): not worth a log line each. */
-const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:react", "player:cheer"]);
+const QUIET_REFUSALS: ReadonlySet<ClientEvent> = new Set(["player:tap", "player:react", "player:cheer", "client:detail"]);
 
 function handlersFor(role: "display" | "host" | "player"): Partial<Record<ClientEvent, Handler>> {
   const common: Partial<Record<ClientEvent, Handler>> = {
@@ -275,6 +279,8 @@ function handlersFor(role: "display" | "host" | "player"): Partial<Record<Client
       game.sendState(socket);
       return { ok: true };
     },
+    // Its step-by-step record of the clue. "off": the server keeps no such records, and the screen stops sending them.
+    "client:detail": (game, socket, payload: Record<string, unknown>) => (game.detailFrom(socket, payload) ? { ok: true } : { ok: false, error: "off" }),
     "client:perf": (game, socket, payload: ScreenPerf) => {
       game.perfFrom(socket, payload);
       return { ok: true };

@@ -160,6 +160,58 @@ The event log (stdout, and `LOG_DIR` if set) gets one line per decision (`buzz.d
 how many presses, how long it waited, the margin) and one per clue with what the screens
 reported (`clue.timing`). A press that did nothing is logged with the reason (`buzz.ignored`).
 
+### After a game: the detailed record
+For "what happened on that buzz?", every race is written down in full, by the server and by
+every screen. It is on unless `BUZZ_DETAIL_LOG=off`.
+
+| Line | When | What it holds |
+|---|---|---|
+| `buzz.open` | the buzzers open (again for each time on one clue) | how far ahead the screens were told, how late the server's own timer ran, how far behind the server had been running, and every screen's link: device, round trip (quickest and slowest), how well its clock is known, the allowance a press from it would get |
+| `buzz.detail` | someone gets in | every press: when it was made and when it arrived (ms after that opening), how far back it was dated and by what (its own stamp, or the round trip), whether it counted; what the decision waited for (`why`: `heard`, `allowance`, `limit`, `nobody out`, or `first to arrive` with latency-fair buzzing off); `out`, the phones it had to wait for, each with the last moment it was known not to have pressed and how its "still not pressed" messages had been arriving; and `idle`, the phones it did not (page hidden, in the audience, could not press on this clue any more) |
+| `clue.detail` | a clue is over, one line per screen | that screen's own account, step by step: told of the opening, timer set, lit (and how far off the instant), when the page's own next frame began, the press and how long the page kept it waiting, the server's answer, knowing who got in, that on the glass; plus the page being held up 50 ms or more, going out of sight, dropping its connection, and clock readings that moved its clock. With a few facts about the device (cores, memory, kind of network) |
+
+**None of it is sent or written while a race is on.** A race, for this, is from the moment an
+opening is planned until someone is in, and again from a wrong answer being ruled until
+someone is in. (Buzzers left open with nobody pressing stop counting after 15 seconds, and
+a clue that opens by itself counts from 3 seconds before it does.)
+
+- A screen keeps its account in memory, an array entry a step, and sends it after the clue is
+  over: each screen at its own moment in the second and a half after, and only if no clue is
+  on by then. If the host is already on the next clue, it waits for the next gap (the last six
+  are kept). 150 steps at most; about 400 bytes a screen a clue on the wire, from an allowance
+  of its own, so it can never use up what a press needs. The server counts any that land
+  during a race all the same (`detail.inRace` in the metrics, and `inRace` on the line): there
+  should be none.
+- The server never writes a log line in the middle of handling a message, the ordinary lines
+  included (`LogGate` in `src/server/log.ts`). A line waits in memory and goes out with the
+  others up to 200 ms later, to stdout and to the file in `LOG_DIR` together; during a race
+  they all wait, and go out within 200 ms of its end. Each carries the time it was made. A
+  detailed record is not even put into words until then. Nothing waits longer than 20
+  seconds. `log.held.lines` and `log.held.ms` in the metrics say how many waited and for how
+  long.
+- With `LOG_DIR` set and working, these three lines go to the files only, and stdout stays
+  short. About 1 to 2 MB of them for a game of 60 clues and 16 screens.
+- A page that has been tampered with cannot fill the log with them: a record is taken only
+  for a clue that was really up, is checked against fixed limits (6,000 characters of steps
+  at the most), and the game as a whole takes about one a screen for each clue, whoever sends
+  them and however often they connect.
+
+To read it (on the homelab the files are in `./data/logs`):
+
+```bash
+npm run buzz:report -- V2PZW data/logs/events-2026-12-23.jsonl      # the whole game
+npm run buzz:report -- V2PZW --clue qmxy54zcw6kzid4 data/logs/*.jsonl
+ssh <homelab> '<deploy folder>/scripts/game-log.sh V2PZW timing' | npm run -s buzz:report -- V2PZW
+```
+
+It prints each clue: the links as each race began, the presses and what the decision waited
+for, then each screen's own steps. Times with a sign are ms after the buzzers first opened on
+the clue; a press's reaction is counted from the opening of its own race. A screen's steps
+are put on the server's clock by that screen's reading of it, good to the "±" it shows; a
+screen whose clock was never read (a tab from before the update) is shown in its own time.
+If the server is killed without warning (the watchdog, a power cut), the lines still waiting
+are lost: 200 ms of them as a rule, at most the last 20 seconds.
+
 ### Before a change: the benchmark
 ```bash
 npm run bench:buzz                                  # against http://localhost:3000

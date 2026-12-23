@@ -606,3 +606,170 @@ describe("pressing", () => {
     expect(tv.of("h")).toHaveLength(0);
   });
 });
+
+describe("the detailed record of a clue", () => {
+  const at = (stage: string, over: Record<string, unknown> = {}, id = "c1") =>
+    view({ clue: { ...view().clue!, id, stage, ...over } as never, me: { ...view().me!, canBuzz: stage === "open" } as never });
+  const details = (s: ReturnType<typeof linked>) => s.of("client:detail").map((m) => m[1] as { clue: string; t0: number | null; ev: (number | string | null)[][]; beats?: number[]; page?: unknown; clock?: unknown });
+  const whats = (d: { ev: (number | string | null)[][] }) => d.ev.map((e) => e[1]);
+
+  it("is kept to itself while the clue is on and sent a moment after it is over", () => {
+    const s = linked();
+    (s.link as unknown as { opts: { facts: () => Record<string, number> } }).opts.facts = () => ({ cores: 8 });
+    readClock(s, 0);
+    s.say("state", at("reading"));
+    const opens = Date.now() + 300;
+    s.say("arm", { c: "c1", at: opens });
+    vi.advanceTimersByTime(301);
+    expect(s.link.view?.clue?.stage).toBe("open");
+    s.say("state", at("open", { openedAt: opens }));
+    vi.advanceTimersByTime(60);
+    void s.link.buzz();
+    s.link.note("frame", 4.2);
+    vi.advanceTimersByTime(40);
+    s.say("state", at("answering", { openedAt: opens, answering: "a" }));
+    // The server's answer to the press comes a little after the news of who got in.
+    vi.advanceTimersByTime(5);
+    (s.of("player:buzz")[0][2] as (a: unknown) => void)({ ok: true, data: { accepted: true } });
+    vi.advanceTimersByTime(5000);
+    // The race is over but the clue is not (a wrong answer would open the buzzers again): still nothing.
+    expect(details(s)).toHaveLength(0);
+    s.say("state", at("revealed", { openedAt: opens, answering: "a" }));
+    expect(details(s)).toHaveLength(0);
+    vi.advanceTimersByTime(2500);
+    const sent = details(s);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].clue).toBe("c1");
+    expect(typeof sent[0].t0).toBe("number");
+    expect(sent[0].page).toEqual({ cores: 8 });
+    expect(sent[0].clock).toMatchObject({ resets: 0 });
+    // Told of the opening, set its timer, lit, heard the state say so, pressed, heard who got in.
+    for (const what of ["state", "arm", "aim", "lit", "press", "frame", "result", "ack"]) expect(whats(sent[0])).toContain(what);
+    // The press, 60 ms after the buzzers opened; its answer 45 ms after it, and it counted.
+    const pressed = sent[0].ev.find((e) => e[1] === "press")!;
+    expect((pressed[0] as number) - (sent[0].ev.find((e) => e[1] === "lit")![0] as number)).toBeGreaterThanOrEqual(59);
+    expect(sent[0].ev.find((e) => e[1] === "ack")!.slice(2)).toEqual([45, 1, 0]);
+    const lit = sent[0].ev.find((e) => e[1] === "lit")!;
+    expect(lit[0]).toBeGreaterThanOrEqual(300);
+    expect(Math.abs(lit[2] as number)).toBeLessThanOrEqual(2);
+    // "Still not pressed" was said a few times before the press.
+    expect(sent[0].beats![0]).toBeGreaterThan(2);
+    // Times count up from the first entry.
+    const times = sent[0].ev.map((e) => e[0] as number);
+    expect([...times].sort((a, b) => a - b)).toEqual(times);
+    // Nothing more is sent for that clue.
+    vi.advanceTimersByTime(10_000);
+    expect(details(s)).toHaveLength(1);
+  });
+
+  it("waits out the next clue when that one is already on", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.say("state", at("reading"));
+    s.say("state", at("revealed"));
+    // The host is quick: the next clue is up before this screen's moment to send has come.
+    vi.advanceTimersByTime(200);
+    s.say("state", at("reading", {}, "c2"));
+    vi.advanceTimersByTime(20_000);
+    expect(details(s)).toHaveLength(0);
+    s.say("state", at("open", { openedAt: Date.now() }, "c2"));
+    vi.advanceTimersByTime(20_000);
+    expect(details(s)).toHaveLength(0);
+    // Between clues, both records go.
+    s.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(2500);
+    expect(details(s).map((d) => d.clue)).toEqual(["c1", "c2"]);
+  });
+
+  it("is not sent while this screen has been told of an opening that is a moment away", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.say("state", at("reading"));
+    s.say("state", view({ clue: null }));
+    // A stray notice for a clue this screen has yet to see: hold everything.
+    s.say("arm", { c: "c9", at: Date.now() + 30_000 });
+    vi.advanceTimersByTime(5000);
+    expect(details(s)).toHaveLength(0);
+    s.say("arm", { c: "c9", at: null });
+    s.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(2500);
+    expect(details(s)).toHaveLength(1);
+  });
+
+  it("keeps the last few when it cannot send, notes nothing between clues, and caps how long one gets", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.link.note("frame", 1);
+    s.socket.connected = false;
+    for (const id of ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"]) {
+      s.say("state", at("reading", {}, id));
+      if (id === "c8") for (let i = 0; i < 400; i++) s.link.note("busy", i);
+      s.say("state", view({ clue: null }));
+      vi.advanceTimersByTime(3000);
+    }
+    expect(details(s)).toHaveLength(0);
+    s.socket.connected = true;
+    s.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(2500);
+    const sent = details(s) as unknown as { clue: string; ev: unknown[]; dropped?: number }[];
+    expect(sent.map((d) => d.clue)).toEqual(["c3", "c4", "c5", "c6", "c7", "c8"]);
+    expect(sent[5].ev.length).toBeLessThanOrEqual(150);
+    expect(sent[5].dropped).toBeGreaterThan(200);
+    expect(sent[0].ev.some((e) => (e as unknown[])[1] === "frame")).toBe(false);
+  });
+
+  it("sends nothing the server would turn the whole record away for", async () => {
+    const { clientEvents } = await import("@/shared/protocol");
+    const s = linked();
+    (s.link as unknown as { opts: { facts: () => Record<string, unknown> } }).opts.facts = () => ({ cores: 8, netMbps: Infinity, net: "x".repeat(90), aVeryLongNameForAFact: 1, visible: true, odd: NaN });
+    readClock(s, 0);
+    s.say("state", at("reading"));
+    s.link.note("a-name-that-is-much-too-long-to-keep", NaN, Infinity, -Infinity, 1e15);
+    s.link.note("frame", 1.5, "t".repeat(200), true, null, 7, 8, 9);
+    for (let i = 0; i < 400; i++) s.link.note("busy", i);
+    s.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(2500);
+    const [sent] = details(s);
+    expect(clientEvents["client:detail"].safeParse(sent).success).toBe(true);
+    expect(sent.page).toEqual({ cores: 8, visible: true });
+    expect(sent.ev.find((e) => String(e[1]).startsWith("a-name"))).toEqual([expect.any(Number), "a-name-that-is-much-too-", null, null, null, null]);
+    expect(sent.ev.find((e) => e[1] === "frame")).toEqual([expect.any(Number), "frame", 1.5, "t".repeat(24), true, null]);
+    // And an ordinary record passes as it is.
+    const plain = linked();
+    readClock(plain, 0);
+    plain.say("state", at("reading"));
+    plain.say("arm", { c: "c1", at: Date.now() + 300 });
+    vi.advanceTimersByTime(400);
+    void plain.link.buzz();
+    plain.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(2500);
+    expect(clientEvents["client:detail"].safeParse(JSON.parse(JSON.stringify(details(plain)[0]))).success).toBe(true);
+  });
+
+  it("stops when the server says it keeps no such records", () => {
+    const s = linked();
+    readClock(s, 0);
+    s.say("state", at("reading"));
+    s.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(2500);
+    const first = s.of("client:detail");
+    expect(first).toHaveLength(1);
+    (first[0][2] as (a: { ok: boolean; error?: string }) => void)({ ok: false, error: "off" });
+    s.say("state", at("reading", {}, "c2"));
+    s.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(5000);
+    expect(s.of("client:detail")).toHaveLength(1);
+  });
+
+  it("is not made by a tab from before the update", () => {
+    const w = wire();
+    const old = new GameLink(w.socket, { role: "player", clock, legacy: true, onView: () => {} });
+    w.say("state", at("reading"));
+    old.note("frame", 1);
+    w.say("state", view({ clue: null }));
+    vi.advanceTimersByTime(5000);
+    expect(w.of("client:detail")).toHaveLength(0);
+    old.dispose();
+  });
+});
+

@@ -16,7 +16,7 @@ import { bodyLimitFor, capRequestBody } from "@/server/bodyLimit";
 import { CLIENT_IP_HEADER, resolveClientIp } from "@/server/rateLimit";
 import { prisma } from "@/server/db";
 import { checkDbEncoding, dbReady, startJanitor, startWatchdog, waitForDb, withTimeout } from "@/server/ops";
-import { flushLog, logEvent } from "@/server/log";
+import { flushLog, holdLogWhile, logEvent } from "@/server/log";
 import { StaticBrotli } from "@/server/staticBrotli";
 import { watchEventLoop } from "@/server/metrics";
 
@@ -102,13 +102,18 @@ async function main() {
 
   startJanitor();
   watchEventLoop();
+  // Nothing is written to the event log while a buzzer race is on: lines wait and go out after it.
+  holdLogWhile(() => getManager().racing());
   const stopWatchdog = dev ? () => {} : startWatchdog();
 
   const shutdown = async (reason: string, code: number) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n${reason}: saving games and shutting down...`);
+    // From here nothing waits: whatever is logged should be on disk before the process goes.
+    holdLogWhile(null);
     logEvent("server.stop", { reason, version, ...getManager().stats() });
+    void flushLog();
     // Never hang forever: Docker sends SIGKILL after its grace period anyway.
     const force = setTimeout(() => {
       console.error("Shutdown timed out; exiting.");

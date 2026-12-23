@@ -141,10 +141,27 @@ export class NetStats {
     return { at: pressedAt(arrivedAt, Math.min(this.rtt.value, 2 * this.credit)), stamped: false };
   }
 
+  /**
+   * How this phone's "still not pressed" messages have come in since the buzzers last opened,
+   * for the detailed record of a race: how many, the longest silence between two, and how long
+   * they took to get here (least and most, by the phone's stamp). A long silence or a wide
+   * spread is a link that stalls.
+   */
+  beats = { n: 0, last: 0, gap: 0, lagMin: Infinity, lagMax: -Infinity };
+  resetBeats() {
+    this.beats = { n: 0, last: 0, gap: 0, lagMin: Infinity, lagMax: -Infinity };
+  }
+
   /** The phone said "still not pressed" at `stamp` on its clock, and that arrived at `arrivedAt`. */
   heard(arrivedAt: number, stamp: unknown) {
+    const b = this.beats;
+    if (b.n++ && arrivedAt - b.last > b.gap) b.gap = arrivedAt - b.last;
+    b.last = arrivedAt;
     const t = this.toServer(stamp);
     if (t === null) return;
+    const lag = arrivedAt - t;
+    if (lag < b.lagMin) b.lagMin = lag;
+    if (lag > b.lagMax) b.lagMax = lag;
     // A little pessimistic, and never later than the message itself.
     this.quietUntil = Math.max(this.quietUntil, Math.min(arrivedAt, t - Math.min(this.clock.error, QUIET_MARGIN_MS)));
   }

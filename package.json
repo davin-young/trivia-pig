@@ -19,6 +19,7 @@
     "bench:buzz": "tsx scripts/bench-buzz.ts",
     "bench:page": "tsx scripts/page-weight.ts",
     "bench:light": "tsx scripts/bench-light.ts",
+    "buzz:report": "tsx scripts/buzz-report.ts",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
