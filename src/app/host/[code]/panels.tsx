@@ -5,7 +5,7 @@ import type { Settings } from "@/engine/types";
 import { SOUNDBOARD, type SoundboardId } from "@/shared/lists";
 import { Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
-import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode } from "./HostClient";
+import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode, type Panel } from "./HostClient";
 import { sound } from "@/client/sound";
 
 // ----------------------------------------------------------------- players
@@ -711,4 +711,24 @@ export function DevicesPanel() {
       </section>
     </div>
   );
+}
+
+/** The panel the host has open. */
+export default function PanelBody({ panel }: { panel: Exclude<Panel, null> }) {
+  switch (panel) {
+    case "players":
+      return <PlayersPanel />;
+    case "display":
+      return <DisplayPanel />;
+    case "sound":
+      return <SoundPanel />;
+    case "settings":
+      return <SettingsPanel />;
+    case "history":
+      return <HistoryPanel />;
+    case "speed":
+      return <SpeedPanel />;
+    case "devices":
+      return <DevicesPanel />;
+  }
 }

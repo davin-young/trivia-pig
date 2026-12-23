@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { getPlayerToken, setPlayerToken, clearPlayerToken, useGame } from "@/client/useGame";
 import { sound } from "@/client/sound";
@@ -16,7 +16,6 @@ import { AVATAR_CANVAS, FINAL_CANVAS, NAME_CANVAS, isEmptyDrawing, type Drawing 
 import { fetchProfile, linkSeat, saveProfile, setRemembering, wantsRemembering } from "@/client/playerProfile";
 import { REACTIONS } from "@/shared/lists";
 import type { MiniView } from "@/shared/protocol";
-import { MiniPad } from "@/components/minigames/MiniPad";
 import { PARTY_KINDS } from "@/shared/minigames";
 
 export default function PlayerClient({ code }: { code: string }) {
@@ -850,7 +849,15 @@ function EditCard({ view, emit, start, onClose }: { view: GameView; emit: Emit; 
   );
 }
 
+// The lobby games are only ever played in the lobby: a phone fetches them while it waits there,
+// and a phone that loads the page in the middle of a game never does.
+const loadMiniPad = () => import("@/components/minigames/MiniPad").then((m) => ({ default: m.MiniPad }));
+const MiniPad = lazy(loadMiniPad);
+
 function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: MiniView | null; emit: Emit; now: () => number }) {
+  useEffect(() => {
+    void loadMiniPad().catch(() => {});
+  }, []);
   const left = useCountdown(view.startingAt, now);
   const isVip = view.vipId === view.me!.playerId;
   const count = view.players.filter((x) => !x.removed).length;
@@ -863,7 +870,9 @@ function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: MiniView |
   if (left === null && mini?.round && PARTY_KINDS[mini.round.kind]) {
     return (
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 text-center">
-        <MiniPad view={view} mini={mini} emit={emit} now={now} />
+        <Suspense fallback={null}>
+          <MiniPad view={view} mini={mini} emit={emit} now={now} />
+        </Suspense>
         {view.settings.reactions && <div className="mt-auto"><ReactionBar emit={emit} /></div>}
       </div>
     );
@@ -937,7 +946,11 @@ function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: MiniView |
         </section>
       )}
 
-      {left === null && <MiniPad view={view} mini={mini} emit={emit} now={now} />}
+      {left === null && (
+        <Suspense fallback={null}>
+          <MiniPad view={view} mini={mini} emit={emit} now={now} />
+        </Suspense>
+      )}
       {view.settings.reactions && (
         <div className="mt-auto pt-2">
           <div className="text-xs text-white/50">Say hi on the big screen</div>
