@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Prisma } from "@prisma/client";
 import { AppNav } from "@/components/AppNav";
+import { CopyToMineButton } from "@/components/dashboard/actions";
 import { prisma } from "@/server/db";
 import { boardSummary } from "@/server/boards";
 import { requireUser } from "@/server/session";
@@ -119,6 +120,7 @@ export default async function AdminBoardsPage({ searchParams }: { searchParams: 
                         <Link href={`/boards/${b.id}/preview`} className="btn-ghost !px-3 !py-1.5 text-sm">View</Link>
                         {b.status !== "TRASHED" && <Link href={`/boards/${b.id}/practice`} className="btn-ghost !px-3 !py-1.5 text-sm">Practice</Link>}
                         <a href={`/api/boards/${b.id}/export`} className="btn-ghost !px-3 !py-1.5 text-sm">Export</a>
+                        {b.ownerId !== me.id && <CopyToMineButton boardId={b.id} />}
                       </div>
                     </td>
                   </tr>

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { LOBBY_GAMES } from "./minigames";
 import { drawingSchema } from "./strokeSchema";
 import { REACTIONS, SOUNDBOARD } from "./lists";
-import { settingsSchema } from "@/engine/types";
+import { settingsPatchSchema, settingsSchema } from "@/engine/types";
 
 /**
  * Every socket message is validated against these schemas.
@@ -24,7 +24,7 @@ const int = z.number().int().min(-10_000_000).max(10_000_000);
 export { BOT_NAMES, REACTIONS, SOUNDBOARD, TEAM_COLORS, type SoundboardId } from "./lists";
 
 export const hostIntentSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("settings/update"), settings: settingsSchema.partial().extend({ sound: settingsSchema.shape.sound.unwrap().partial().optional() }) }),
+  z.object({ type: z.literal("settings/update"), settings: settingsPatchSchema }),
   z.object({ type: z.literal("lobby/lock"), locked: z.boolean() }),
   z.object({ type: z.literal("player/rename"), playerId: id, name: z.string().min(1).max(40) }),
   z.object({ type: z.literal("player/resetSignature"), playerId: id }),
@@ -154,9 +154,21 @@ export const clientEvents = {
     ink: drawingSchema.optional(),
   }),
   "player:finalWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
+  /** Auto-host: the player in control picks a clue. */
+  "player:pick": z.object({ clueId: id }),
+  /** Auto-host: the Daily Double wager, from the player who found it. */
+  "player:ddWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
+  /** Vote judging: was the answer right? */
+  "player:vote": z.object({ correct: z.boolean() }),
   "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
   "player:react": z.object({ emoji: z.enum(REACTIONS) }),
+  /** Lock-screen alerts: this phone's Web Push subscription (null turns them off). */
+  "player:push": z.object({
+    subscription: z
+      .object({ endpoint: z.string().max(1000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) })
+      .nullable(),
+  }),
   "presence:ping": z.object({}),
   /** This screen lost its place (a drawing it was only sent the number of): send the state whole. */
   "state:resync": z.object({}),

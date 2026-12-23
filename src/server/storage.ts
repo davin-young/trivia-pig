@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { env } from "./env";
 
 /**
@@ -23,6 +23,8 @@ const MIME_BY_EXT: Record<string, string> = {
   mp3: "audio/mpeg",
   ogg: "audio/ogg",
   wav: "audio/wav",
+  m4a: "audio/mp4",
+  weba: "audio/webm",
   mp4: "video/mp4",
   webm: "video/webm",
 };
@@ -121,6 +123,23 @@ export async function readObject(key: string): Promise<Buffer | null> {
   }
 }
 
+/** Whether a stored object exists, without reading it. */
+export async function hasObject(key: string): Promise<boolean> {
+  if (!isSafeKey(key)) return false;
+  if (env.storageDriver === "s3") {
+    try {
+      await s3().send(new HeadObjectCommand({ Bucket: env.s3.bucket, Key: key }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return stat(localPath(key)).then(
+    () => true,
+    () => false,
+  );
+}
+
 export async function deleteObject(key: string): Promise<void> {
   if (!isSafeKey(key)) return;
   if (env.storageDriver === "s3") {
@@ -146,7 +165,47 @@ export function sniffMedia(buf: Buffer): { ext: string; mime: string; kind: "ima
   if (ascii(0, "RIFF") && ascii(8, "WAVE")) return { ext: "wav", mime: "audio/wav", kind: "audio" };
   if (ascii(0, "OggS")) return { ext: "ogg", mime: "audio/ogg", kind: "audio" };
   if (ascii(0, "ID3") || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return { ext: "mp3", mime: "audio/mpeg", kind: "audio" };
-  if (at(0, [0x1a, 0x45, 0xdf, 0xa3])) return { ext: "webm", mime: "video/webm", kind: "video" };
-  if (ascii(4, "ftyp")) return { ext: "mp4", mime: "video/mp4", kind: "video" };
+  if (at(0, [0x1a, 0x45, 0xdf, 0xa3])) {
+    return webmIsAudioOnly(b) ? { ext: "weba", mime: "audio/webm", kind: "audio" } : { ext: "webm", mime: "video/webm", kind: "video" };
+  }
+  if (ascii(4, "ftyp")) {
+    return mp4IsAudioOnly(b) ? { ext: "m4a", mime: "audio/mp4", kind: "audio" } : { ext: "mp4", mime: "video/mp4", kind: "video" };
+  }
   return null;
+}
+
+/** WebM with an audio track and no video track (a phone recording). Tracks sit near the start. */
+function webmIsAudioOnly(b: Buffer): boolean {
+  const head = b.toString("latin1", 0, Math.min(b.length, 64 * 1024));
+  return /A_(OPUS|VORBIS|AAC|MPEG)/.test(head) && !/V_(VP8|VP9|AV1|MPEG|THEORA)/.test(head);
+}
+
+/**
+ * MP4 / M4A with only sound tracks (what iPhone Safari's MediaRecorder writes). Walks the
+ * top-level boxes to the moov box and reads its track handlers; anything unclear stays video.
+ */
+function mp4IsAudioOnly(b: Buffer): boolean {
+  if (b.toString("latin1", 8, 12) === "M4A ") return true;
+  let at = 0;
+  while (at + 8 <= b.length) {
+    let size = b.readUInt32BE(at);
+    const type = b.toString("latin1", at + 4, at + 8);
+    let header = 8;
+    if (size === 1) {
+      if (at + 16 > b.length) return false;
+      size = Number(b.readBigUInt64BE(at + 8));
+      header = 16;
+    } else if (size === 0) size = b.length - at;
+    if (size < header) return false;
+    if (type === "moov") {
+      const moov = b.subarray(at + header, Math.min(b.length, at + size));
+      const handlers = new Set<string>();
+      for (let i = moov.indexOf("hdlr"); i >= 0 && i + 16 <= moov.length; i = moov.indexOf("hdlr", i + 4)) {
+        handlers.add(moov.toString("latin1", i + 12, i + 16));
+      }
+      return handlers.has("soun") && !handlers.has("vide");
+    }
+    at += size;
+  }
+  return false;
 }

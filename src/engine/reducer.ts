@@ -10,6 +10,7 @@ import {
   type ScoreEvent,
   type Settings,
   type Setup,
+  type Vote,
 } from "./types";
 import { readingTimeMs } from "./reading";
 
@@ -27,6 +28,8 @@ export type Cue =
   | { cue: "earlyBuzz"; playerId: string }
   | { cue: "correct" }
   | { cue: "incorrect" }
+  | { cue: "steal" }
+  | { cue: "vote" }
   | { cue: "reveal" }
   | { cue: "roundTransition" }
   | { cue: "finalStart" }
@@ -62,6 +65,7 @@ export function initialState(setup: Setup): GameState {
     bannedNames: [],
     scoreEvents: [],
     buzzStats: {},
+    reactions: {},
     startingAt: null,
     audiencePicks: {},
     startedAt: null,
@@ -162,6 +166,9 @@ function addScore(s: GameState, entry: LogEntry, contestantId: string, delta: nu
   });
 }
 
+/** Read-aloud says the category and value first, and a voice is slower than reading. */
+export const READ_ALOUD_EXTRA_MS = 2_500;
+
 function clueInCurrentRound(s: GameState, clueId: string) {
   const found = findClue(s.board, clueId);
   if (!found || found.round !== s.roundIndex) return null;
@@ -178,7 +185,39 @@ function closeClue(s: GameState) {
   if (s.clue) s.used[s.clue.id] = true;
   s.clue = null;
   s.timer = null;
+  s.vote = null;
   s.phase = "board";
+}
+
+/** Seconds the other players get to vote, on top of the answer timer. */
+export const VOTE_MS = 10_000;
+
+function openVote(s: GameState, fx: Cue[], v: Omit<Vote, "votes">) {
+  s.vote = { ...v, votes: {} };
+  fx.push({ cue: "vote" });
+}
+
+/**
+ * Who may vote on an answer: every human player not on the contestant being judged. With nobody
+ * else in the game (one phone, or one team), the contestant judges themself.
+ */
+export function voters(s: GameState, v: Pick<Vote, "contestantId">): string[] {
+  const humans = activePlayers(s).filter((p) => !p.bot);
+  const others = humans.filter((p) => contestantOf(s, p.id) !== v.contestantId);
+  return (others.length ? others : humans.filter((p) => contestantOf(s, p.id) === v.contestantId)).map((p) => p.id);
+}
+
+/** Majority wins and a tie goes to the player; null when nobody voted. */
+export function voteOutcome(v: Vote): boolean | null {
+  const all = Object.values(v.votes);
+  if (!all.length) return null;
+  const yes = all.filter(Boolean).length;
+  return yes * 2 >= all.length;
+}
+
+/** Contestants who could still buzz on this clue. */
+function canStillBuzz(s: GameState, c: ActiveClue): string[] {
+  return contestantIds(s).filter((id) => s.settings.allowRebuzz || !c.attempted.includes(id));
 }
 
 function mergeSettings(cur: Settings, patch: Partial<Settings>): Settings {
@@ -296,6 +335,13 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!s.settings.allowRebuzz && c.attempted.includes(contestant)) return false;
       if (c.buzzes.some((b) => b.playerId === a.playerId)) return false;
       c.buzzes.push({ playerId: a.playerId, at });
+      if (c.openedAt !== null) {
+        const ms = Math.max(0, at - c.openedAt);
+        const r = ((s.reactions ??= {})[a.playerId] ??= { buzzes: 0, totalMs: 0, fastestMs: ms });
+        r.buzzes++;
+        r.totalMs += ms;
+        r.fastestMs = Math.min(r.fastestMs, ms);
+      }
       if (c.stage === "open") {
         c.stage = "answering";
         c.answering = a.playerId;
@@ -311,6 +357,9 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
             ? { startedAt: at, endsAt: at + scaled(s, s.settings.answerTimerSec * 1000), label: "answer" }
             : null;
         fx.push({ cue: "buzz", playerId: a.playerId });
+        if (s.settings.judging === "vote") {
+          openVote(s, fx, { kind: "clue", contestantId: contestant, playerId: a.playerId, endsAt: at + scaled(s, s.settings.answerTimerSec * 1000 + VOTE_MS) });
+        }
       }
       return true;
     }
@@ -350,6 +399,24 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
     }
 
     // ------------------------------------------------------------ lobby/mgmt
+    case "player/pick": {
+      if (!s.settings.autoHost || s.phase !== "board" || s.paused) return false;
+      const contestant = contestantOf(s, a.playerId);
+      if (!contestant || contestant !== s.controlId) return false;
+      return reduce(s, { ...entry, action: { type: "clue/open", clueId: a.clueId } }, fx);
+    }
+    case "player/ddWager": {
+      const c = s.clue;
+      if (!c?.dailyDouble || c.dailyDouble.wager !== null || s.paused) return false;
+      if (contestantOf(s, a.playerId) !== c.dailyDouble.contestantId) return false;
+      return reduce(s, { ...entry, action: { type: "dd/wager", amount: a.amount } }, fx);
+    }
+    case "player/vote": {
+      const v = s.vote;
+      if (!v || !voters(s, v).includes(a.playerId)) return false;
+      v.votes[a.playerId] = a.correct;
+      return true;
+    }
     case "settings/update": {
       const patch = { ...a.settings };
       if (s.phase !== "lobby") delete patch.mode;
@@ -498,7 +565,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         fx.push({ cue: "clueOpen" }, { cue: "think" });
         return true;
       }
-      if (s.settings.autoUnlock && !isDD) clue.autoUnlockAt = at + scaled(s, readingTimeMs(found.clue.text));
+      if ((s.settings.autoUnlock || s.settings.autoHost) && !isDD) clue.autoUnlockAt = at + scaled(s, readingTimeMs(found.clue.text) + (s.settings.readAloud ? READ_ALOUD_EXTRA_MS : 0));
       fx.push(isDD ? { cue: "dailyDouble" } : { cue: "clueOpen" });
       return true;
     }
@@ -548,7 +615,11 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       const contestant = a.contestantId ?? c.dailyDouble.contestantId;
       if (!contestant || !isContestant(s, contestant)) return false;
       if (!Number.isInteger(a.amount) || a.amount < 0 || a.amount > maxDailyDoubleWager(s, contestant)) return false;
+      const first = c.dailyDouble.wager === null;
       c.dailyDouble = { contestantId: contestant, wager: a.amount };
+      if (first && s.settings.judging === "vote") {
+        openVote(s, fx, { kind: "clue", contestantId: contestant, playerId: null, endsAt: at + scaled(s, readingTimeMs(findClue(s.board, c.id)?.clue.text ?? "") + s.settings.answerTimerSec * 1000 + VOTE_MS) });
+      }
       return true;
     }
     case "clue/judge": {
@@ -558,6 +629,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         const { contestantId, wager } = c.dailyDouble;
         if (wager === null || !contestantId) return false;
         addScore(s, entry, contestantId, a.correct ? wager : -wager, a.correct ? "dd-correct" : "dd-incorrect", c.id);
+        s.vote = null;
         c.stage = "revealed";
         s.controlId = contestantId;
         s.timer = null;
@@ -568,6 +640,8 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!playerId) return false;
       const contestant = contestantOf(s, playerId);
       if (!contestant) return false;
+      const voted = s.vote?.kind === "clue";
+      s.vote = null;
       if (a.correct) {
         addScore(s, entry, contestant, c.value, "correct", c.id);
         c.stage = "revealed";
@@ -579,11 +653,23 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         addScore(s, entry, contestant, -c.value, "incorrect", c.id);
         if (!c.attempted.includes(contestant)) c.attempted.push(contestant);
         c.answering = null;
+        fx.push({ cue: "incorrect" });
+        // Voters have seen the answer, so with vote judging a wrong answer ends the clue.
+        if (voted) {
+          c.stage = "revealed";
+          s.timer = null;
+          fx.push({ cue: "reveal" });
+          return true;
+        }
         c.stage = "open";
         c.buzzes = [];
         c.openedAt = at;
         s.timer = null;
-        fx.push({ cue: "incorrect" });
+        if (s.settings.stealSec > 0 && canStillBuzz(s, c).length > 0) {
+          c.steal = true;
+          s.timer = { startedAt: at, endsAt: at + scaled(s, s.settings.stealSec * 1000), label: "steal" };
+          fx.push({ cue: "steal" });
+        }
       }
       return true;
     }
@@ -591,6 +677,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       const c = s.clue;
       if (!c || c.stage === "revealed") return false;
       c.stage = "revealed";
+      s.vote = null;
       c.answering = null;
       c.autoUnlockAt = null;
       if (c.allPlay) c.allPlay.stage = "judging";
@@ -603,6 +690,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       const c = s.clue;
       if (!c) return false;
       c.stage = "revealed";
+      s.vote = null;
       c.answering = null;
       c.nobody = true;
       c.autoUnlockAt = null;
@@ -694,6 +782,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       const advancing = a.index > s.roundIndex || s.phase === "final" || s.phase === "finished";
       s.roundIndex = a.index;
       s.phase = "board";
+      s.vote = null;
       s.onBreak = false;
       s.clue = null;
       s.final = null;
@@ -739,6 +828,9 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       f.wall = false;
       f.revealed[a.contestantId] = { ...(own(f.revealed, a.contestantId) ?? { judged: null, wager: false }), answer: true };
       fx.push({ cue: "finalReveal" });
+      if (s.settings.judging === "vote" && f.revealed[a.contestantId].judged === null) {
+        openVote(s, fx, { kind: "final", contestantId: a.contestantId, playerId: null, endsAt: at + scaled(s, VOTE_MS + 2000) });
+      }
       return true;
     }
     case "final/revealAll": {
@@ -757,6 +849,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       const r = f && own(f.revealed, a.contestantId);
       if (!f || f.stage !== "reveal" || !r?.answer || r.wager) return false;
       r.judged = a.correct;
+      if (s.vote?.contestantId === a.contestantId) s.vote = null;
       fx.push({ cue: a.correct ? "correct" : "incorrect" });
       return true;
     }
@@ -791,6 +884,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       s.phase = "finished";
       s.onBreak = false;
       s.finishedAt = at;
+      s.vote = null;
       s.timer = null;
       s.clue = null;
       s.screen = "none";
@@ -811,6 +905,7 @@ function startFinal(s: GameState, fx: Cue[]): boolean {
   s.phase = "final";
   s.onBreak = false;
   s.clue = null;
+  s.vote = null;
   s.timer = null;
   s.final = {
     stage: "category",

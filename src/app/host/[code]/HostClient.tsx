@@ -9,6 +9,7 @@ import { useClueFont } from "@/client/warmFont";
 import type { GameView } from "@/engine/views";
 import type { FxEvent, HostIntent, PresenceView } from "@/shared/protocol";
 import { ConnBanner, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
+import { BoardCheckNotice } from "@/components/builder/BoardCheckNotice";
 import { MainPane } from "./main";
 import { usePrivacyMode } from "./Peek";
 
@@ -30,6 +31,8 @@ export interface HostCtx {
   gameId: string;
   role: string;
   toast: (msg: string) => void;
+  /** Open one of the side sheets (Devices, Settings…). */
+  openPanel: (p: Exclude<Panel, null>) => void;
   /** Answers stay hidden on this device until the host holds to peek. */
   privacy: boolean;
   setPrivacy: (on: boolean) => void;
@@ -59,7 +62,18 @@ export function useHost(): HostCtx {
 
 export type Panel = "players" | "display" | "sound" | "settings" | "history" | "speed" | "devices" | null;
 
-export default function HostClient({ code, gameId, role }: { code: string; gameId: string; role: string }) {
+export default function HostClient({
+  code,
+  gameId,
+  role,
+  boardCheck,
+}: {
+  code: string;
+  gameId: string;
+  role: string;
+  /** Board check problems, worked out when the page loaded in the lobby. */
+  boardCheck?: { problems: string[]; boardId: string | null };
+}) {
   // Game sounds normally come from the big screen. When no display is connected (testing, or
   // a small game around one laptop) this device plays them instead, unless turned off here.
   const live = useRef<{ view: GameView | null; presence: PresenceView | null }>({ view: null, presence: null });
@@ -139,7 +153,7 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
     );
   }
 
-  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast, privacy, setPrivacy, online: status === "online", diag };
+  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast, openPanel: setPanel, privacy, setPrivacy, online: status === "online", diag };
   const scorekeeper = role === "SCOREKEEPER";
   const manyScores = contestants(view).length > SCORES_ONE_COLUMN;
 
@@ -168,6 +182,14 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
         {mobileTab === "game" && <ScoreStrip onOpen={() => setMobileTab("scores")} />}
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <section className={`min-h-0 flex-1 overflow-y-auto p-3 ${mobileTab === "game" ? "" : "max-md:hidden"}`}>
+            {view.phase === "lobby" && boardCheck && (
+              <BoardCheckNotice
+                className="mb-3"
+                problems={boardCheck.problems}
+                boardId={boardCheck.boardId}
+                note="This game already has its copy of the board: fixes apply to the next game you start from it."
+              />
+            )}
             <MainPane />
           </section>
           {/* A big room on a wide screen gets two columns of scores, so nobody is below the fold. */}

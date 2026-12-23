@@ -31,6 +31,15 @@ export interface FinalRow extends ResultContestant {
   hasDrawing: boolean;
 }
 
+export interface SpeedRow {
+  id: string;
+  name: string;
+  buzzes: number;
+  wins: number;
+  fastestMs: number;
+  averageMs: number;
+}
+
 export interface GameResults {
   state: GameState;
   contestants: ResultContestant[];
@@ -39,6 +48,8 @@ export interface GameResults {
   adjustments: Record<string, number>;
   final: { category: string; text: string; answer: string; rows: FinalRow[] } | null;
   events: ScoreEvent[];
+  /** Buzzer speed per player, fastest average first. */
+  speed: SpeedRow[];
 }
 
 /** Everyone who could have scored: teams in team mode, otherwise every player who joined (even if later removed but scored). */
@@ -106,7 +117,19 @@ export function buildResults(setup: Setup, log: LogEntry[]): GameResults {
     };
   }
 
-  return { state, contestants, standings: rankStandings(contestants, state.scores), clueRows, adjustments, final, events: state.scoreEvents };
+  const speed: SpeedRow[] = Object.entries(state.reactions ?? {})
+    .filter(([id, r]) => r.buzzes > 0 && state.players[id])
+    .map(([id, r]) => ({
+      id,
+      name: state.players[id].name,
+      buzzes: r.buzzes,
+      wins: state.buzzStats[id]?.wins ?? 0,
+      fastestMs: r.fastestMs,
+      averageMs: Math.round(r.totalMs / r.buzzes),
+    }))
+    .sort((a, b) => a.averageMs - b.averageMs);
+
+  return { state, contestants, standings: rankStandings(contestants, state.scores), clueRows, adjustments, final, events: state.scoreEvents, speed };
 }
 
 function csvCell(v: unknown): string {

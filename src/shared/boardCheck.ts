@@ -1,4 +1,5 @@
-import { isPlayable, type BoardContent } from "./board";
+import { isPlayable, type BoardContent, type Media } from "./board";
+import { normalizeAnswer } from "./answerMatch";
 
 export interface BoardIssue {
   /** "error": there is nothing to play. "warn": worth a look before game night. */
@@ -10,12 +11,46 @@ export interface BoardIssue {
 
 const has = (s: string | null | undefined) => !!s && s.trim().length > 0;
 
+/** Uploaded media on the board (`/media/<key>` URLs). Pasted outside links are not checked. */
+export function uploadedMedia(content: BoardContent): string[] {
+  const urls = new Set<string>();
+  const add = (m: Media | null | undefined) => {
+    if (m?.url.startsWith("/media/")) urls.add(m.url);
+  };
+  for (const round of content.rounds) {
+    for (const cat of round.categories) {
+      for (const q of cat.clues) {
+        add(q.media);
+        add(q.answerMedia);
+      }
+    }
+  }
+  add(content.final?.media);
+  add(content.final?.answerMedia);
+  return [...urls];
+}
+
+const MEDIA_WORD: Record<Media["type"], string> = { image: "picture", audio: "sound clip", video: "video", youtube: "video" };
+
 /**
  * Things worth fixing before game night, in board order. Blank cells are legal (they show
  * as empty on the board), so everything except "no clues at all" is a warning.
+ * `missingMedia` lists uploaded media URLs the caller found to be gone.
  */
-export function checkBoard(content: BoardContent): BoardIssue[] {
+export function checkBoard(content: BoardContent, opts: { missingMedia?: ReadonlySet<string> } = {}): BoardIssue[] {
   const out: BoardIssue[] = [];
+  const lost = (m: Media | null | undefined, what: string, at: BoardIssue["at"]) => {
+    if (m && opts.missingMedia?.has(m.url)) out.push({ level: "warn", message: `${what} ${MEDIA_WORD[m.type]} is missing. Upload it again.`, at });
+  };
+  /** Normalized answer -> where it was first used. */
+  const answers = new Map<string, string>();
+  const dupe = (answer: string, where: string, at: BoardIssue["at"]) => {
+    const key = normalizeAnswer(answer);
+    if (!key) return;
+    const first = answers.get(key);
+    if (first) out.push({ level: "warn", message: `${where} has the same answer as ${first} ("${answer.trim()}").`, at });
+    else answers.set(key, where);
+  };
   let playable = 0;
   content.rounds.forEach((round, tab) => {
     const label = round.name || `Round ${tab + 1}`;
@@ -34,11 +69,19 @@ export function checkBoard(content: BoardContent): BoardIssue[] {
         return;
       }
       if (!has(cat.name)) out.push({ level: "warn", message: `${label}: column ${c + 1} has clues but no category name.`, at: { tab, c, field: "name" } });
+      // One line per short category, not one per blank cell.
+      const blank = cat.clues.flatMap((q, r) => (!isPlayable(q) && !has(q.answer) ? [r] : []));
+      if (blank.length) {
+        const which = blank.map((r) => `$${round.values[r] ?? "?"}`).join(", ");
+        out.push({ level: "warn", message: `${label}: ${name} has ${cat.clues.length - blank.length} of ${cat.clues.length} clues (blank: ${which}).`, at: { tab, c, r: blank[0], field: "clue" } });
+      }
       cat.clues.forEach((q, r) => {
         const where = `${label}: ${name} for $${round.values[r] ?? "?"}`;
         if (!isPlayable(q) && has(q.answer)) out.push({ level: "warn", message: `${where} has an answer but no clue.`, at: { tab, c, r, field: "clue" } });
-        else if (!isPlayable(q)) out.push({ level: "warn", message: `${where} is blank.`, at: { tab, c, r, field: "clue" } });
-        else if (!has(q.answer) && !q.answerMedia) out.push({ level: "warn", message: `${where} has no answer for the host.`, at: { tab, c, r, field: "answer" } });
+        else if (isPlayable(q) && !has(q.answer) && !q.answerMedia) out.push({ level: "warn", message: `${where} has no answer for the host.`, at: { tab, c, r, field: "answer" } });
+        lost(q.media, `${where}: the`, { tab, c, r, field: "clue" });
+        lost(q.answerMedia, `${where}: the answer`, { tab, c, r, field: "answer" });
+        if (isPlayable(q)) dupe(q.answer, where, { tab, c, r, field: "answer" });
       });
     });
     const dd = round.categories.reduce((n, c) => n + c.clues.filter((q) => q.dailyDouble && !isPlayable(q)).length, 0);
@@ -52,8 +95,20 @@ export function checkBoard(content: BoardContent): BoardIssue[] {
       if (!has(f.text) && !f.media) out.push({ level: "warn", message: "The final round has no clue.", at: { tab: "final" } });
       if (!has(f.category)) out.push({ level: "warn", message: "The final round has no category (players see it while they wager).", at: { tab: "final" } });
       if (!has(f.answer) && !f.answerMedia) out.push({ level: "warn", message: "The final round has no answer for the host.", at: { tab: "final" } });
+      lost(f.media, "The final round's", { tab: "final" });
+      lost(f.answerMedia, "The final round's answer", { tab: "final" });
+      dupe(f.answer, "The final round", { tab: "final" });
     }
   }
   if (!playable) out.unshift({ level: "error", message: "There are no clues on this board yet, so there is nothing to play.", at: { tab: content.rounds.length ? 0 : "final" } });
   return out;
+}
+
+/** Issue messages for stored board content, for "before you start" notices. Unreadable content gives none. */
+export function boardProblems(content: unknown, opts: { missingMedia?: ReadonlySet<string> } = {}): string[] {
+  try {
+    return checkBoard(content as BoardContent, opts).map((i) => i.message);
+  } catch {
+    return [];
+  }
 }

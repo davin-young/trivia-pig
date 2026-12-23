@@ -24,7 +24,7 @@ export async function POST(req: Request) {
   if (file.size > env.maxUploadBytes) return err(`File too large (max ${Math.round(env.maxUploadBytes / 1048576)} MB)`, 413);
   const buf = Buffer.from(await file.arrayBuffer());
   const kind = sniffMedia(buf);
-  if (!kind) return err("Unsupported file type. Use PNG, JPEG, GIF, WebP, MP3, OGG, WAV, MP4 or WebM.");
+  if (!kind) return err("Unsupported file type. Use PNG, JPEG, GIF, WebP, MP3, M4A, OGG, WAV, MP4 or WebM.");
 
   const key = `${user.id}/${nanoid(16)}.${kind.ext}`;
   await putObject(key, buf, kind.mime);
