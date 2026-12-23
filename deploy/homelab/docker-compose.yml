@@ -103,7 +103,7 @@ services:
 
   db:
     <<: *defaults
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: trivia
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -111,23 +111,49 @@ services:
       # Emoji in names, reactions and awards need UTF-8 (this is the image default; stated so it cannot drift).
       POSTGRES_INITDB_ARGS: "--encoding=UTF8"
     volumes:
-      - ./data/postgres:/var/lib/postgresql/data
+      # Postgres 19 has a folder of its own. An install that ran Postgres 17 keeps that data in
+      # ./data/postgres, untouched: db-carry-over dumps it and the first start here loads the dump.
+      - ./data/postgres19:/var/lib/postgresql
+      - ./data/pg-upgrade:/upgrade:ro
+      - ./scripts/pg-restore-on-init.sh:/docker-entrypoint-initdb.d/10-carry-over.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U trivia -d trivia"]
+      # Over TCP: while the data folder is being set up (and a dump loaded) Postgres only
+      # listens on its socket, and the app must not be let in until that is done.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U trivia -d trivia"]
       interval: 5s
       timeout: 3s
       retries: 20
-      start_period: 20s
+      start_period: 120s
+    depends_on:
+      db-carry-over:
+        condition: service_completed_successfully
     # Let Postgres finish a clean shutdown (avoids crash recovery on the next boot).
     stop_grace_period: 60s
     shm_size: 128mb
     networks: [internal]
 
+  # One-off, each time the stack comes up: if this install has Postgres 17 data and Postgres 19
+  # has none yet, dump the old database for Postgres 19 to load. See scripts/pg-carry-over.sh.
+  db-carry-over:
+    <<: *defaults
+    restart: "no"
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh", "/scripts/pg-carry-over.sh"]
+    environment:
+      PGDATABASE: trivia
+      PGUSER: trivia
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./data/postgres:/old
+      - ./data/postgres19:/new:ro
+      - ./data/pg-upgrade:/upgrade
+    network_mode: none
+
   # Nightly pg_dump + uploads archive into ./data/backups, verified and rotated.
   # See scripts/backup.sh. Restore with scripts/restore.sh.
   backup:
     <<: *defaults
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     entrypoint: ["/bin/sh", "/scripts/backup.sh"]
     environment:
       PGHOST: db
@@ -205,6 +231,7 @@ services:
   keycloak-db:
     <<: *defaults
     profiles: [keycloak]
+    # Still Postgres 17: Keycloak's database moves to a newer Postgres on Keycloak's own schedule.
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: keycloak
