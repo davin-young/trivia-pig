@@ -212,6 +212,29 @@ Run these from `deploy/homelab`.
 Everything persistent lives in `./data/`. For off-site safety, copy `./data/backups` and `.env`
 somewhere else (another machine, a NAS, or cloud storage) with whatever tool you already use.
 
+### Postgres 19
+
+The database runs Postgres 19, which keeps its data in `data/postgres19`. An install that ran
+Postgres 17 (data in `data/postgres`) is carried over by itself the first time the stack comes
+up on the new compose file, by the automatic deploy or by `docker compose up -d`:
+
+1. `db-carry-over` starts the old data with Postgres 17, reachable by nobody else, and dumps it
+   to `data/pg-upgrade/trivia-from-17.dump`.
+2. Postgres 19 sets up its own folder and loads the dump. The app is let in only once that is done.
+
+The app is without its database for the time this takes (seconds for a database of a few MB);
+games in memory carry on and are saved when it is back. `data/postgres` is only read, never
+changed. Once you are happy, delete it and `data/pg-upgrade`.
+
+To go back: in `docker-compose.yml` give `db` and `backup` the `postgres:17-alpine` image again and
+mount `./data/postgres:/var/lib/postgresql/data` for `db`, then `docker compose up -d`. Anything
+saved since the move is in `data/postgres19` only.
+
+If `db` does not come up healthy, `docker compose logs db-carry-over db` says why. A load that
+fails empties the new folder and tries again: the database never comes up empty.
+
+Keycloak's own database (`keycloak-db`) stays on Postgres 17.
+
 ### Behind your own reverse proxy instead (nginx / Traefik / NPM)
 The only requirement is WebSocket upgrade on `/socket.io/`, plus long timeouts:
 ```nginx

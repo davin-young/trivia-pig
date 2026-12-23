@@ -1,5 +1,5 @@
 #!/bin/sh
-# Backup loop for the "backup" service (runs inside postgres:17-alpine).
+# Backup loop for the "backup" service (runs inside the same Postgres image as the database).
 #
 # Once at start (if the newest backup is older than 20 hours) and then every day at
 # BACKUP_HOUR, it writes into /backups:

@@ -112,6 +112,9 @@ if docker compose up -d --wait app; then
   rm -f .deploy-pending .deploy-failed
   version="$(docker compose exec -T app node -e "fetch('http://127.0.0.1:3000/readyz').then(r=>r.json()).then(j=>console.log(j.version)).catch(()=>console.log('?'))" 2>/dev/null || echo '?')"
   log "app is healthy (version $version)"
+  # The backup job runs the database's own image (its pg_dump must not be older than the
+  # server): when the compose file moves the database on, the job moves with it.
+  docker compose up -d backup >/dev/null 2>&1 || log "WARNING: could not bring the backup job up to date; run: docker compose up -d backup"
   ./scripts/notify.sh "Trivia Pig updated" "Version $version is live." normal >/dev/null 2>&1 || true
   docker image prune -f >/dev/null
   exit 0
