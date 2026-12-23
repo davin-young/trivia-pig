@@ -16,7 +16,9 @@ import { bodyLimitFor, capRequestBody } from "@/server/bodyLimit";
 import { CLIENT_IP_HEADER, resolveClientIp } from "@/server/rateLimit";
 import { prisma } from "@/server/db";
 import { checkDbEncoding, dbReady, startJanitor, startWatchdog, waitForDb, withTimeout } from "@/server/ops";
-import { flushLog, logEvent } from "@/server/log";
+import { flushLog, holdLogWhile, logEvent } from "@/server/log";
+import { StaticBrotli } from "@/server/staticBrotli";
+import { watchEventLoop } from "@/server/metrics";
 
 const dev = process.env.NODE_ENV !== "production";
 const port = env.port;
@@ -34,6 +36,8 @@ async function main() {
   }
   void checkDbEncoding();
 
+  // Only a built app has files that never change; in development they are rebuilt as you type.
+  const staticBrotli = dev ? null : new StaticBrotli();
   const app = next({ dev, hostname, port });
   const handle = app.getRequestHandler();
   await app.prepare();
@@ -58,13 +62,17 @@ async function main() {
     // Route handlers key their rate limits on this header; the client's own copy never survives.
     req.headers[CLIENT_IP_HEADER] = resolveClientIp(req.headers, req.socket.remoteAddress, env.trustProxy);
     if (!capRequestBody(req, res, bodyLimitFor(path, env.maxUploadBytes))) return;
-    handle(req, res).catch((err) => {
-      // The method and URL come from the client: strip line breaks so a request cannot forge log lines.
-      const clean = (v: string | undefined) => String(v).replace(/[\r\n]/g, "");
-      console.error("[http] %s %s", clean(req.method), clean(req.url), err);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    });
+    const toNext = () =>
+      handle(req, res).catch((err) => {
+        // The method and URL come from the client: strip line breaks so a request cannot forge log lines.
+        const clean = (v: string | undefined) => String(v).replace(/[\r\n]/g, "");
+        console.error("[http] %s %s", clean(req.method), clean(req.url), err);
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
+    // The app's own scripts and styles go out packed with brotli (smaller than Next's gzip).
+    if (staticBrotli?.serve(req, res, path, () => void toNext())) return;
+    void toNext();
   });
   // Cloudflare / reverse proxies reuse idle connections; outlive their keep-alive.
   httpServer.keepAliveTimeout = 75_000;
@@ -88,16 +96,24 @@ async function main() {
   httpServer.listen(port, hostname, () => {
     console.log(`> Jeppidy ${version} ready on http://${hostname === "0.0.0.0" ? "localhost" : hostname}:${port} (${dev ? "dev" : "production"})`);
     logEvent("server.start", { version, logDir: process.env.LOG_DIR || undefined });
+    // Pack the static files now, in the background, so the first phone does not wait for it.
+    void staticBrotli?.warm().then((files) => logEvent("static.brotli", { files }));
   });
 
   startJanitor();
+  watchEventLoop();
+  // Nothing is written to the event log while a buzzer race is on: lines wait and go out after it.
+  holdLogWhile(() => getManager().racing());
   const stopWatchdog = dev ? () => {} : startWatchdog();
 
   const shutdown = async (reason: string, code: number) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n${reason}: saving games and shutting down...`);
+    // From here nothing waits: whatever is logged should be on disk before the process goes.
+    holdLogWhile(null);
     logEvent("server.stop", { reason, version, ...getManager().stats() });
+    void flushLog();
     // Never hang forever: Docker sends SIGKILL after its grace period anyway.
     const force = setTimeout(() => {
       console.error("Shutdown timed out; exiting.");

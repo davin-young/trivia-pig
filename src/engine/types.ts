@@ -23,6 +23,12 @@ export const settingsSchema = z.object({
   stealSec: z.number().int().min(0).max(30).default(6),
   /** Compensate for each phone's network latency so the first *press* wins, not the first packet. */
   fairBuzz: z.boolean().default(true),
+  /**
+   * With fairBuzz: the longest the server holds the first press, in ms, in case an earlier one is
+   * still on its way from a slower phone. Usually it is decided much sooner (as soon as every
+   * other phone has been heard from). Longer is fairer to a phone on a bad link and slower for everyone.
+   */
+  buzzMaxWaitMs: z.number().int().min(0).max(300).default(150),
   /** Open the buzzers automatically once the clue has had time to be read aloud. */
   autoUnlock: z.boolean().default(false),
   /** Everyone answers: every clue opens for all players to write an answer, with no buzzer race. */
@@ -36,6 +42,10 @@ export const settingsSchema = z.object({
   dailyDoublesSingle: z.number().int().min(0).max(5).default(1),
   dailyDoublesDouble: z.number().int().min(0).max(5).default(2),
   finalTimerSec: z.number().int().min(10).max(300).default(30),
+  /** Final: everyone plays, whatever their score. Off: only contestants with a positive score. */
+  finalEveryone: z.boolean().default(true),
+  /** Final: a wager can be any amount. Off: no more than the contestant's score. */
+  finalAnyWager: z.boolean().default(true),
   multiColor: z.boolean().default(true),
   /** The first player to join can start the game from their phone. Off unless the host turns it on. */
   vipStart: z.boolean().default(false),
@@ -67,6 +77,8 @@ export const settingsSchema = z.object({
   judging: z.enum(["host", "vote"]).default("host"),
   /** Streamer mode: keep the room code and QR off the big screen. */
   hideCode: z.boolean().default(false),
+  /** Keep the join QR code on the big screen while the game is played (bottom left). Off: it goes away when the game starts. */
+  joinQrInGame: z.boolean().default(false),
   sound: z
     .object({
       master: z.number().min(0).max(1).default(0.8),
@@ -95,6 +107,16 @@ export const settingsPatchSchema = z.object({
   ...withoutDefaults(settingsSchema.shape),
   sound: z.object(withoutDefaults(settingsSchema.shape.sound.unwrap().shape)).optional(),
 });
+
+/**
+ * The settings of a saved game. A game saved before a rule became a setting keeps the rule it
+ * was played under, so its log replays to the same result: the Final was for positive scores
+ * only, with wagers up to the score.
+ */
+export function storedSettings(raw: unknown): Settings {
+  const saved = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return settingsSchema.parse({ finalEveryone: false, finalAnyWager: false, ...saved });
+}
 
 export interface Setup {
   board: BoardContent;
@@ -209,7 +231,7 @@ export type FinalStage = "category" | "clue" | "writing" | "closed" | "reveal" |
 
 export interface FinalState {
   stage: FinalStage;
-  /** Contestants eligible to play Final (score > 0 at start, or everyone if nobody qualifies). */
+  /** Contestants playing the Final: everyone, or with the finalEveryone setting off only those with a positive score. */
   eligible: string[];
   wagers: Record<string, number>;
   answers: Record<string, Drawing>;
@@ -221,12 +243,21 @@ export interface FinalState {
   /** Per-contestant reveal progress. */
   revealed: Record<string, { answer: boolean; judged: boolean | null; wager: boolean }>;
   current: string | null;
+  /** Every answer is on the big screen at once. Off: one contestant at a time (`current`). */
+  wall: boolean;
+  /** The host put the correct response on the big screen (possible once answers are closed). */
+  answerShown: boolean;
 }
 
 export type Screen = "none" | "blank" | "brb" | "scores";
 
 export interface GameState {
   phase: "lobby" | "board" | "clue" | "final" | "finished";
+  /**
+   * A break in the middle of the game: every screen goes back to the lobby (lobby games, the
+   * way in, everyone's score) until the host carries on. Only between clues.
+   */
+  onBreak: boolean;
   settings: Settings;
   board: BoardContent;
   roundIndex: number;
@@ -273,7 +304,8 @@ export type GameAction =
   | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean }
   | { type: "player/signature"; playerId: string; signature: Drawing | null; avatar?: Drawing | null }
   | { type: "player/cheer"; playerId: string; contestantId: string | null }
-  | { type: "player/buzz"; playerId: string }
+  /** `early`: the press was made before the buzzers opened and only arrived after (the phone stamps its presses). */
+  | { type: "player/buzz"; playerId: string; early?: boolean }
   | { type: "player/finalWager"; playerId: string; amount: number }
   | { type: "player/finalAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
   | { type: "player/allPlayAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
@@ -332,9 +364,13 @@ export type GameAction =
   | { type: "final/startTimer" }
   | { type: "final/close" }
   | { type: "final/reveal"; contestantId: string }
+  /** Put every answer on the big screen at once (the quick way through a big room). */
+  | { type: "final/revealAll" }
   | { type: "final/judge"; contestantId: string; correct: boolean }
   | { type: "final/showWager"; contestantId: string }
   | { type: "final/hostWager"; contestantId: string; amount: number }
+  | { type: "final/showAnswer"; show: boolean }
+  | { type: "break/set"; on: boolean }
   | { type: "game/end" }
   | { type: "board/resetUsed" };
 

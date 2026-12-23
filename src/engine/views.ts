@@ -1,5 +1,5 @@
 import { gameNow } from "@/shared/clock";
-import { findClue, isPlayable, type BoardContent, type Media } from "@/shared/board";
+import { findClue, isPlayable, type Media } from "@/shared/board";
 import type { Drawing } from "@/shared/strokes";
 import type { BoardTheme } from "@/shared/theme";
 import { describeAction } from "./history";
@@ -109,6 +109,10 @@ export interface FinalView {
   order: string[];
   current: string | null;
   revealed: Record<string, { answer: boolean; judged: boolean | null; wager: boolean }>;
+  /** Every revealed answer is on the big screen at once; off, only `current`. */
+  wall: boolean;
+  /** The host put the correct response on the big screen. */
+  answerShown: boolean;
   /** who has locked in a wager / an answer (no values) */
   hasWager: Record<string, boolean>;
   hasAnswer: Record<string, boolean>;
@@ -139,6 +143,8 @@ export interface GameView {
   /** The board's colours and lettering, or null for the classic look. */
   theme: BoardTheme | null;
   phase: GameState["phase"];
+  /** A break mid-game: every screen shows the lobby (games, the way in, scores) until the host carries on. */
+  onBreak: boolean;
   settings: Settings;
   rounds: { name: string; kind: "single" | "double" }[];
   roundIndex: number;
@@ -190,10 +196,10 @@ export interface GameView {
   vote: VoteView | null;
   /** host audience only */
   host?: {
+    /** The last 300 steps. Empty unless the host screen has the history open (it is only sent then). */
     history: HistoryItemView[];
     dailyDoubles: Record<number, string[]>;
     bannedNames: string[];
-    fullBoard: BoardContent;
   };
 }
 
@@ -250,7 +256,9 @@ export function buildView(
       answer: isHost || revealed ? (found?.clue.answer ?? "") : null,
       answerMedia: isHost || revealed ? (found?.clue.answerMedia ?? null) : null,
       answering: c.answering,
-      buzzes: c.buzzes,
+      // A phone shows who got in, by how much, and where its own press came. The rest of the
+      // order is for the host and the big screen: a dozen late thumbs are not sent to every phone.
+      buzzes: ctx.audience === "player" ? c.buzzes.filter((b, i) => i < 2 || b.playerId === ctx.playerId) : c.buzzes,
       openedAt: c.openedAt,
       attempted: c.attempted,
       dailyDouble: c.dailyDouble
@@ -288,7 +296,7 @@ export function buildView(
     const fc = s.board.final;
     const textVisible = isHost || f.stage !== "category";
     const anyCorrectShown = Object.values(f.revealed).some((r) => r.judged === true);
-    const answerVisible = isHost || f.stage === "done" || anyCorrectShown;
+    const answerVisible = isHost || f.stage === "done" || anyCorrectShown || f.answerShown;
     const answers: Record<string, Drawing> = {};
     const typed: Record<string, string> = {};
     const wagers: Record<string, number> = {};
@@ -311,6 +319,8 @@ export function buildView(
       order: f.order,
       current: f.current,
       revealed: f.revealed,
+      wall: !!f.wall,
+      answerShown: f.answerShown,
       hasWager: Object.fromEntries(f.eligible.map((id) => [id, f.wagers[id] !== undefined])),
       hasAnswer: Object.fromEntries(f.eligible.map((id) => [id, !!f.answers[id] || !!f.typed[id]])),
       answers,
@@ -353,6 +363,7 @@ export function buildView(
     title: ctx.title,
     theme: s.board.theme ?? null,
     phase: s.phase,
+    onBreak: s.onBreak,
     settings: s.settings,
     rounds: s.board.rounds.map((r) => ({ name: r.name, kind: r.kind })),
     roundIndex: s.roundIndex,
@@ -446,7 +457,6 @@ export function buildView(
       })),
       dailyDoubles: s.dailyDoubles,
       bannedNames: s.bannedNames,
-      fullBoard: s.board,
     };
   }
 

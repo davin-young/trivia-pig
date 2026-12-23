@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUZZ_WINDOW_MS, MAX_COMPENSATION_MS, RttTracker, orderBuzzes, pressedAt } from "./buzzQueue";
+import { BUZZ_WINDOW_MS, MAX_COMPENSATION_MS, NetStats, RttTracker, orderBuzzes, pressedAt } from "./buzzQueue";
 
 describe("latency-fair buzz ordering", () => {
   it("a slow connection that pressed first beats a fast one that arrived first", () => {
@@ -56,3 +56,34 @@ describe("latency-fair buzz ordering", () => {
     expect(ordered.map((b) => b.playerId)).toEqual(["honest", "cheat"]);
   });
 });
+
+describe("how a phone's 'still not pressed' messages came in", () => {
+  it("is counted, with the longest silence and how long they took, and starts over for each race", () => {
+    const net = new NetStats();
+    for (let i = 0; i < 3; i++) net.probe(1000 - 20, 1000, 990);
+    expect(net.synced).toBe(true);
+    net.heard(2000, 1996);
+    net.heard(2012, 2003);
+    net.heard(2060, 2040);
+    expect(net.beats.n).toBe(3);
+    expect(net.beats.gap).toBe(48);
+    expect(net.beats.lagMin).toBeLessThan(net.beats.lagMax);
+    expect(net.beats.lagMax - net.beats.lagMin).toBe(16);
+    net.resetBeats();
+    expect(net.beats).toMatchObject({ n: 0, gap: 0 });
+    // A clock read a touch off on a quick link: the stamps land a hair after the arrivals, and that is what is said.
+    const quick = new NetStats();
+    for (let i = 0; i < 3; i++) quick.probe(1000 - 2, 1000, 1004);
+    quick.heard(2000, 2008);
+    quick.heard(2012, 2021);
+    expect(quick.beats.lagMax).toBeLessThan(0);
+    expect(quick.beats.lagMin).toBeLessThan(quick.beats.lagMax);
+    // A phone whose clock is not known is still counted; only how long its messages took is not.
+    const blind = new NetStats();
+    blind.heard(10, 5);
+    blind.heard(40, 30);
+    expect(blind.beats).toMatchObject({ n: 2, gap: 30 });
+    expect(Number.isFinite(blind.beats.lagMin) || Number.isFinite(blind.beats.lagMax)).toBe(false);
+  });
+});
+

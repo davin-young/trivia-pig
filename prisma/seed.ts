@@ -1,5 +1,5 @@
 /**
- * Seeds a demo host account and the "Kava & Kratom" board.
+ * Seeds a demo host account and the "Pig Trivia" demo board.
  *   npm run db:seed
  * Login: demo@example.com / demo1234 in development. In production (the Docker image) the
  * password is SEED_PASSWORD, or a random one printed once in the log line below.

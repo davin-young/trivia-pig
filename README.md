@@ -93,10 +93,24 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
 - **Server-authoritative game engine.** It's pure, tested, and event-sourced, so the host can
   **undo any step** (not just the last) and redo it. State persists to Postgres, so a refresh or
   dropped connection resumes exactly where you were.
-- **Fair buzzers.** The server measures each phone's network round-trip time and orders buzzes by
-  when the button was *pressed*, so the best Wi-Fi doesn't win (toggle in Settings). An optional
-  early-buzz lockout penalizes buzzing before the host unlocks, and a setting controls whether
-  wrong answerers can buzz again.
+- **Fair buzzers.** Buzzes are ordered by when the button was *pressed*, so the best Wi-Fi doesn't
+  win (toggle in Settings). Each phone reads the server's clock and stamps its press; the server
+  believes the stamp only as far as that phone's measured link allows. Every screen lights
+  "buzzers open" at the same agreed instant on its own clock, the host's included. The server says
+  who got in as soon as no slower phone can still turn up with an earlier press, and never later
+  than a limit the host sets. An optional early-buzz lockout penalizes buzzing before the host
+  unlocks, and a setting controls whether wrong answerers can buzz again. How it works, and how
+  it is measured: [`docs/BUZZER.md`](docs/BUZZER.md).
+- **Small on the wire.** After the first state, a screen is sent only what changed: a buzz is a
+  couple of hundred bytes to each phone, where it used to be the whole game.
+- **Measured.** A **Speed** panel on the host screen shows each phone's link, how long deciding a
+  buzz took and what every message costs in bytes. Admins get the same figures for the whole
+  server at `/api/admin/metrics`.
+- **No timing the host.** When the host opens the buzzers they open a random 0.3 to 1 second later,
+  so players have to react to the buzzers, not to the host's hand.
+- **Hide answers on the host's screen.** One button keeps answers, unopened clues, Daily Doubles and
+  Final wagers off this device, so nobody can read them over the host's shoulder. Press and hold to
+  peek; they go away on release.
 - **Live controls.** Open, reveal, and close clues. "Nobody got it" auto-returns to the board.
   Daily Double wagers, the full Final Jeopardy reveal flow, manual score edits, and passing control.
   Skip, re-open, or mark clues used. Fix a typo mid-game. Pause, BRB or blank screen, scoreboard
@@ -176,7 +190,7 @@ and live games. Details: [`deploy/homelab/README.md`](deploy/homelab/README.md#r
 ```bash
 docker compose up --build        # app + Postgres at http://localhost:3000
 ```
-`SEED_DEMO=true` creates **demo@example.com** with the "Kava & Kratom" board. Its password is
+`SEED_DEMO=true` creates **demo@example.com** with the "Pig Trivia" demo board. Its password is
 random and printed once, on the first start: `docker compose logs app | grep Seeded`.
 
 The compose file holds no passwords: the first start generates a random database password and
@@ -202,6 +216,9 @@ Useful scripts:
 | `npx tsx scripts/smoke.ts` | end-to-end test against a running server (2 players, a clue, undo, Final) |
 | `npx tsx scripts/crash-test.ts` | hard-kills the built server mid-game, restarts it, and checks every device resumes |
 | `npx tsx scripts/dev-bots.ts` | creates a game and joins 3 bot players, for UI work |
+| `npm run bench:buzz` | buzzer benchmark against a running server: simulated phones on slow links, scored for fairness, speed and bytes ([`docs/BUZZER.md`](docs/BUZZER.md)) |
+| `npm run bench:page` | page weight against a running production build: what a phone downloads to open the game |
+| `npm run bench:light` | when the phone's buzzer really turns red, read off the frames a real Chrome draws, with the page idle, slowed and held busy |
 
 To test on phones on your LAN, set `APP_URL=http://<your-lan-ip>:3000`.
 
@@ -243,9 +260,9 @@ sequencer). The repo bundles no audio files. They are not based on, and do not i
 Jeopardy! theme or its official sound effects. You may use them under this project's license.
 
 ## Seed data
-`prisma/seed.ts` (and every new account) gets the **Kava & Kratom** demo board: one category per
-round, 5 clues each in Jeopardy and Double Jeopardy, plus Final Jeopardy (“The calming brain system
-that kava affects” → *What is GABA?*).
+`prisma/seed.ts` (and every new account) gets the **Pig Trivia** demo board: one category per
+round, 5 clues each in Jeopardy and Double Jeopardy, plus Final Jeopardy (“In the nursery tale, the
+third little pig builds his house out of these” → *What are bricks?*).
 
 ## Legal
 Jeopardy! is a trademark of Jeopardy Productions, Inc. This is an independent hobby project for

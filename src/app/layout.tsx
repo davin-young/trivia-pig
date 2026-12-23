@@ -6,7 +6,9 @@ import { DESCRIPTION, SITE_TITLE, siteUrl } from "@/shared/site";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 const oswald = Oswald({ subsets: ["latin"], weight: ["500", "700"], variable: "--font-oswald" });
-const lora = Lora({ subsets: ["latin"], weight: ["700"], variable: "--font-lora" });
+// The clue lettering is not preloaded: the screens that show clues fetch it as they start
+// (useClueFont), and a phone only after its page is working. See src/client/warmFont.ts.
+const lora = Lora({ subsets: ["latin"], weight: ["700"], variable: "--font-lora", preload: false });
 
 // Defaults for every page; pages add their own title, description and canonical address.
 // The share image comes from app/opengraph-image.tsx.

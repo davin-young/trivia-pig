@@ -1,6 +1,6 @@
 import type { Game, HostRole, User } from "@prisma/client";
 import type { LogEntry, ReactionStat, Setup } from "@/engine/types";
-import { settingsSchema } from "@/engine/types";
+import { settingsSchema, storedSettings } from "@/engine/types";
 import { prisma } from "./db";
 import { hostRoleFor } from "./access";
 
@@ -19,7 +19,7 @@ export async function gameForUser(
 
 export function gameSetup(game: Game): Setup {
   const setup = game.setup as unknown as Setup;
-  return { ...setup, settings: settingsSchema.parse(setup.settings ?? {}) };
+  return { ...setup, settings: storedSettings(setup.settings) };
 }
 
 export function gameLog(game: Game): LogEntry[] {

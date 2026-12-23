@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import type { GameView } from "@/engine/views";
-import type { Ack, ClientEvent, ClientPayload, FxEvent, PresenceView, MiniView } from "@/shared/protocol";
+import type { Ack, ClientEvent, ClientPayload, DiagView, FxEvent, PresenceView, MiniView } from "@/shared/protocol";
+import { GameLink, type BuzzAck, type LinkSocket } from "./gameLink";
+import { InputTimer } from "./inputTime";
 import { report } from "./report";
 
 export type ConnStatus = "connecting" | "online" | "reconnecting" | "offline" | "error";
@@ -47,15 +49,21 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
   const [view, setView] = useState<GameView | null>(null);
   const [presence, setPresence] = useState<PresenceView | null>(null);
   const [mini, setMini] = useState<MiniView | null>(null);
+  /** Hosts only, while the Speed panel is open: the server's timing figures. */
+  const [diag, setDiag] = useState<DiagView | null>(null);
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
-  const [clockOffset, setClockOffset] = useState(0);
   const socketRef = useRef<Socket | null>(null);
+  const linkRef = useRef<GameLink | null>(null);
   const cbs = useRef({ onFx, onRedirect, onKicked });
   useEffect(() => {
     cbs.current = { onFx, onRedirect, onKicked };
   });
   const [epoch, setEpoch] = useState(0);
+  /** A press of this phone's is in the race that is on (see GameLink). */
+  const [pressed, setPressed] = useState(false);
+  /** The buzzers of this clue open at `at` (performance.now() time), a moment from now (see GameLink.onOpening). */
+  const [opening, setOpening] = useState<{ clue: string; at: number } | null>(null);
 
   useEffect(() => {
     const socket = io({
@@ -65,9 +73,46 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       reconnection: true,
       reconnectionDelay: 500,
       reconnectionDelayMax: 4000,
-      auth: (cb) => cb({ role, code: code.toUpperCase(), playerToken: role === "player" ? getPlayerToken(code) : undefined, watch: role === "display" && watch ? true : undefined }),
+      auth: (cb) => cb({ role, code: code.toUpperCase(), playerToken: role === "player" ? getPlayerToken(code) : undefined, watch: role === "display" && watch ? true : undefined, wire: GameLink.wire() }),
     });
     socketRef.current = socket;
+    // The state (from patches), the server's clock, the buzzer lit on the agreed moment: see gameLink.ts.
+    const link = new GameLink(socket as unknown as LinkSocket, {
+      role,
+      onView: (v) => {
+        const landed = performance.now();
+        setView(v);
+        // How long until it is on the glass: after the next frame has been drawn. A page in the
+        // background draws no frames; a figure from one would say nothing about the phone.
+        if (typeof requestAnimationFrame === "function" && document.visibilityState === "visible") {
+          requestAnimationFrame(() =>
+            setTimeout(() => {
+              const ms = performance.now() - landed;
+              if (ms < 2000 && document.visibilityState === "visible") link.painted(ms);
+            }, 0),
+          );
+        }
+      },
+      onFx: (fx) => cbs.current.onFx?.(fx),
+      onPressed: setPressed,
+      onOpening: (o) => setOpening(o ? { clue: o.clue, at: performance.now() + o.inMs } : null),
+      facts: pageFacts,
+      onResync: (why) => report("state.resync", { role, why }),
+    });
+    linkRef.current = link;
+    link.setHidden(document.visibilityState === "hidden");
+    // A page held up for 50 ms or more while a clue is on goes into that clue's record (where the browser can say so).
+    let longTasks: PerformanceObserver | null = null;
+    try {
+      if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
+        longTasks = new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) link.note("busy", Math.round(e.duration), Math.round(performance.now() - e.startTime));
+        });
+        longTasks.observe({ type: "longtask" });
+      }
+    } catch {
+      longTasks = null;
+    }
 
     // What a drop looked like from this device, told to the server's event log once the
     // connection is back (while it is down there is no way to say anything).
@@ -96,15 +141,9 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       setStatus(fatal ? "error" : "reconnecting");
       if (fatal) socket.disconnect();
     });
-    socket.on("state", (v: GameView) => {
-      setClockOffset(v.serverNow - Date.now());
-      setView(v);
-    });
     socket.on("presence", (p: PresenceView) => setPresence(p));
     socket.on("mini", (m: MiniView | null) => setMini(m));
-    // Latency probe: answer immediately so the server can measure round-trip time.
-    socket.on("rtt", (ack?: () => void) => ack?.());
-    socket.on("fx", (fx: FxEvent) => cbs.current.onFx?.(fx));
+    socket.on("diag", (d: DiagView) => setDiag(d));
     socket.on("redirect", ({ code: next }: { code: string }) => cbs.current.onRedirect?.(next));
     socket.on("kicked", ({ reason }: { reason: string }) => cbs.current.onKicked?.(reason));
 
@@ -123,7 +162,9 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       socket.connect();
     };
     const onWake = () => {
+      link.setHidden(document.visibilityState === "hidden");
       if (document.visibilityState !== "visible") return;
+      link.wake();
       if (!socket.connected) {
         // Leave an attempt that only just started alone (several wake events arrive together).
         if (Date.now() - attemptAt > 3000) fresh("was down on return");
@@ -141,11 +182,16 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     window.addEventListener("focus", onWake);
     window.addEventListener("online", onWake);
     return () => {
+      longTasks?.disconnect();
       clearInterval(ping);
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("pageshow", onWake);
       window.removeEventListener("focus", onWake);
       window.removeEventListener("online", onWake);
+      link.dispose();
+      setPressed(false);
+      setOpening(null);
+      if (linkRef.current === link) linkRef.current = null;
       socket.removeAllListeners();
       socket.disconnect();
     };
@@ -162,9 +208,64 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
   /** Reconnect with fresh auth (e.g. after a player gets a token). */
   const reconnect = useCallback(() => setEpoch((n) => n + 1), []);
 
-  const now = useCallback(() => Date.now() + clockOffset, [clockOffset]);
+  /** The server's clock, now (read over the connection, not taken from this device's own idea of the time). */
+  const now = useCallback(() => linkRef.current?.now() ?? Date.now(), []);
+  /** Add a line to the record of the clue on screen (see GameLink.note). */
+  const note = useCallback((what: string, ...figures: (number | string | boolean | null)[]) => linkRef.current?.note(what, ...figures), []);
 
-  return { view, presence, mini: view?.phase === "lobby" && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now };
+  /**
+   * Press the buzzer: stamped with the moment of the press, and kept for a moment if the
+   * connection has just dropped. `eventTime` is the input event's own timeStamp: when the page
+   * was busy as the thumb came down, the press is dated from the thumb (see inputTime.ts).
+   */
+  const input = useRef(new InputTimer());
+  const buzz = useCallback((eventTime?: number): Promise<BuzzAck> => {
+    const waited = typeof eventTime === "number" && typeof performance !== "undefined" ? input.current.waited(eventTime, performance.now()) : 0;
+    return linkRef.current?.buzz(waited) ?? Promise.resolve({ ok: false, error: "Not connected — reconnecting…" });
+  }, []);
+  // Any tap or key says how the event clock and the page's clock compare just now.
+  useEffect(() => {
+    if (role !== "player") return;
+    const note = (e: Event) => input.current.note(e.timeStamp, performance.now());
+    const asleep = () => document.visibilityState !== "visible" && input.current.reset();
+    const on = { capture: true, passive: true } as const;
+    for (const type of ["pointerdown", "pointerup", "keydown"]) window.addEventListener(type, note, on);
+    document.addEventListener("visibilitychange", asleep);
+    return () => {
+      for (const type of ["pointerdown", "pointerup", "keydown"]) window.removeEventListener(type, note, on);
+      document.removeEventListener("visibilitychange", asleep);
+    };
+  }, [role]);
+
+  /** How this screen's connection is doing, for a signal light. */
+  const link = useCallback(() => {
+    const l = linkRef.current;
+    return l && l.sync.ready ? { rtt: Math.round(l.sync.rtt), clockErr: Math.round(l.sync.error) } : null;
+  }, []);
+
+  return { view, presence, mini: (view?.phase === "lobby" || view?.onBreak) && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now, buzz, pressed, opening, note, link, diag };
+}
+
+/** A few facts about this page and device, for the detailed record of a clue. */
+function pageFacts(): Record<string, number | string | boolean> {
+  const out: Record<string, number | string | boolean> = {};
+  try {
+    const nav = navigator as Navigator & { deviceMemory?: number; connection?: { effectiveType?: string; rtt?: number; downlink?: number; saveData?: boolean } };
+    if (nav.hardwareConcurrency) out.cores = nav.hardwareConcurrency;
+    if (nav.deviceMemory) out.memGb = nav.deviceMemory;
+    const c = nav.connection;
+    if (c?.effectiveType) out.net = c.effectiveType;
+    if (typeof c?.rtt === "number") out.netRtt = c.rtt;
+    if (typeof c?.downlink === "number") out.netMbps = c.downlink;
+    if (c?.saveData) out.saveData = true;
+    out.visible = document.visibilityState === "visible";
+    out.dpr = Math.round((window.devicePixelRatio || 1) * 100) / 100;
+    out.w = window.innerWidth;
+    out.h = window.innerHeight;
+  } catch {
+    // Whatever could be read.
+  }
+  return out;
 }
 
 /** Re-render every `ms` (for countdowns). */
