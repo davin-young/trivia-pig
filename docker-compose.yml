@@ -38,7 +38,7 @@ services:
   # One-shot job: creates the stack's secrets on first start and then exits. Values set in .env
   # win; otherwise each one is generated once and kept in the "secrets" volume.
   secrets-init:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     restart: "no"
     network_mode: none
     environment:
@@ -61,8 +61,24 @@ services:
         printf 'postgresql://jeopardy:%s@db:5432/jeopardy?schema=public' "$$(cat db_password)" > database_url
         chmod 444 db_password auth_secret minio_password database_url
 
-  db:
+  # One-off, each time the stack comes up: if the "pgdata" volume holds Postgres 17 data and
+  # Postgres 19 has none yet, dump it for Postgres 19 to load (deploy/homelab/scripts/pg-carry-over.sh).
+  db-carry-over:
     image: postgres:17-alpine
+    restart: "no"
+    network_mode: none
+    entrypoint: ["/bin/sh", "/scripts/pg-carry-over.sh"]
+    environment:
+      PGDATABASE: jeopardy
+      PGUSER: jeopardy
+    volumes:
+      - ./deploy/homelab/scripts:/scripts:ro
+      - pgdata:/old
+      - pgdata19:/new:ro
+      - pgupgrade:/upgrade
+
+  db:
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: jeopardy
@@ -71,16 +87,25 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 19 has a volume of its own. A stack that ran Postgres 17 keeps that data in the
+      # "pgdata" volume, untouched: db-carry-over dumps it and the first start here loads the dump.
+      - pgdata19:/var/lib/postgresql
+      - pgupgrade:/upgrade:ro
+      - ./deploy/homelab/scripts/pg-restore-on-init.sh:/docker-entrypoint-initdb.d/10-carry-over.sh:ro
       - secrets:/run/quickstart:ro
     depends_on:
       secrets-init:
         condition: service_completed_successfully
+      db-carry-over:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U jeopardy"]
+      # Over TCP: while the data is being set up (and a dump loaded) Postgres only listens on
+      # its socket, and the app must not be let in until that is done.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U jeopardy"]
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 120s
 
   # Optional (profile "minio"). MinIO no longer publishes images on Docker Hub; these come from quay.io.
   minio:
@@ -118,7 +143,10 @@ services:
       mc mb --ignore-existing local/jeppidy"
 
 volumes:
+  # Postgres 17 data from before the move to Postgres 19, if any. Safe to remove once you have checked the new one.
   pgdata:
+  pgdata19:
+  pgupgrade:
   secrets:
   uploads:
   miniodata:
