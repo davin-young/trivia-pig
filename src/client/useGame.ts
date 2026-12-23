@@ -96,10 +96,23 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       onFx: (fx) => cbs.current.onFx?.(fx),
       onPressed: setPressed,
       onOpening: (o) => setOpening(o ? { clue: o.clue, at: performance.now() + o.inMs } : null),
+      facts: pageFacts,
       onResync: (why) => report("state.resync", { role, why }),
     });
     linkRef.current = link;
     link.setHidden(document.visibilityState === "hidden");
+    // A page held up for 50 ms or more while a clue is on goes into that clue's record (where the browser can say so).
+    let longTasks: PerformanceObserver | null = null;
+    try {
+      if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
+        longTasks = new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) link.note("busy", Math.round(e.duration), Math.round(performance.now() - e.startTime));
+        });
+        longTasks.observe({ type: "longtask" });
+      }
+    } catch {
+      longTasks = null;
+    }
 
     // What a drop looked like from this device, told to the server's event log once the
     // connection is back (while it is down there is no way to say anything).
@@ -169,6 +182,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     window.addEventListener("focus", onWake);
     window.addEventListener("online", onWake);
     return () => {
+      longTasks?.disconnect();
       clearInterval(ping);
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("pageshow", onWake);
@@ -196,6 +210,8 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
 
   /** The server's clock, now (read over the connection, not taken from this device's own idea of the time). */
   const now = useCallback(() => linkRef.current?.now() ?? Date.now(), []);
+  /** Add a line to the record of the clue on screen (see GameLink.note). */
+  const note = useCallback((what: string, ...figures: (number | string | boolean | null)[]) => linkRef.current?.note(what, ...figures), []);
 
   /**
    * Press the buzzer: stamped with the moment of the press, and kept for a moment if the
@@ -227,7 +243,29 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     return l && l.sync.ready ? { rtt: Math.round(l.sync.rtt), clockErr: Math.round(l.sync.error) } : null;
   }, []);
 
-  return { view, presence, mini: (view?.phase === "lobby" || view?.onBreak) && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now, buzz, pressed, opening, link, diag };
+  return { view, presence, mini: (view?.phase === "lobby" || view?.onBreak) && view.settings.lobbyGame ? mini : null, status, error, emit, reconnect, now, buzz, pressed, opening, note, link, diag };
+}
+
+/** A few facts about this page and device, for the detailed record of a clue. */
+function pageFacts(): Record<string, number | string | boolean> {
+  const out: Record<string, number | string | boolean> = {};
+  try {
+    const nav = navigator as Navigator & { deviceMemory?: number; connection?: { effectiveType?: string; rtt?: number; downlink?: number; saveData?: boolean } };
+    if (nav.hardwareConcurrency) out.cores = nav.hardwareConcurrency;
+    if (nav.deviceMemory) out.memGb = nav.deviceMemory;
+    const c = nav.connection;
+    if (c?.effectiveType) out.net = c.effectiveType;
+    if (typeof c?.rtt === "number") out.netRtt = c.rtt;
+    if (typeof c?.downlink === "number") out.netMbps = c.downlink;
+    if (c?.saveData) out.saveData = true;
+    out.visible = document.visibilityState === "visible";
+    out.dpr = Math.round((window.devicePixelRatio || 1) * 100) / 100;
+    out.w = window.innerWidth;
+    out.h = window.innerHeight;
+  } catch {
+    // Whatever could be read.
+  }
+  return out;
 }
 
 /** Re-render every `ms` (for countdowns). */

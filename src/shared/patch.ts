@@ -21,6 +21,17 @@
 export type Patch = { [key: string]: Patch | [unknown] | [] };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const has = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
+
+/**
+ * Set `key` as a plain property of its own. A key named "__proto__" is legal in JSON and
+ * arrives as an ordinary key, but assigning to it would swap the object's prototype instead:
+ * the value would be lost and the object would not be a plain one any more.
+ */
+function put(o: Record<string, unknown>, key: string, value: unknown) {
+  if (key === "__proto__") Object.defineProperty(o, key, { value, enumerable: true, writable: true, configurable: true });
+  else o[key] = value;
+}
 
 /** What turns `from` into `to`, or null when they are the same. */
 export function diff(from: unknown, to: unknown): Patch | [unknown] | null {
@@ -36,11 +47,11 @@ function diffObject(from: Record<string, unknown>, to: Record<string, unknown>):
     const next = to[key];
     // JSON drops undefined, so to the other side that key is not there.
     if (next === undefined) continue;
-    const d = Object.prototype.hasOwnProperty.call(from, key) && from[key] !== undefined ? diff(from[key], next) : [next];
-    if (d) (out ??= {})[key] = d as Patch | [unknown];
+    const d = has(from, key) && from[key] !== undefined ? diff(from[key], next) : [next];
+    if (d) put((out ??= {}), key, d);
   }
   for (const key of Object.keys(from)) {
-    if (from[key] !== undefined && (!Object.prototype.hasOwnProperty.call(to, key) || to[key] === undefined)) (out ??= {})[key] = [];
+    if (from[key] !== undefined && (!has(to, key) || to[key] === undefined)) put((out ??= {}), key, []);
   }
   return out;
 }
@@ -79,9 +90,9 @@ export function applyPatch<T>(base: T, patch: Patch | [unknown]): T {
   for (const key of Object.keys(patch)) {
     const p = patch[key];
     if (Array.isArray(p)) {
-      if (p.length) out[key] = p[0];
+      if (p.length) put(out, key, p[0]);
       else delete out[key];
-    } else out[key] = applyPatch(out[key], p);
+    } else put(out, key, applyPatch(has(out, key) ? out[key] : undefined, p));
   }
   return out as T;
 }

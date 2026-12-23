@@ -177,6 +177,25 @@ export const clientEvents = {
     clockErr: z.number().min(0).max(60_000).optional(),
     rtt: z.number().min(0).max(60_000).optional(),
   }),
+  /**
+   * A screen's own record of the clue that just ended, step by step (see Trail in
+   * client/gameLink.ts). Sent a moment after the clue is over, never while a race is on.
+   */
+  "client:detail": z.object({
+    clue: z.string().max(40),
+    /** The first entry's time on the server's clock, by this screen's reckoning (null: it has not read that clock). */
+    t0: z.number().min(0).max(1e14).nullable(),
+    /** What this screen knows of the server's clock: plus or minus `err`, the best round trip `rtt`, times it started over. */
+    clock: z.object({ err: z.number().min(0).max(1e7), rtt: z.number().min(0).max(1e7), resets: z.number().min(0).max(1e6) }).partial().optional(),
+    /** Facts about the page and the device: cores, memory, kind of network, frame length. */
+    page: z.record(z.string().max(12), z.union([z.number().min(-1e9).max(1e9), z.string().max(40), z.boolean()])).refine((v) => Object.keys(v).length <= 16).optional(),
+    /** "Still not pressed" messages sent, and the longest gap between two (ms): the page's own timer running late. */
+    beats: z.tuple([z.number().min(0).max(1e6), z.number().min(0).max(1e7)]).optional(),
+    /** The entries: [ms since the first, what, ...figures]. */
+    ev: z.array(z.array(z.union([z.number().min(-1e12).max(1e12), z.string().max(24), z.boolean(), z.null()])).min(2).max(6)).max(160),
+    /** Entries left out because there were too many. */
+    dropped: z.number().int().min(0).max(1e6).optional(),
+  }),
 } as const;
 export type ClientEvent = keyof typeof clientEvents;
 export type ClientPayload<E extends ClientEvent> = z.input<(typeof clientEvents)[E]>;

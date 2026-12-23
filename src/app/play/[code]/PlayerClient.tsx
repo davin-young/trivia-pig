@@ -23,7 +23,7 @@ export default function PlayerClient({ code }: { code: string }) {
   const [kicked, setKicked] = useState<string | null>(null);
   useWakeLock();
   const [flash, setFlash] = useState<string | null>(null);
-  const { view, mini, status, error, emit, now, reconnect, buzz, pressed, opening, link } = useGame({
+  const { view, mini, status, error, emit, now, reconnect, buzz, pressed, opening, note, link } = useGame({
     role: "player",
     code,
     onFx: (fx) => {
@@ -137,7 +137,7 @@ export default function PlayerClient({ code }: { code: string }) {
       <ScoreToast score={view.scores[me.contestantId ?? ""] ?? 0} streak={view.streaks[me.contestantId ?? ""] ?? 0} />
       {flash && <div className="bg-red-600 py-2 text-center font-semibold">{flash}</div>}
       <div className="flex flex-1 flex-col p-4">
-        <PlayerStage view={view} mini={mini} emit={emit} buzz={buzz} pressed={pressed} opening={opening} now={now} onFlash={setFlash} />
+        <PlayerStage view={view} mini={mini} emit={emit} buzz={buzz} pressed={pressed} opening={opening} note={note} now={now} onFlash={setFlash} />
       </div>
     </main>
   );
@@ -145,6 +145,8 @@ export default function PlayerClient({ code }: { code: string }) {
 
 type Emit = ReturnType<typeof useGame>["emit"];
 type Buzz = ReturnType<typeof useGame>["buzz"];
+/** Adds a line to the detailed record of the clue on screen. */
+type Note = ReturnType<typeof useGame>["note"];
 
 /**
  * The connection light, with the round trip to the server once it has been measured. A phone
@@ -650,7 +652,7 @@ function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
 
 // -------------------------------------------------------------------- stage
 
-function PlayerStage({ view, mini, emit, buzz, pressed, opening, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; buzz: Buzz; pressed: boolean; opening: Opening | null; now: () => number; onFlash: (s: string) => void }) {
+function PlayerStage({ view, mini, emit, buzz, pressed, opening, note, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; buzz: Buzz; pressed: boolean; opening: Opening | null; note: Note; now: () => number; onFlash: (s: string) => void }) {
   // Before the game, and during a break in the middle of it, the phone is in the lobby.
   if (view.phase === "lobby" || view.onBreak) return <LobbyWait view={view} mini={mini} emit={emit} now={now} />;
   // Reactions stay out of the way while a clue is live so nobody mis-taps the buzzer.
@@ -670,7 +672,7 @@ function PlayerStage({ view, mini, emit, buzz, pressed, opening, now, onFlash }:
       ) : view.phase === "board" && !view.clue ? (
         <BetweenClues view={view} />
       ) : (
-        <Buzzer view={view} press={buzz} sent={pressed} opening={opening} now={now} onFlash={onFlash} />
+        <Buzzer view={view} press={buzz} sent={pressed} opening={opening} note={note} now={now} onFlash={onFlash} />
       )}
       {view.settings.reactions && quiet && <ReactionBar emit={emit} />}
     </>
@@ -1019,7 +1021,7 @@ function measureFrames() {
 }
 const leadFor = (frame: number) => Math.max(0, Math.min(MAX_LIGHT_LEAD_MS, frame - 1));
 
-function Buzzer({ view, press, sent, opening, now, onFlash }: { view: GameView; press: Buzz; sent: boolean; opening: Opening | null; now: () => number; onFlash: (s: string) => void }) {
+function Buzzer({ view, press, sent, opening, note, now, onFlash }: { view: GameView; press: Buzz; sent: boolean; opening: Opening | null; note: Note; now: () => number; onFlash: (s: string) => void }) {
   const me = view.me!;
   const c = view.clue;
   const [pressed, setPressed] = useState(false);
@@ -1117,7 +1119,7 @@ function Buzzer({ view, press, sent, opening, now, onFlash }: { view: GameView; 
     if (lightAt === null || !el || typeof el.animate !== "function") return;
     // The animation's clock must be the page's clock, or its moment is not ours.
     const clock = document.timeline?.currentTime;
-    if (typeof clock !== "number" || Math.abs(clock - performance.now()) > 50) return;
+    if (typeof clock !== "number" || Math.abs(clock - performance.now()) > 50) return void note("no-anim", typeof clock === "number" ? Math.round(clock - performance.now()) : null);
     const anim = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1, fill: "both" });
     // Chrome and its kin draw an animation as it stands at the start of a frame, and that frame
     // reaches the glass one frame later. Started one frame ahead, the light reaches the glass at
@@ -1129,6 +1131,8 @@ function Buzzer({ view, press, sent, opening, now, onFlash }: { view: GameView; 
     let last = 0;
     let lead = LEADS_BY_A_FRAME && frameMs ? leadFor(frameMs) : 0;
     anim.startTime = lightAt - lead;
+    // For the record: the light is set, this far ahead, with this head start, on frames this long.
+    note("anim", Math.round(lightAt - performance.now()), Math.round(lead * 10) / 10, Math.round(frameMs * 10) / 10);
     const gaps: number[] = [];
     const measure = (t: number) => {
       raf = 0;
@@ -1147,7 +1151,13 @@ function Buzzer({ view, press, sent, opening, now, onFlash }: { view: GameView; 
     return () => {
       if (raf) cancelAnimationFrame(raf);
       anim.cancel();
+      // For the record: when the page's own next frame began, counted from the instant. Asked
+      // for only now, with the instant past and the real button on its way to the screen. A
+      // frame asked for before the instant makes the browser wait for the page with every frame,
+      // and a page that is busy just then would light a frame later (measured: bench:light).
+      if (performance.now() >= lightAt) requestAnimationFrame((t) => note("frame", Math.round((t - lightAt) * 10) / 10, Math.round(lead * 10) / 10));
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- note never changes
   }, [lightAt]);
   const stage = c?.stage;
   const clueId = c?.id;

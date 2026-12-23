@@ -45,6 +45,8 @@ export interface LinkOptions {
    * (PlayerClient sets an animation going that runs even while the page is busy).
    */
   onOpening?: (o: { clue: string; inMs: number } | null) => void;
+  /** A few facts about the page and the device for the detailed record: cores, memory, kind of network. */
+  facts?: () => Record<string, number | string | boolean>;
   /** Behave like a screen from before patches, clock reading and stamped presses (benchmark baseline only). */
   legacy?: boolean;
 }
@@ -104,6 +106,35 @@ const AIM_MS = 160;
  */
 const GUARD_AFTER_MS = [8, 20, 40];
 
+/**
+ * A screen's step-by-step record of one clue: when it was told of the opening, when it lit, how
+ * late its own timers ran, the press and its answer. Kept in memory while the clue is on, which
+ * costs one small array an entry, and sent to the server only once the clue is over, to be read
+ * when someone asks "what happened there?" (docs/BUZZER.md, "The detailed record").
+ */
+interface Trail {
+  clue: string;
+  /** This screen's clock at the first entry, and what the server's clock was then as this screen knew it when the clue ended. */
+  t0: number;
+  at?: number | null;
+  /** [ms since t0, what, ...figures] */
+  ev: (number | string | boolean | null)[][];
+  dropped: number;
+  /** "Still not pressed" messages sent, when the last one went, and the longest gap between two. */
+  beats: number;
+  lastBeat: number;
+  gap: number;
+}
+const TRAIL_MAX = 150;
+/**
+ * A finished record goes this long after its clue is over, each screen at its own moment in
+ * the span so a room of phones does not send as one, and only if no race is on by then: the
+ * records of the last few clues wait for the next quiet moment.
+ */
+const DETAIL_AFTER_MS = [300, 1500];
+const DETAIL_KEEP = 6;
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
 const defaultClock = () => (typeof performance !== "undefined" ? performance.timeOrigin + performance.now() : Date.now());
 
 export class GameLink {
@@ -150,6 +181,12 @@ export class GameLink {
 
   /** Timing of the clue on screen, sent to the server once it is over. */
   private perf: PerfReport & { clue?: string; pressAt?: number; shownOpenAt?: number } = {};
+  /** The record of the clue on screen, and those of clues that are over and not yet sent. */
+  private trail: Trail | null = null;
+  private finished: Trail[] = [];
+  private detailTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The server keeps no such records: stop making them. */
+  private detailOff = false;
   /** Counted here so the page can show them. */
   stats = { states: 0, patches: 0, resyncs: 0, lastHandleMs: 0 };
 
@@ -192,7 +229,9 @@ export class GameLink {
       }
       this.opts.onFx?.(fx);
     }) as never);
+    on("disconnect", ((why: unknown) => this.note("dc", typeof why === "string" ? why.slice(0, 24) : null)) as never);
     on("connect", (() => {
+      this.note("rc");
       this.burst();
       // A new connection knows nothing of this page; one that came back may know what is no longer so.
       if (this.hidden || this.saidHidden) this.sayAway();
@@ -214,7 +253,10 @@ export class GameLink {
     const t0 = this.clock();
     this.socket.emit("clock", (server: unknown) => {
       if (typeof server !== "number") return;
+      const was = this.sync.ready ? this.sync.offset : null;
       this.sync.add(t0, this.clock(), server);
+      // A reading that moved the clock by a millisecond or more while a clue is on is worth a line.
+      if (this.trail && (was === null || Math.abs(this.sync.offset - was) >= 1)) this.note("clock", was === null ? null : r1(this.sync.offset - was), r1(this.sync.error), Math.round(this.clock() - t0));
       // A notice that came before the first reading of the clock can be acted on now.
       if (this.armed && !this.armTimer) this.aim();
     });
@@ -256,6 +298,7 @@ export class GameLink {
 
   /** Ask for the whole state. Not more than once every two seconds, and again until it comes. */
   private resync(why: string) {
+    this.note("resync", why.slice(0, 24));
     this.lost = true;
     const wait = 2000 - (this.clock() - this.askedAt);
     if (wait > 0) {
@@ -300,6 +343,7 @@ export class GameLink {
     this.track(before, got.view, landed);
     if (this.hot !== wasHot) this.schedulePing();
     this.present();
+    if (this.finished.length && !this.detailTimer) this.sendDetailSoon();
     this.stats.lastHandleMs = this.clock() - landed;
   }
 
@@ -341,6 +385,8 @@ export class GameLink {
     }
     if (this.beatTimer) return;
     this.beatSince = this.clock();
+    // (The silence between two races is not a gap between messages.)
+    if (this.trail) this.trail.lastBeat = 0;
     let due = this.beatSince;
     const say = () => {
       const now = this.clock();
@@ -350,6 +396,12 @@ export class GameLink {
       // When the page was busy a thumb may have come down meanwhile, and that press is dated from
       // the thumb (inputTime.ts). So a late beat speaks only for the time it was meant for.
       this.socket.emit("h", Math.round((now - due > BEAT_LATE_MS ? due : now) * 10) / 10);
+      const t = this.trail;
+      if (t) {
+        if (t.lastBeat && now - t.lastBeat > t.gap) t.gap = now - t.lastBeat;
+        t.lastBeat = now;
+        t.beats++;
+      }
       const gap = since < BEAT_FAST_FOR_MS ? BEAT_FAST_MS : BEAT_MS;
       due = now + gap;
       this.beatTimer = setTimeout(say, gap);
@@ -367,6 +419,7 @@ export class GameLink {
     this.openCue = null;
     if (a.at === null) {
       // The host stopped it in the last moment.
+      this.note("arm", null);
       this.armed = null;
       this.tellOpening(null);
       if (this.lit?.c === a.c) {
@@ -379,6 +432,8 @@ export class GameLink {
     this.tellOpening(null);
     const cur = this.whole?.clue;
     this.armed = { c: a.c, at: a.at, out: a.out, prev: cur?.id === a.c ? cur.openedAt : null };
+    // How far off the instant is on this screen's clock as the notice lands (null: the clock is not read yet).
+    this.note("arm", this.sync.ready ? Math.round(this.sync.toLocal(a.at) - this.clock()) : null, a.out ? 1 : 0);
     // Without a clock reading there is no telling when that moment is here: wait for one, or for the state.
     if (this.sync.ready) this.aim();
   }
@@ -404,6 +459,8 @@ export class GameLink {
       this.armTimer = setTimeout(() => this.aim(), wait - AIM_MS);
       return;
     }
+    // The timer for the instant itself is set: this far ahead.
+    this.note("aim", r1(wait));
     const cur = this.whole?.clue;
     if (cur?.id === a.c && pending(cur, a) && !this.whole?.paused && this.mayPressAfter(a)) this.tellOpening({ clue: a.c, inMs: Math.max(0, wait) });
     this.armTimer = setTimeout(() => this.light(a), Math.max(0, wait));
@@ -431,8 +488,14 @@ export class GameLink {
     this.armTimer = null;
     this.armed = null;
     const cur = this.whole?.clue;
-    if (!cur || cur.id !== c || !pending(cur, a) || this.whole?.paused) return void this.tellOpening(null);
+    if (!cur || cur.id !== c || !pending(cur, a) || this.whole?.paused) {
+      // Its own timer had nothing to do: the news got here first, or the opening is off. And how late the timer was.
+      this.note("unlit", this.whole?.paused ? "paused" : !cur || cur.id !== c ? "gone" : cur.stage, r1(this.clock() - this.sync.toLocal(at)));
+      return void this.tellOpening(null);
+    }
     this.lit = { ...a, shown: this.clock() };
+    // Lit by this screen's own timer: this long after the instant, by its own clock.
+    this.note("lit", r1(this.clock() - this.sync.toLocal(at)), a.out ? 1 : 0);
     this.noteOpen(c, at, true);
     // (After a wrong answer there is no "buzzers open" sound: the room has just heard the ruling.)
     if (this.opts.role !== "player" && this.openCue === null && !a.out) {
@@ -455,6 +518,7 @@ export class GameLink {
   setHidden(hidden: boolean) {
     if (hidden === this.hidden) return;
     this.hidden = hidden;
+    this.note(hidden ? "hidden" : "shown");
     this.sayAway();
     this.beat();
   }
@@ -483,6 +547,8 @@ export class GameLink {
       this.perf.pressAt = t;
       this.perf.input = Math.round(waited * 10) / 10;
     }
+    // The press: how long the page kept it waiting, and what the button showed.
+    this.note("press", r1(waited), c?.stage ?? null);
     // The press is on its way: nothing more to say until it is answered.
     const forClue = c?.id ?? null;
     const press = ++this.presses;
@@ -494,6 +560,8 @@ export class GameLink {
         if (settled) return;
         settled = true;
         if (a.ok && this.perf.pressAt === t) this.perf.ack = this.clock() - t;
+        // The server's answer: this long after the press; did it count, was it too early.
+        this.note("ack", r1(this.clock() - t), a.ok ? (a.data?.accepted ? 1 : 0) : (a.error ?? "").slice(0, 24), a.ok && a.data?.locked ? 1 : 0);
         // Turned down (too early, say): this phone may press again, so it is back among the ones waited for.
         // (Unless it has pressed again since: that press is the one that stands.)
         if ((!a.ok || !a.data?.accepted || a.data.locked) && press === this.presses) {
@@ -529,11 +597,20 @@ export class GameLink {
 
   private track(before: GameView | null, v: GameView, landed: number) {
     const c = v.clue;
+    // The record of this clue: begun when it comes up, ended when it is over or gone.
+    if (c && c.stage !== "revealed") this.trailFor(c.id);
+    else this.endTrail();
+    if (c && this.trail && (before?.clue?.id !== c.id || before.clue.stage !== c.stage || before.clue.openedAt !== c.openedAt)) {
+      // What the server says the clue is at, as it lands here; for "open", how long after the opening.
+      this.note("state", c.stage, c.stage === "open" && c.openedAt !== null ? Math.round(this.now() - c.openedAt) : c.stage === "answering" ? (c.answering === v.me?.playerId ? "me" : "other") : null);
+    }
+    if (before && before.paused !== v.paused) this.note(v.paused ? "paused" : "resumed");
     if (c && c.stage === "reading" && this.perf.clue !== c.id) this.perf = { clue: c.id };
     if (c && c.openedAt !== null && (c.stage === "open" || c.stage === "answering")) this.noteOpen(c.id, c.openedAt, false);
     // Who got in is known: that is the end of a press.
     if (c && this.perf.clue === c.id && this.perf.pressAt !== undefined && this.perf.result === undefined && c.answering && before?.clue?.answering !== c.answering) {
       this.perf.result = landed - this.perf.pressAt;
+      this.note("result", r1(this.perf.result));
     }
     // The clue is over (or gone): say how it went.
     const over = this.perf.clue && (!c || c.id !== this.perf.clue || c.stage === "revealed");
@@ -546,7 +623,86 @@ export class GameLink {
 
   /** The page says a state is on the glass (after its next frame). */
   painted(ms: number) {
-    if (this.perf.clue && this.perf.result !== undefined && this.perf.paint === undefined) this.perf.paint = ms;
+    if (this.perf.clue && this.perf.result !== undefined && this.perf.paint === undefined) {
+      this.perf.paint = ms;
+      this.note("paint", r1(ms));
+    }
+  }
+
+  // ------------------------------------------------------------------ the detailed record
+
+  /**
+   * Add a line to this screen's record of the clue on screen: `what`, and up to four figures.
+   * Costs one small array; nothing is sent until the clue is over. Does nothing between clues.
+   */
+  note(what: string, ...figures: (number | string | boolean | null)[]) {
+    const t = this.trail;
+    if (!t) return;
+    if (t.ev.length >= TRAIL_MAX) return void t.dropped++;
+    // Nothing the server would turn the whole record away for: no figure that is not a number, no long text.
+    t.ev.push([r1(this.clock() - t.t0), what.slice(0, 24), ...figures.slice(0, 4).map((f) => (typeof f === "number" ? (Math.abs(f) < 1e9 ? f : null) : typeof f === "string" ? f.slice(0, 24) : f))]);
+  }
+
+  private trailFor(clue: string) {
+    if (this.trail?.clue === clue) return;
+    this.endTrail();
+    if (!this.lean || this.detailOff) return;
+    this.trail = { clue, t0: this.clock(), ev: [], dropped: 0, beats: 0, lastBeat: 0, gap: 0 };
+  }
+
+  private endTrail() {
+    const t = this.trail;
+    if (!t) return;
+    this.trail = null;
+    // Placed on the server's clock now, not when it is sent: a phone that sleeps in between reads the clock afresh.
+    t.at = this.sync.ready ? Math.round(t.t0 + this.sync.offset) : null;
+    this.finished.push(t);
+    if (this.finished.length > DETAIL_KEEP) this.finished.shift();
+    this.sendDetailSoon();
+  }
+
+  private sendDetailSoon() {
+    if (this.detailTimer || !this.finished.length || this.disposed) return;
+    const [lo, hi] = DETAIL_AFTER_MS;
+    this.detailTimer = setTimeout(
+      () => {
+        this.detailTimer = null;
+        this.sendDetail();
+      },
+      lo + Math.random() * (hi - lo),
+    );
+  }
+
+  /** No race is on or about to be: the moment for what can wait. */
+  private get quiet(): boolean {
+    const c = this.whole?.clue;
+    return !this.armed && !this.lit && (!c || c.stage === "revealed");
+  }
+
+  /** Send the finished records, unless a race is on again: then they wait (take() comes back here). */
+  private sendDetail() {
+    if (!this.finished.length || this.disposed || !this.quiet || !this.socket.connected) return;
+    let page: Record<string, number | string | boolean> | undefined;
+    try {
+      // (The same care as in note(): at most 16 short facts, every number a real one.)
+      const facts = Object.entries(this.opts.facts?.() ?? {}).filter(([k, v]) => k.length <= 12 && (typeof v === "boolean" || (typeof v === "number" && Math.abs(v) < 1e9) || (typeof v === "string" && v.length <= 40)));
+      if (facts.length) page = Object.fromEntries(facts.slice(0, 16));
+    } catch {
+      page = undefined;
+    }
+    const sane = (n: number) => (n >= 0 && n < 1e7 ? n : undefined);
+    const clock = this.sync.ready ? { err: sane(r1(this.sync.error)), rtt: sane(Math.round(this.sync.rtt)), resets: sane(this.sync.resets) } : undefined;
+    for (const t of this.finished.splice(0)) {
+      // When the record began, on the server's clock (null: this screen never read that clock).
+      const t0 = t.at ?? (this.sync.ready ? Math.round(t.t0 + this.sync.offset) : null);
+      this.socket.emit(
+        "client:detail",
+        { clue: t.clue.slice(0, 40), t0: t0 !== null && t0 >= 0 && t0 < 1e14 ? t0 : null, clock, page, beats: t.beats ? [t.beats, Math.round(t.gap)] : undefined, ev: t.ev, dropped: t.dropped || undefined },
+        (ack?: { ok: boolean; error?: string }) => {
+          if (ack && !ack.ok && ack.error === "off") this.detailOff = true;
+        },
+      );
+    }
   }
 
   private report(r: PerfReport) {
@@ -561,7 +717,7 @@ export class GameLink {
 
   dispose() {
     this.disposed = true;
-    for (const t of [this.pingTimer, this.armTimer, this.litTimer, this.lostTimer]) if (t) clearTimeout(t);
+    for (const t of [this.pingTimer, this.armTimer, this.litTimer, this.lostTimer, this.detailTimer]) if (t) clearTimeout(t);
     if (this.beatTimer) clearTimeout(this.beatTimer);
     this.held?.done({ ok: false, error: "Not connected — reconnecting…" });
     this.held = null;

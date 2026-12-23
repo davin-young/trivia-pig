@@ -70,6 +70,27 @@ describe("patches", () => {
     expect(deeper.board).toBe(before.board);
   });
 
+  it("treats a key called __proto__ as the ordinary key it is in JSON", () => {
+    // (The random test below found this one: assigning to that name swaps the prototype instead.)
+    const cases: [string, string][] = [
+      ['{"v":{}}', '{"v":{"__proto__":false}}'],
+      ['{"v":{"__proto__":false}}', '{"v":{}}'],
+      ['{"v":{"__proto__":{"a":1}}}', '{"v":{"__proto__":{"a":2,"b":[1]}}}'],
+      ['{"v":{"__proto__":[1,2]}}', '{"v":{"__proto__":{"x":null}}}'],
+    ];
+    for (const [a, b] of cases) {
+      const from = JSON.parse(a) as unknown;
+      const to = JSON.parse(b) as unknown;
+      const patch = diff(from, to);
+      expect(patch).not.toBeNull();
+      const got = applyPatch(from, viaWire(patch!));
+      expect(JSON.stringify(got)).toBe(b);
+      expect(Object.getPrototypeOf((got as { v: object }).v)).toBe(Object.prototype);
+      expect(Object.getPrototypeOf(patch)).toBe(Object.prototype);
+    }
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+  });
+
   it("turns any JSON value into any other, after a trip over the wire", () => {
     fc.assert(
       fc.property(fc.jsonValue(), fc.jsonValue(), (a, b) => {
