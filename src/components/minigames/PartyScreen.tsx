@@ -5,7 +5,7 @@ import { Ink } from "@/components/Ink";
 import { useCountdown } from "@/components/game";
 import type { GameView } from "@/engine/views";
 import { DOODLE_CANVAS, PATTERN_COLORS, type MiniRound, type MiniX } from "@/shared/minigames";
-import { TEAM_COLORS } from "@/shared/protocol";
+import { TEAM_COLORS } from "@/shared/lists";
 import { MazeView } from "./MazeView";
 import { litColor } from "./PartyPad";
 import { Pig, vmin } from "./Pig";

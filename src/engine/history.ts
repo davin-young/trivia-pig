@@ -1,5 +1,5 @@
 import { gameNow } from "@/shared/clock";
-import { applyAction, replay, type Cue } from "./reducer";
+import { applyAction, own, replay, type Cue } from "./reducer";
 import type { GameAction, GameState, LogEntry, Setup } from "./types";
 
 /**
@@ -38,6 +38,32 @@ export class GameHistory {
       if (e.seq < start.seq && !e.undone && (e.action.type === "game/countdown" || e.action.type === "game/countdownCancel")) e.undone = true;
     }
     return this.setUndone(start.seq, true) && this.state.phase === "lobby" && !this.state.startingAt;
+  }
+
+  /**
+   * Take back the host's Final ruling for one contestant: the ruling itself and, if the wager
+   * was already shown, the points that came with it. Their answer stays on screen, ready to be
+   * ruled on again. Done by undoing those steps, so the score history stays clean.
+   */
+  undoFinalRuling(contestantId: string): boolean {
+    const s = this.state;
+    const r = s.final && own(s.final.revealed, contestantId);
+    if (s.phase !== "final" || !r || r.judged === null) return false;
+    let changed = false;
+    for (let i = this.log.length - 1; i >= 0; i--) {
+      const e = this.log[i];
+      if (e.undone) continue;
+      const a = e.action;
+      // Stop at the step that began this Final: rulings from an earlier try are not ours to touch.
+      if (a.type === "final/start" || a.type === "game/start" || a.type === "round/set") break;
+      if ((a.type === "final/judge" || a.type === "final/showWager") && a.contestantId === contestantId) {
+        e.undone = true;
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    this.rebuild();
+    return true;
   }
 
   get nextSeq(): number {
@@ -141,6 +167,12 @@ export function describeAction(a: GameAction, state: GameState): string {
       return `All-play: ${cname(a.contestantId)} ${a.correct ? "correct" : "incorrect"}`;
     case "player/allPlayAnswer":
       return `${pname(a.playerId)} answered`;
+    case "player/pick":
+      return `${pname(a.playerId)} picked a clue`;
+    case "player/ddWager":
+      return `${pname(a.playerId)} wagered $${a.amount.toLocaleString()} on the Daily Double`;
+    case "player/vote":
+      return `${pname(a.playerId)} voted ${a.correct ? "right" : "wrong"}`;
     case "buzzers/unlock":
       return "Unlocked buzzers";
     case "buzzers/lock":
@@ -193,12 +225,18 @@ export function describeAction(a: GameAction, state: GameState): string {
       return "Closed Final answers";
     case "final/reveal":
       return `Revealed ${cname(a.contestantId)}'s answer`;
+    case "final/revealAll":
+      return "Showed all the Final answers";
     case "final/judge":
       return `${cname(a.contestantId)}: ${a.correct ? "correct" : "incorrect"}`;
     case "final/showWager":
       return `Revealed ${cname(a.contestantId)}'s wager`;
     case "final/hostWager":
       return `Entered wager for ${cname(a.contestantId)}`;
+    case "final/showAnswer":
+      return a.show ? "Showed the Final answer" : "Hid the Final answer";
+    case "break/set":
+      return a.on ? "Break: back to the lobby" : "Break over";
     case "game/end":
       return "Ended game";
     case "board/resetUsed":

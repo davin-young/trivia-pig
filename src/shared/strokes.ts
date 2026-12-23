@@ -1,8 +1,9 @@
-import { z } from "zod";
-
 /**
  * Handwriting is stored as vector stroke data so it scales crisply on a TV.
  * Points are in the drawing's own coordinate space (w × h), pressure 0..1.
+ *
+ * Nothing here needs the validation library, so pages can use it without shipping that
+ * library to every phone. The schemas that check a drawing are in strokeSchema.ts.
  */
 export const LIMITS = {
   maxStrokes: 300,
@@ -10,28 +11,22 @@ export const LIMITS = {
   maxTotalPoints: 30000,
 };
 
-const coord = z.number().finite().min(-50).max(5000);
-export const strokeSchema = z.object({
+/** One stroke of the pen. Checked on the way in by strokeSchema (strokeSchema.ts). */
+export interface Stroke {
   /** "#rrggbb" or the special "rainbow" brush */
-  c: z.union([z.string().regex(/^#[0-9a-fA-F]{6}$/), z.literal("rainbow")]),
+  c: string;
   /** brush size in drawing units */
-  s: z.number().min(1).max(60),
-  fx: z.enum(["glow"]).optional(),
-  p: z.array(z.tuple([coord, coord, z.number().min(0).max(1)])).min(1).max(LIMITS.maxPointsPerStroke),
-});
-export type Stroke = z.infer<typeof strokeSchema>;
+  s: number;
+  fx?: "glow";
+  p: [number, number, number][];
+}
 
-export const drawingSchema = z
-  .object({
-    v: z.literal(1),
-    w: z.number().int().min(50).max(2000),
-    h: z.number().int().min(20).max(2000),
-    strokes: z.array(strokeSchema).max(LIMITS.maxStrokes),
-  })
-  .refine((d) => d.strokes.reduce((n, s) => n + s.p.length, 0) <= LIMITS.maxTotalPoints, {
-    message: "Drawing has too many points",
-  });
-export type Drawing = z.infer<typeof drawingSchema>;
+export interface Drawing {
+  v: 1;
+  w: number;
+  h: number;
+  strokes: Stroke[];
+}
 
 export const NAME_CANVAS = { w: 600, h: 240 };
 export const FINAL_CANVAS = { w: 800, h: 450 };

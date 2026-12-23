@@ -7,6 +7,8 @@ export async function boardForUser(id: string, user: User, mode: "view" | "edit"
   const board = await prisma.board.findUnique({ where: { id } });
   if (!board) return null;
   if (mode === "edit") return (await canEditBoard(user.id, board.ownerId)) ? board : null;
+  // Super-admins can look at anyone's board (preview, practice, export, history, copy), not edit it.
+  if (user.isAdmin) return board;
   return (await hostRoleFor(user.id, board.ownerId)) ? board : null;
 }
 

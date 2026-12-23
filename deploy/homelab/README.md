@@ -44,6 +44,13 @@ for v in AUTH_SECRET POSTGRES_PASSWORD OIDC_CLIENT_SECRET KEYCLOAK_DB_PASSWORD K
 ```
 Paste those values and your `TUNNEL_TOKEN` into `.env`.
 
+Optional, lock-screen alerts for players (Web Push): generate a key pair once and put it in
+`.env` as `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`, with `VAPID_SUBJECT=mailto:<your email>`.
+Keep the pair: changing it ends every subscription phones already have.
+```bash
+npx web-push generate-vapid-keys   # on any machine with Node; or: docker compose run --rm --no-deps --entrypoint node app node_modules/web-push/src/cli.js generate-vapid-keys
+```
+
 ## 4. Keycloak (sign-in for people who build and save boards)
 Players and the TV display never sign in. Only hosts and board builders use Keycloak.
 
@@ -101,7 +108,7 @@ docker compose up -d --build                     # app + db + backups + tunnel
 docker compose --profile keycloak up -d --build  # ...with the bundled Keycloak
 docker compose logs -f app
 ```
-Open https://triviapig.lol, sign in, and you'll find the "Kava & Kratom" demo board on your
+Open https://triviapig.lol, sign in, and you'll find the "Pig Trivia" demo board on your
 dashboard.
 
 ## 6. Running a game night
@@ -194,7 +201,7 @@ Run these from `deploy/homelab`.
 | See what the deployer did | `journalctl -u triviapig-deploy -n 50` |
 | Status | `docker compose ps` and `curl -s localhost:3000/readyz` from inside: `docker compose exec app node -e "fetch('http://127.0.0.1:3000/readyz').then(r=>r.text()).then(console.log)"` |
 | Logs | `docker compose logs -f app` (rotated: 5 files of 10 MB per service) |
-| What happened in a game | `./scripts/game-log.sh CODE` prints that game's timeline from the event log in `./data/logs` (one file per day, kept 14 days, survives deploys): every connect and disconnect with the reason and the device, each step of the game, actions and buzzes that were refused, and what the phones reported themselves (dropped connections, pages that had to reload, script errors) |
+| What happened in a game | `./scripts/game-log.sh CODE` prints that game's timeline from the event log in `./data/logs` (one file per day, kept 14 days, survives deploys): every connect and disconnect with the reason and the device, each step of the game, actions and buzzes that were refused, and what the phones reported themselves (dropped connections, pages that had to reload, script errors). `./scripts/game-log.sh CODE timing` prints only the buzzer's detailed record of every race, to pipe into `npm run -s buzz:report -- CODE` in a checkout (see `docs/BUZZER.md`); `BUZZ_DETAIL_LOG=off` in `.env` turns that record off |
 | Backups | `./data/backups/daily` (14 days) and `monthly` (6 months): database dump plus an archive of uploaded images, verified after writing |
 | Back up now | `docker compose restart backup` runs one if the last is older than 20 h; or `docker compose exec backup sh -c 'rm /backups/.last-success'` then restart |
 | Restore | `./scripts/restore.sh` (newest) or `./scripts/restore.sh data/backups/daily/<file>.sql.gz [uploads-<file>.tar.gz]` |
@@ -204,6 +211,29 @@ Run these from `deploy/homelab`.
 
 Everything persistent lives in `./data/`. For off-site safety, copy `./data/backups` and `.env`
 somewhere else (another machine, a NAS, or cloud storage) with whatever tool you already use.
+
+### Postgres 19
+
+The database runs Postgres 19, which keeps its data in `data/postgres19`. An install that ran
+Postgres 17 (data in `data/postgres`) is carried over by itself the first time the stack comes
+up on the new compose file, by the automatic deploy or by `docker compose up -d`:
+
+1. `db-carry-over` starts the old data with Postgres 17, reachable by nobody else, and dumps it
+   to `data/pg-upgrade/trivia-from-17.dump`.
+2. Postgres 19 sets up its own folder and loads the dump. The app is let in only once that is done.
+
+The app is without its database for the time this takes (seconds for a database of a few MB);
+games in memory carry on and are saved when it is back. `data/postgres` is only read, never
+changed. Once you are happy, delete it and `data/pg-upgrade`.
+
+To go back: in `docker-compose.yml` give `db` and `backup` the `postgres:17-alpine` image again and
+mount `./data/postgres:/var/lib/postgresql/data` for `db`, then `docker compose up -d`. Anything
+saved since the move is in `data/postgres19` only.
+
+If `db` does not come up healthy, `docker compose logs db-carry-over db` says why. A load that
+fails empties the new folder and tries again: the database never comes up empty.
+
+Keycloak's own database (`keycloak-db`) stays on Postgres 17.
 
 ### Behind your own reverse proxy instead (nginx / Traefik / NPM)
 The only requirement is WebSocket upgrade on `/socket.io/`, plus long timeouts:

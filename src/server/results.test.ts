@@ -13,7 +13,8 @@ function setup(): Setup {
     });
   });
   const board: BoardContent = { rounds: [r1], final: { category: "F", text: "final clue", answer: "final answer" } };
-  return { board, settings: DEFAULT_SETTINGS };
+  // The classic Final: only positive scores play (these games were saved before that was a setting).
+  return { board, settings: { ...DEFAULT_SETTINGS, finalEveryone: false, finalAnyWager: false } };
 }
 
 function log(actions: GameAction[]): LogEntry[] {

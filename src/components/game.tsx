@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import QRCode from "qrcode";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { GameView, PlayerView } from "@/engine/views";
 import type { Media } from "@/shared/board";
 import type { PresenceStatus } from "@/shared/protocol";
@@ -25,16 +24,6 @@ export function useBoardTheme(theme: BoardTheme | null | undefined) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-}
-
-export function Qr({ value, className }: { value: string; className?: string }) {
-  const [svg, setSvg] = useState("");
-  useEffect(() => {
-    QRCode.toString(value, { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#000000", light: "#ffffff" } })
-      .then(setSvg)
-      .catch(() => setSvg(""));
-  }, [value]);
-  return <div className={className} dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
 export function useOrigin() {
@@ -208,16 +197,24 @@ export function useCountdown(endsAt: number | null | undefined, now: () => numbe
   return Math.max(0, endsAt - now());
 }
 
+/**
+ * A bar that runs down from when the timer started to when it ends, red for the last quarter.
+ * The browser moves it by itself (a slide and a fade, nothing that needs laying out again), so
+ * a running timer costs the page no work: before, it redrew ten times a second.
+ */
 export function TimerBar({ startedAt, endsAt, now, className }: { startedAt: number; endsAt: number; now: () => number; className?: string }) {
-  const left = useCountdown(endsAt, now) ?? 0;
-  const total = Math.max(1, endsAt - startedAt);
-  const frac = left / total;
+  // Where the timer stands is worked out once for each timer: the animation carries on from there.
+  const run = useMemo(() => {
+    const total = Math.max(1, endsAt - startedAt);
+    const gone = Math.min(total, Math.max(0, now() - startedAt));
+    return { animationDuration: `${total}ms`, animationDelay: `${-gone}ms` };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startedAt, endsAt]);
   return (
     <div className={`h-2 overflow-hidden rounded-full bg-white/15 ${className ?? ""}`}>
-      <div
-        className={`h-full rounded-full transition-[width] duration-100 ${frac < 0.25 ? "bg-red-500" : "bg-gold"}`}
-        style={{ width: `${frac * 100}%` }}
-      />
+      <div key={`${startedAt}:${endsAt}`} className="timer-run relative h-full overflow-hidden rounded-full bg-gold" style={run}>
+        <div className="timer-late absolute inset-0 bg-red-500" style={run} />
+      </div>
     </div>
   );
 }

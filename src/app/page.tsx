@@ -5,6 +5,7 @@ import { APP_NAME } from "@/shared/app";
 import { DESCRIPTION, SITE_TITLE, siteUrl } from "@/shared/site";
 import { GITHUB_URL, GitHubLink } from "@/components/site/GitHubLink";
 import { ScreensMock } from "@/components/site/ScreensMock";
+import { ResumeGame } from "@/components/ResumeGame";
 import { currentUser } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -76,6 +77,7 @@ export default async function Home() {
 
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip">
+      <ResumeGame />
       {/* Structured data for search engines: the site, the app and the questions answered below. */}
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd(base.origin)).replace(/</g, "\\u003c") }} />
       <a href="#main" className="btn-primary sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50">

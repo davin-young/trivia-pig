@@ -6,6 +6,9 @@ import { currentUser } from "@/server/session";
 import { hostRoleFor } from "@/server/access";
 import { pairing } from "@/server/pairingStore";
 import { grantCookieName } from "@/server/pairing";
+import { hasObject } from "@/server/storage";
+import { boardProblems, uploadedMedia } from "@/shared/boardCheck";
+import type { BoardContent } from "@/shared/board";
 import HostClient from "./HostClient";
 
 export const metadata: Metadata = { title: "Host" };
@@ -41,5 +44,19 @@ export default async function HostPage({ params }: { params: Promise<{ code: str
       </main>
     );
   }
-  return <HostClient code={code} gameId={game.id} role={role} />;
+  const problems = game.status === "LOBBY" && role !== "SCOREKEEPER" ? await lobbyProblems(game.setup) : [];
+  return <HostClient code={code} gameId={game.id} role={role} boardCheck={{ problems, boardId: game.boardId }} />;
+}
+
+/** Board check for the game's copy of the board, including uploads that have gone missing. */
+async function lobbyProblems(setup: unknown): Promise<string[]> {
+  const board = (setup as { board?: BoardContent } | null)?.board;
+  if (!board) return [];
+  try {
+    const urls = uploadedMedia(board);
+    const found = await Promise.all(urls.map((u) => hasObject(u.slice("/media/".length))));
+    return boardProblems(board, { missingMedia: new Set(urls.filter((_, i) => !found[i])) });
+  } catch {
+    return [];
+  }
 }

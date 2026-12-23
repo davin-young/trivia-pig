@@ -107,6 +107,20 @@ export const env = {
   get aiDraftsPerHour() {
     return Number(process.env.AI_DRAFTS_PER_HOUR ?? 10);
   },
+  // ---- Lock-screen alerts (optional; Web Push) ----
+  get vapidPublicKey() {
+    return process.env.VAPID_PUBLIC_KEY ?? "";
+  },
+  get vapidPrivateKey() {
+    return process.env.VAPID_PRIVATE_KEY ?? "";
+  },
+  /** mailto: (or https:) contact the push services can reach the operator at. */
+  get vapidSubject() {
+    return process.env.VAPID_SUBJECT ?? "";
+  },
+  get pushEnabled() {
+    return !!(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY && process.env.VAPID_SUBJECT);
+  },
   get s3() {
     return {
       endpoint: process.env.S3_ENDPOINT || undefined,

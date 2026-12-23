@@ -1,17 +1,25 @@
-import { z } from "zod";
-
-const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+// Nothing here needs the validation library, so every screen can theme itself without shipping
+// that library to phones. The schema that checks a saved theme is in themeSchema.ts.
+export const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 export const FONT_IDS = ["classic", "modern", "storybook", "typewriter"] as const;
 export type FontId = (typeof FONT_IDS)[number];
 
 /** A board's look: the board colour, the accent (money, highlights) and the lettering. */
-export const boardThemeSchema = z.object({
-  board: hex,
-  accent: hex,
-  font: z.enum(FONT_IDS).default("classic"),
-});
-export type BoardTheme = z.infer<typeof boardThemeSchema>;
+export interface BoardTheme {
+  board: string;
+  accent: string;
+  font: FontId;
+}
+
+/** The theme if it is a well-formed one (the same test as boardThemeSchema), else null. */
+export function parseTheme(input: unknown): BoardTheme | null {
+  if (!input || typeof input !== "object") return null;
+  const { board, accent, font } = input as Record<string, unknown>;
+  if (typeof board !== "string" || !HEX_COLOR.test(board) || typeof accent !== "string" || !HEX_COLOR.test(accent)) return null;
+  if (font !== undefined && !FONT_IDS.includes(font as FontId)) return null;
+  return { board, accent, font: (font as FontId | undefined) ?? "classic" };
+}
 
 export const DEFAULT_THEME: BoardTheme = { board: "#0a1a9e", accent: "#ffcf3f", font: "classic" };
 
@@ -62,13 +70,13 @@ export function contrast(a: string, b: string): number {
  * reaches 7:1, then the accent is lightened until it reaches 4.5:1 on that board.
  */
 export function safeTheme(input: BoardTheme | null | undefined): BoardTheme {
-  const t = boardThemeSchema.safeParse(input);
-  if (!t.success) return DEFAULT_THEME;
-  let board = toRgb(t.data.board);
+  const t = parseTheme(input);
+  if (!t) return DEFAULT_THEME;
+  let board = toRgb(t.board);
   for (let i = 0; i < 60 && contrast(toHex(board), "#ffffff") < 7; i++) board = mix(board, [0, 0, 0], 0.06);
-  let accent = toRgb(t.data.accent);
+  let accent = toRgb(t.accent);
   for (let i = 0; i < 60 && contrast(toHex(accent), toHex(board)) < 4.5; i++) accent = mix(accent, [255, 255, 255], 0.08);
-  return { board: toHex(board), accent: toHex(accent), font: t.data.font };
+  return { board: toHex(board), accent: toHex(accent), font: t.font };
 }
 
 /** CSS variables for a themed surface. Spread into `style` on a wrapper element. */
