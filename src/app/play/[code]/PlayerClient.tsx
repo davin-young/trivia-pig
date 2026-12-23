@@ -1259,6 +1259,7 @@ function Buzzer({ view, press, sent, opening, note, now, onFlash }: { view: Game
   // (Also after a wrong answer, when the buzzers open again: the button is still "Locked" until that instant.)
   const lightAt = opening && c && opening.clue === c.id && (c.stage === "reading" ? enabled : c.stage === "answering" && !answeringMe) && !locked && !view.paused ? opening.at : null;
   const litRef = useRef<HTMLSpanElement>(null);
+  const stealNext = c?.stage === "answering" && view.settings.stealSec > 0;
   useLayoutEffect(() => {
     const el = litRef.current;
     if (lightAt === null || !el || typeof el.animate !== "function") return;
@@ -1385,8 +1386,9 @@ function Buzzer({ view, press, sent, opening, note, now, onFlash }: { view: Game
           {detail && <span className="mt-3 block text-base font-semibold normal-case tracking-normal opacity-75">{detail}</span>}
         </span>
         {lightAt !== null && (
-          <span ref={litRef} aria-hidden data-lit-at={Math.round(lightAt)} className="pointer-events-none absolute -inset-1 flex items-center justify-center rounded-[2rem] border-4 border-black/25 bg-red-600 text-white opacity-0 [will-change:opacity]">
-            <span className="px-6">BUZZ!</span>
+          // After a wrong answer with a steal on, the button that follows says "STEAL!": the light matches it.
+          <span ref={litRef} aria-hidden data-lit-at={Math.round(lightAt)} className={`pointer-events-none absolute -inset-1 flex items-center justify-center rounded-[2rem] border-4 border-black/25 opacity-0 [will-change:opacity] ${stealNext ? "bg-orange-500 text-black" : "bg-red-600 text-white"}`}>
+            <span className="px-6">{stealNext ? "STEAL!" : "BUZZ!"}</span>
           </span>
         )}
       </button>
