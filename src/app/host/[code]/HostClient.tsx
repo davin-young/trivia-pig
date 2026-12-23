@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useGame } from "@/client/useGame";
 import { useWakeLock } from "@/client/useWakeLock";
@@ -11,7 +11,11 @@ import type { FxEvent, HostIntent, PresenceView } from "@/shared/protocol";
 import { ConnBanner, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
 import { MainPane } from "./main";
 import { usePrivacyMode } from "./Peek";
-import { DevicesPanel, DisplayPanel, HistoryPanel, PlayersPanel, SettingsPanel, SoundPanel, SpeedPanel } from "./panels";
+
+// The side panels (players, display, sound, settings, history, speed, devices) are not needed to
+// run a clue: they are fetched once the host screen is up, so they are there before a first tap.
+const loadPanels = () => import("./panels");
+const PanelBody = lazy(loadPanels);
 
 /** More contestants than this and a wide host screen shows the scores in two columns. */
 const SCORES_ONE_COLUMN = 9;
@@ -53,7 +57,7 @@ export function useHost(): HostCtx {
   return c;
 }
 
-type Panel = "players" | "display" | "sound" | "settings" | "history" | "speed" | "devices" | null;
+export type Panel = "players" | "display" | "sound" | "settings" | "history" | "speed" | "devices" | null;
 
 export default function HostClient({ code, gameId, role }: { code: string; gameId: string; role: string }) {
   // Game sounds normally come from the big screen. When no display is connected (testing, or
@@ -93,6 +97,9 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
     if (soundSettings) sound().apply(soundSettings);
   }, [soundSettings]);
   const [panel, setPanel] = useState<Panel>(null);
+  useEffect(() => {
+    void loadPanels().catch(() => {});
+  }, []);
   const [privacy, setPrivacy] = usePrivacyMode();
   useWakeLock();
   const [mobileTab, setMobileTab] = useState<"game" | "scores">("game");
@@ -186,13 +193,9 @@ export default function HostClient({ code, gameId, role }: { code: string; gameI
       </main>
       {panel && (
         <Sheet onClose={() => setPanel(null)} title={PANEL_TITLES[panel]}>
-          {panel === "players" && <PlayersPanel />}
-          {panel === "display" && <DisplayPanel />}
-          {panel === "sound" && <SoundPanel />}
-          {panel === "settings" && <SettingsPanel />}
-          {panel === "history" && <HistoryPanel />}
-          {panel === "speed" && <SpeedPanel />}
-          {panel === "devices" && <DevicesPanel />}
+          <Suspense fallback={<p className="p-4 text-center text-sm text-white/50">Loading…</p>}>
+            <PanelBody panel={panel} />
+          </Suspense>
         </Sheet>
       )}
       {toastMsg && (

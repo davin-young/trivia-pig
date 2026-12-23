@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import confetti from "canvas-confetti";
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useGame, useTick } from "@/client/useGame";
 import { readingTimeMs } from "@/engine/reading";
 import { sound } from "@/client/sound";
@@ -11,7 +10,6 @@ import { useWakeLock } from "@/client/useWakeLock";
 import type { GameView } from "@/engine/views";
 import { TEAM_COLORS } from "@/shared/lists";
 import type { FxEvent, MiniView, PresenceStatus, PresenceView } from "@/shared/protocol";
-import { MiniScreen } from "@/components/minigames/MiniScreen";
 import { LOBBY_GAME_INFO, PARTY_KINDS } from "@/shared/minigames";
 import { Ink } from "@/components/Ink";
 import {
@@ -128,17 +126,21 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     if (view) sound().apply(view.settings.sound);
   }, [view?.settings.sound]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // "Time's up" when any timer hits zero (once per timer).
+  // "Time's up" when any timer hits zero (once per timer). One timeout set for that moment: a
+  // tick here would redraw the whole screen ten times a second for as long as a timer runs.
   const timerEnd = view?.timer?.endsAt ?? null;
-  const left = useCountdown(timerEnd, now);
   const firedFor = useRef<number | null>(null);
   useEffect(() => {
-    if (timerEnd && left === 0 && firedFor.current !== timerEnd) {
+    if (!timerEnd) return;
+    const t = setTimeout(() => {
+      const v = viewRef.current;
+      if (firedFor.current === timerEnd || v?.timer?.endsAt !== timerEnd) return;
       firedFor.current = timerEnd;
-      if (view?.timer?.label !== "final") sound().play("timesUp");
-      if (view?.settings.captions) say("[beeps] Time is up");
-    }
-  }, [left, timerEnd, view?.timer?.label]);
+      if (v.timer.label !== "final") sound().play("timesUp");
+      if (v.settings.captions) say("[beeps] Time is up");
+    }, Math.max(0, timerEnd - now()));
+    return () => clearTimeout(t);
+  }, [timerEnd, now]);
 
   // Upbeat original loop while the room fills (and during a break); it stops the moment the game is on.
   const inLobby = view?.phase === "lobby" || !!view?.onBreak;
@@ -305,6 +307,9 @@ const TILTS = [-2.2, 1.6, -1.1, 2.4, -1.8, 0.9, 2, -2.6, 1.2, -0.7];
  * and a wall of name cards that pop in as each person finishes drawing theirs.
  */
 function Lobby({ view, presence, now, mini }: { view: GameView; presence: PresenceView | null; now: () => number; mini: MiniView | null }) {
+  useEffect(() => {
+    void loadMiniScreen().catch(() => {});
+  }, []);
   const round = mini?.round ?? null;
   // The bigger lobby games take the place of the player cards. The way in stays where it is.
   const stage = !!round && !!PARTY_KINDS[round.kind];
@@ -377,7 +382,9 @@ function Lobby({ view, presence, now, mini }: { view: GameView; presence: Presen
       <div className={`flex min-h-0 min-w-0 flex-1 flex-col gap-[2vmin] ${alone && showWayIn ? "hidden" : ""}`}>
       {stage && round && (
         <GameFit fill min={GAME_WIDE_VMIN[round.kind]}>
-          <MiniScreen view={view} round={round} now={now} />
+          <Suspense fallback={null}>
+            <MiniScreen view={view} round={round} now={now} />
+          </Suspense>
         </GameFit>
       )}
       <div ref={wall} className={`grid min-h-0 min-w-0 flex-1 place-content-center overflow-hidden ${stage ? "hidden" : ""}`} style={{ gridTemplateColumns: `repeat(${fit.cols}, ${fit.w}px)`, gap: fit.gap, fontSize: fit.w * 0.075 }}>
@@ -424,7 +431,9 @@ function Lobby({ view, presence, now, mini }: { view: GameView; presence: Presen
       </div>
       {round && !stage && (
         <GameFit>
-          <MiniScreen view={view} round={round} now={now} />
+          <Suspense fallback={null}>
+            <MiniScreen view={view} round={round} now={now} />
+          </Suspense>
         </GameFit>
       )}
       </div>
@@ -562,8 +571,24 @@ function GameFit({ fill = false, share = 0.62, min = GAME_MIN_VMIN, children }: 
 
 // -------------------------------------------------------------------- board
 
+// The lobby games and the winner's confetti are not part of what the screen needs to start:
+// they are fetched once the page is up (the games) or when they are first wanted (the confetti).
+const loadMiniScreen = () => import("@/components/minigames/MiniScreen").then((m) => ({ default: m.MiniScreen }));
+const MiniScreen = lazy(loadMiniScreen);
+
+/** Rounds whose board this page has already filled in, cell by cell. */
+const boardsFilled = new Set<string>();
+
 function BoardGrid({ view }: { view: GameView }) {
   const board = view.board;
+  // The cells flip in one after another when a round's board first comes up, over more than a
+  // second. Coming back from a clue the board is simply there: the host is waiting to pick.
+  const round = `${view.code}:${view.roundIndex}`;
+  const untouched = !board?.categories.some((cat) => cat.clues.some((cell) => cell?.used));
+  const fill = useMemo(() => untouched && !boardsFilled.has(round), [round]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    boardsFilled.add(round);
+  }, [round]);
   if (!board) return null;
   const cols = board.categories.length;
   const rows = board.values.length;
@@ -576,7 +601,7 @@ function BoardGrid({ view }: { view: GameView }) {
         style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `1.25fr repeat(${rows}, minmax(0, 1fr))` }}
       >
         {board.categories.map((cat, ci) => (
-          <div key={cat.id} className="board-cell anim-fill grid place-items-center overflow-hidden px-[0.8vmin] text-center" style={{ animationDelay: `${ci * 60}ms` }}>
+          <div key={cat.id} className={`board-cell grid place-items-center overflow-hidden px-[0.8vmin] text-center ${fill ? "anim-fill" : ""}`} style={fill ? { animationDelay: `${ci * 60}ms` } : undefined}>
             <span className="cat-text" style={{ fontSize: `${Math.min(3.6, 22 / Math.max(cols, 3))}vmin` }}>{cat.name}</span>
           </div>
         ))}
@@ -585,7 +610,7 @@ function BoardGrid({ view }: { view: GameView }) {
             const cell = cat.clues[ri];
             const show = cell && cell.playable && !cell.used;
             return (
-              <div key={`${cat.id}-${ri}`} className="board-cell anim-fill grid place-items-center" style={{ animationDelay: `${200 + ((ri * cols + ci) * 37) % 900}ms` }}>
+              <div key={`${cat.id}-${ri}`} className={`board-cell grid place-items-center ${fill ? "anim-fill" : ""}`} style={fill ? { animationDelay: `${200 + ((ri * cols + ci) * 37) % 900}ms` } : undefined}>
                 {show && <span className="money" style={{ fontSize: `${Math.min(7, 40 / Math.max(cols, 4))}vmin` }}>${cell.value}</span>}
               </div>
             );
@@ -656,7 +681,7 @@ function BuzzTimes({ view }: { view: GameView }) {
         <span
           key={b.playerId}
           className={`anim-chip flex items-baseline gap-[0.8vmin] rounded-full px-[1.6vmin] py-[0.4vmin] ${i === 0 ? "bg-gold font-bold text-black" : "bg-black/50 text-white"}`}
-          style={{ animationDelay: `${i * 90}ms` }}
+          style={{ animationDelay: `${i * 40}ms` }}
         >
           <span>{i === 0 ? "⚡" : `${i + 1}.`}</span>
           <span className="max-w-[22vmin] truncate">{playerName(view, b.playerId)}</span>
@@ -816,7 +841,7 @@ function PodiumScore({ score, streak }: { score: number; streak: number }) {
   const shown = useAnimatedNumber(score);
   const delta = useDelta(score);
   return (
-    <div className={`money relative grid h-[36%] place-items-center overflow-hidden bg-[var(--board)] text-[min(3.6vmin,23cqw)] ${shown < 0 ? "!text-red-400" : ""}`}>
+    <div className={`money relative grid h-[36%] place-items-center overflow-hidden [contain:content] bg-[var(--board)] text-[min(3.6vmin,23cqw)] ${shown < 0 ? "!text-red-400" : ""}`}>
       {formatScore(shown)}
       {streak >= 3 && (
         <span className="absolute right-[0.5vmin] top-[0.2vmin] rounded-full bg-black/45 px-[0.6vmin] font-sans text-[1.7vmin] font-bold text-white" title={`${streak} right in a row`}>
@@ -901,11 +926,12 @@ function PodiumRow({ view, list: everyone, presence }: { view: GameView; list: C
         const isTeam = view.settings.mode === "team";
         const attempted = view.clue?.attempted.includes(c.id);
         const light = contestantLight(c, presence);
+        const lit = buzzed || ddId === c.id;
         return (
-          <div
-            key={c.id}
-            className={`@container flex min-w-0 max-w-[30vmin] flex-1 flex-col overflow-hidden rounded-[1vmin] border-[0.3vmin] bg-[var(--board-deep)] transition ${buzzed || ddId === c.id ? "podium-buzzed border-gold" : "border-[#6b5a2a]"} ${attempted ? "opacity-50" : ""}`}
-          >
+          <div key={c.id} className={`@container relative flex min-w-0 max-w-[30vmin] flex-1 flex-col rounded-[1vmin] transition ${attempted ? "opacity-50" : ""}`}>
+            {/* The glow is a layer of its own that only fades: the browser never repaints the podium for it. */}
+            {lit && <span className="podium-glow" aria-hidden />}
+            <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-[1vmin] border-[0.3vmin] bg-[var(--board-deep)] ${lit ? "border-gold" : "border-[#6b5a2a]"}`}>
             <PodiumScore score={score} streak={view.streaks[c.id] ?? 0} />
             <div className="relative min-h-0 flex-1 p-[0.5vmin] text-[min(2.4vmin,17cqw)]">
               {isTeam ? (
@@ -928,6 +954,7 @@ function PodiumRow({ view, list: everyone, presence }: { view: GameView; list: C
               {view.controlId === c.id && view.phase === "board" && <div className="absolute right-[0.5vmin] top-[0.3vmin] text-[1.8vmin] text-gold">●</div>}
               {/* The light: green while their phone is connected. */}
               {light && <span role="img" aria-label={LIGHTS[light].label} title={LIGHTS[light].label} className={`absolute bottom-[0.6vmin] left-[0.6vmin] h-[1.3vmin] w-[1.3vmin] rounded-full ${LIGHTS[light].cls}`} />}
+            </div>
             </div>
           </div>
         );
@@ -1081,13 +1108,22 @@ function WinnerScreen({ view }: { view: GameView }) {
     const end = Date.now() + 4500;
     const colors = ["#ffcf3f", "#ffffff", "#4ff0b1", "#ff5d73", "#7bdff2"];
     let raf = 0;
-    const frame = () => {
-      confetti({ particleCount: 5, angle: 60, spread: 70, origin: { x: 0, y: 0.7 }, colors });
-      confetti({ particleCount: 5, angle: 120, spread: 70, origin: { x: 1, y: 0.7 }, colors });
-      if (Date.now() < end) raf = requestAnimationFrame(frame);
+    let gone = false;
+    void import("canvas-confetti")
+      .then(({ default: confetti }) => {
+        const frame = () => {
+          if (gone) return;
+          confetti({ particleCount: 5, angle: 60, spread: 70, origin: { x: 0, y: 0.7 }, colors });
+          confetti({ particleCount: 5, angle: 120, spread: 70, origin: { x: 1, y: 0.7 }, colors });
+          if (Date.now() < end) raf = requestAnimationFrame(frame);
+        };
+        frame();
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+      cancelAnimationFrame(raf);
     };
-    frame();
-    return () => cancelAnimationFrame(raf);
   }, []);
   return (
     <div className="flex h-full flex-col items-center overflow-hidden bg-gradient-to-b from-[var(--board)] to-[var(--board-edge)] p-[3vmin]">
