@@ -60,6 +60,8 @@ function slowLink(delay: number): Promise<{ base: string; close: () => void }> {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ base: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`, close: () => server.close() })));
 }
 
+/** A value written into script text for the page: JSON, with the characters that could end a script or a line escaped. */
+const js = (v: unknown) => JSON.stringify(v).replace(/[<>/\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (what: string, ok: unknown, detail = "") => {
@@ -80,8 +82,8 @@ async function tab(url: string, mobile: boolean, cookie?: string) {
   ws.onmessage = (ev) => {
     const m = JSON.parse(String(ev.data)) as { id?: number; method?: string; result?: Record<string, unknown>; params?: Record<string, never> };
     if (m.id && waiting.has(m.id)) waiting.get(m.id)!(m.result ?? {});
-    if (m.method === "Runtime.exceptionThrown") errors.push(`exception: ${JSON.stringify((m.params as { exceptionDetails?: { text?: string; exception?: { description?: string } } }).exceptionDetails?.exception?.description ?? m.params).slice(0, 300)}`);
-    if (m.method === "Runtime.consoleAPICalled" && (m.params as { type?: string }).type === "error") errors.push(`console.error: ${JSON.stringify((m.params as { args?: { value?: unknown; description?: string }[] }).args?.map((a) => a.value ?? a.description)).slice(0, 300)}`);
+    if (m.method === "Runtime.exceptionThrown") errors.push(`exception: ${js((m.params as { exceptionDetails?: { text?: string; exception?: { description?: string } } }).exceptionDetails?.exception?.description ?? m.params).slice(0, 300)}`);
+    if (m.method === "Runtime.consoleAPICalled" && (m.params as { type?: string }).type === "error") errors.push(`console.error: ${js((m.params as { args?: { value?: unknown; description?: string }[] }).args?.map((a) => a.value ?? a.description)).slice(0, 300)}`);
   };
   const send = (method: string, params: Record<string, unknown> = {}) => new Promise<Record<string, unknown>>((resolve) => (waiting.set(++id, resolve), ws.send(JSON.stringify({ id, method, params }))));
   const evaluate = async (expression: string) => ((await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result as { value?: unknown })?.value;
@@ -157,10 +159,10 @@ async function main() {
   const phone = await tab("", true);
   await phone.go(`${PHONE_BASE}/readyz`);
   await sleep(800);
-  await phone.evaluate(`localStorage.setItem(${JSON.stringify(`jp:player:${game.code}`)}, ${JSON.stringify(cy.token)})`);
+  await phone.evaluate(`localStorage.setItem(${js(`jp:player:${game.code}`)}, ${js(cy.token)})`);
   await phone.go(`${PHONE_BASE}/play/${game.code}`);
   check("the phone page loads into the lobby as Cy", await phone.until(`document.body.innerText.includes('Cy')`, "phone page", 90_000));
-  const click = (t: typeof hostTab, text: string) => t.evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.includes(${JSON.stringify(text)}) && !x.disabled); if (!b) return false; b.click(); return true; })()`);
+  const click = (t: typeof hostTab, text: string) => t.evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.includes(${js(text)}) && !x.disabled); if (!b) return false; b.click(); return true; })()`);
   const text = async (t: typeof hostTab) => String(await t.evaluate(`document.body.innerText`));
   check("the host's lobby offers a practice buzz", await hostTab.until(`[...document.querySelectorAll('button')].some((b) => b.textContent.includes('Practice buzz'))`, "host lobby", 90_000));
 

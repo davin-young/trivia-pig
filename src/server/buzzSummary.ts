@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir } from "node:fs/promises";
 import path from "node:path";
 import { PRACTICE_CLUE_ID } from "@/engine/types";
 import { linkGrade, type LinkGrade } from "@/shared/protocol";
@@ -230,11 +230,16 @@ export async function gameLogText(code: string, from: Date, to: Date, dir = proc
     const date = name.slice(7, 17);
     if (date < first || date > last) continue;
     try {
-      const file = path.join(dir, name);
-      const size = (await stat(file)).size;
-      if (size > budget) break;
-      budget -= size;
-      for (const line of (await readFile(file, "utf8")).split("\n")) if (line.includes(needle)) out.push(line);
+      // One open file for the size check and the read, so the file measured is the file read.
+      const file = await open(path.join(dir, name), "r");
+      try {
+        const size = (await file.stat()).size;
+        if (size > budget) break;
+        budget -= size;
+        for (const line of (await file.readFile("utf8")).split("\n")) if (line.includes(needle)) out.push(line);
+      } finally {
+        await file.close();
+      }
     } catch {
       // A file that went away (logs are kept two weeks) is a day with nothing to say.
     }
