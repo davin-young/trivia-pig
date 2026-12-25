@@ -257,9 +257,12 @@ async function main() {
   await phone.send("Input.dispatchMouseEvent", { type: "mousePressed", ...drag[0], button: "left", buttons: 1, clickCount: 1 });
   for (const pt of drag.slice(1)) await phone.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...pt, button: "left", buttons: 1 });
   await phone.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...drag[drag.length - 1], button: "left", clickCount: 1 });
+  // Long enough for the drawing to save by itself. The typed words and "Lock in" then come
+  // right behind that save, which is where the newest answer used to be refused and lost.
+  check("the drawing saves by itself", await phone.until(`/Answer saved/.test(document.body.innerText)`, "autosave", 8_000));
   await phone.evaluate(`document.querySelector('input[placeholder^="Or type"]').focus()`);
   await phone.send("Input.insertText", { text: "from the phone" });
-  check("the phone locks its answer in", (await click(phone, "Lock in answer")) && (await phone.until(`/Answer saved/.test(document.body.innerText)`, "saved", 10_000)));
+  check("typed words locked in straight after an autosave are saved at once", (await click(phone, "Lock in answer")) && (await sleep(1500), /Answer saved/.test(await text(phone))) && !/Slow down/.test(await text(phone)));
   await act({ type: "allPlay/close" });
   check("after pencils down the phone shows its own drawing and its typed words", await phone.until(`/from the phone/i.test(document.body.innerText) && !!document.querySelector('svg path, canvas')`, "phone own answer", 15_000));
   await phone.shot("phone-all-play");

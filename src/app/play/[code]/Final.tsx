@@ -3,12 +3,13 @@
 // Final Jeopardy on a phone: the wager, the written answer and the result. Fetched apart from the
 // page (see lazyParts.tsx).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { DrawingPad } from "@/components/DrawingPad";
 import { Ink } from "@/components/Ink";
 import { MediaView, TimerBar, formatScore, useCountdown } from "@/components/game";
 import type { GameView } from "@/engine/views";
-import { FINAL_CANVAS, isEmptyDrawing, type Drawing } from "@/shared/strokes";
+import { FINAL_CANVAS, type Drawing } from "@/shared/strokes";
+import { useAnswerSaver } from "./answerSaver";
 import { Center, type Emit } from "./shared";
 
 export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () => number }) {
@@ -18,37 +19,13 @@ export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; n
   const [msg, setMsg] = useState<string | null>(null);
   const [answer, setAnswer] = useState<Drawing | null>(me.finalAnswer);
   const [typed, setTyped] = useState(me.finalTyped ?? "");
-  const [saved, setSaved] = useState<"idle" | "saving" | "saved" | "error">(me.finalAnswer ? "saved" : "idle");
-  const pending = useRef<NodeJS.Timeout | null>(null);
   const left = useCountdown(f.stage === "writing" ? f.endsAt : null, now);
 
-  const submit = useCallback(
-    async (d: Drawing | null, t: string) => {
-      setSaved("saving");
-      const r = await emit("player:finalAnswer", { drawing: d && !isEmptyDrawing(d) ? d : null, typed: t || undefined });
-      setSaved(r.ok ? "saved" : "error");
-      if (!r.ok) setMsg(r.error);
-    },
-    [emit],
-  );
-
-  // Autosave the drawing shortly after each stroke so nothing is lost at time's up.
-  const queue = (d: Drawing | null, t: string) => {
-    if (pending.current) clearTimeout(pending.current);
-    setSaved("idle");
-    pending.current = setTimeout(() => void submit(d, t), 2200);
-  };
-  useEffect(() => () => {
-    if (pending.current) clearTimeout(pending.current);
-  }, []);
-
-  // Flush right before time runs out.
+  const { saved, msg: saveMsg, queue, saveNow } = useAnswerSaver(emit, "player:finalAnswer", !!(me.finalAnswer || me.finalTyped));
+  // Send what is on the phone right before time runs out.
   useEffect(() => {
-    if (left !== null && left < 900 && left > 0 && saved === "idle") {
-      if (pending.current) clearTimeout(pending.current);
-      void submit(answer, typed);
-    }
-  }, [left, saved, answer, typed, submit]);
+    if (left !== null && left < 900 && left > 0 && saved === "idle") saveNow(answer, typed);
+  }, [left, saved, answer, typed, saveNow]);
 
   if (!me.finalEligible) {
     return (
@@ -136,10 +113,10 @@ export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; n
             queue(answer, e.target.value);
           }}
         />
-        <button className="btn-primary py-3 text-lg" onClick={() => void submit(answer, typed)} disabled={saved === "saving"}>
+        <button className="btn-primary py-3 text-lg" onClick={() => saveNow(answer, typed)} disabled={saved === "saving"}>
           {saved === "saved" ? "✓ Answer saved — tap to resave" : saved === "saving" ? "Saving…" : "Lock in answer"}
         </button>
-        {msg && <div className="text-red-300">{msg}</div>}
+        {saveMsg && <div className="text-red-300">{saveMsg}</div>}
       </div>
     );
   }
