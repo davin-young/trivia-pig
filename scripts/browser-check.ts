@@ -146,12 +146,18 @@ async function main() {
     try { rmSync(profile, { recursive: true, force: true }); } catch {}
   };
   process.on("exit", done);
-  for (let i = 0; i < 50; i++) {
+  // Wait for Chrome to open its control port. A cold CI runner has taken more than ten seconds,
+  // so this allows two minutes and says plainly when Chrome never came up or died starting.
+  let exited: number | null | undefined;
+  chrome.on("exit", (code) => (exited = code));
+  let up = false;
+  for (let i = 0; i < 600 && !up && exited === undefined; i++) {
     try {
-      if ((await fetch(`http://127.0.0.1:${PORT}/json/version`)).ok) break;
+      up = (await fetch(`http://127.0.0.1:${PORT}/json/version`)).ok;
     } catch {}
-    await sleep(200);
+    if (!up) await sleep(200);
   }
+  if (!up) throw new Error(exited !== undefined ? `Chrome exited (code ${exited}) before it was ready: ${CHROME}` : `Chrome did not open its control port ${PORT} in two minutes: ${CHROME}`);
   const hostTab = await tab("", false, cookie);
   await hostTab.go(`${BASE}/host/${game.code}`);
   const tv = await tab("", false);
