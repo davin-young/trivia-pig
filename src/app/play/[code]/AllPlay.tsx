@@ -2,12 +2,13 @@
 
 // The all-play clue on a phone. Fetched apart from the page (see lazyParts.tsx).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { DrawingPad } from "@/components/DrawingPad";
 import { Ink } from "@/components/Ink";
 import { MediaView, TimerBar, useCountdown } from "@/components/game";
 import type { GameView } from "@/engine/views";
-import { FINAL_CANVAS, isEmptyDrawing, type Drawing } from "@/shared/strokes";
+import { FINAL_CANVAS, type Drawing } from "@/shared/strokes";
+import { useAnswerSaver } from "./answerSaver";
 import { Center, type Emit } from "./shared";
 
 /** All-play clue: everyone writes (or types) an answer; the host rules on each one. */
@@ -17,36 +18,14 @@ export function AllPlayPlayer({ view, emit, now }: { view: GameView; emit: Emit;
   const ap = c.allPlay!;
   const [answer, setAnswer] = useState<Drawing | null>(me.allPlayAnswer);
   const [typed, setTyped] = useState(me.allPlayTyped ?? "");
-  const [saved, setSaved] = useState<"idle" | "saving" | "saved" | "error">(me.allPlayAnswer || me.allPlayTyped ? "saved" : "idle");
-  const [msg, setMsg] = useState<string | null>(null);
-  const pending = useRef<NodeJS.Timeout | null>(null);
   const writing = ap.stage === "writing" && c.stage !== "revealed";
   const left = useCountdown(writing ? ap.endsAt : null, now);
 
-  const submit = useCallback(
-    async (d: Drawing | null, t: string) => {
-      setSaved("saving");
-      const r = await emit("player:allPlayAnswer", { drawing: d && !isEmptyDrawing(d) ? d : null, typed: t || undefined });
-      setSaved(r.ok ? "saved" : "error");
-      setMsg(r.ok ? null : r.error);
-    },
-    [emit],
-  );
-  const queue = (d: Drawing | null, t: string) => {
-    if (pending.current) clearTimeout(pending.current);
-    setSaved("idle");
-    pending.current = setTimeout(() => void submit(d, t), 2200);
-  };
-  useEffect(() => () => {
-    if (pending.current) clearTimeout(pending.current);
-  }, []);
-  // Flush right before time runs out.
+  const { saved, msg: saveMsg, queue, saveNow } = useAnswerSaver(emit, "player:allPlayAnswer", !!(me.allPlayAnswer || me.allPlayTyped));
+  // Send what is on the phone right before time runs out.
   useEffect(() => {
-    if (left !== null && left < 900 && left > 0 && saved === "idle") {
-      if (pending.current) clearTimeout(pending.current);
-      void submit(answer, typed);
-    }
-  }, [left, saved, answer, typed, submit]);
+    if (left !== null && left < 900 && left > 0 && saved === "idle") saveNow(answer, typed);
+  }, [left, saved, answer, typed, saveNow]);
 
   const header = (
     <div className="rounded-xl bg-[var(--board)] p-3 text-center">
@@ -85,10 +64,10 @@ export function AllPlayPlayer({ view, emit, now }: { view: GameView; emit: Emit;
             queue(answer, e.target.value);
           }}
         />
-        <button className="btn-primary py-3 text-lg" onClick={() => void submit(answer, typed)} disabled={saved === "saving"}>
+        <button className="btn-primary py-3 text-lg" onClick={() => saveNow(answer, typed)} disabled={saved === "saving"}>
           {saved === "saved" ? "✓ Answer saved (tap to resave)" : saved === "saving" ? "Saving…" : "Lock in answer"}
         </button>
-        {msg && <div className="text-red-300">{msg}</div>}
+        {saveMsg && <div className="text-red-300">{saveMsg}</div>}
       </div>
     );
   }
@@ -100,7 +79,10 @@ export function AllPlayPlayer({ view, emit, now }: { view: GameView; emit: Emit;
       <div className="text-5xl">{judged === true ? "✅" : judged === false ? "❌" : "🤞"}</div>
       <h2 className="text-xl font-bold">{judged === true ? `Correct! +$${c.value}` : judged === false ? "Not this time" : "Pencils down! Watch the big screen"}</h2>
       {me.allPlayAnswer ? (
-        <Ink drawing={me.allPlayAnswer} className="aspect-video w-full max-w-sm rounded-xl bg-[var(--board-deep)]" />
+        <>
+          <Ink drawing={me.allPlayAnswer} className="aspect-video w-full max-w-sm rounded-xl bg-[var(--board-deep)]" />
+          {me.allPlayTyped && <p className="clue-text text-lg">“{me.allPlayTyped}”</p>}
+        </>
       ) : me.allPlayTyped ? (
         <p className="clue-text text-lg">{me.allPlayTyped}</p>
       ) : (

@@ -376,6 +376,22 @@ function drawingThrottle(socket: GameSocket): boolean {
   return true;
 }
 
+/**
+ * A written answer (the Final, "everybody plays") saves as the player writes, and again on "Lock
+ * in": one save per socket in this long. It is shorter than the two seconds a name or face gets,
+ * because a refused answer save is the newest answer not arriving, and the host may close the
+ * answers a moment later. The phone waits this long between saves and retries a refused one
+ * (app/play/[code]/answerSaver.ts); canSubmitAnswer caps how many a player sends in a game.
+ */
+export const ANSWER_GAP_MS = 500;
+const lastAnswerAt = new WeakMap<object, number>();
+function answerThrottle(socket: GameSocket): boolean {
+  const now = gameNow();
+  if (now - (lastAnswerAt.get(socket) ?? 0) < ANSWER_GAP_MS) return false;
+  lastAnswerAt.set(socket, now);
+  return true;
+}
+
 const TOO_MANY_CHANGES = "You've changed your name or drawing too many times in this game";
 
 /** Exported for tests. */
@@ -535,7 +551,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
   "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
-    if (!drawingThrottle(socket)) return { ok: false, error: "Slow down" };
+    if (!answerThrottle(socket)) return { ok: false, error: "Slow down" };
     if (!game.canSubmitAnswer(pid)) return { ok: false, error: "Too many answers" };
     const res = game.dispatch(
       { type: "player/finalAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed },
@@ -546,7 +562,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
   "player:allPlayAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
-    if (!drawingThrottle(socket)) return { ok: false, error: "Slow down" };
+    if (!answerThrottle(socket)) return { ok: false, error: "Slow down" };
     if (!game.canSubmitAnswer(pid)) return { ok: false, error: "Too many answers" };
     const res = game.dispatch(
       { type: "player/allPlayAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed },

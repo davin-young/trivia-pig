@@ -243,6 +243,41 @@ async function main() {
     await act({ type: "clue/close" });
     await sleep(2500); // between clues: the screens send their records
   }
+  // ---- an "everybody plays" clue: typed words show on the host and the big screen, with or without a drawing
+  await act({ type: "clue/open", clueId: clues[2], allPlay: true });
+  await sleep(600);
+  const scribble = { v: 1, w: 800, h: 450, strokes: [{ c: "#ffffff", s: 8, p: [[40, 40, 0.5], [300, 200, 0.5], [500, 80, 0.5]] }] };
+  check("a player sends a drawing and typed words", (await emit(ann.s, "player:allPlayAnswer", { drawing: scribble, typed: "drawn and typed" })).ok);
+  check("another sends typed words only", (await emit(bob.s, "player:allPlayAnswer", { drawing: null, typed: "typed only" })).ok);
+  // Cy answers on the real phone page: a line on the pad, then typed words.
+  const padAt = `(() => { const e = document.querySelector('div[style*="touch-action: none"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`;
+  check("the phone shows the pad to write on", await phone.until(`!!(${padAt})`, "all-play pad", 20_000));
+  const pad = (await phone.evaluate(padAt)) as { x: number; y: number; w: number; h: number };
+  const drag = [[0.2, 0.3], [0.4, 0.6], [0.6, 0.4], [0.8, 0.7]].map(([fx, fy]) => ({ x: pad.x + pad.w * fx, y: pad.y + pad.h * fy }));
+  await phone.send("Input.dispatchMouseEvent", { type: "mousePressed", ...drag[0], button: "left", buttons: 1, clickCount: 1 });
+  for (const pt of drag.slice(1)) await phone.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...pt, button: "left", buttons: 1 });
+  await phone.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...drag[drag.length - 1], button: "left", clickCount: 1 });
+  // Long enough for the drawing to save by itself. The typed words and "Lock in" then come
+  // right behind that save, which is where the newest answer used to be refused and lost.
+  check("the drawing saves by itself", await phone.until(`/Answer saved/.test(document.body.innerText)`, "autosave", 8_000));
+  await phone.evaluate(`document.querySelector('input[placeholder^="Or type"]').focus()`);
+  await phone.send("Input.insertText", { text: "from the phone" });
+  check("typed words locked in straight after an autosave are saved at once", (await click(phone, "Lock in answer")) && (await sleep(1500), /Answer saved/.test(await text(phone))) && !/Slow down/.test(await text(phone)));
+  await act({ type: "allPlay/close" });
+  check("after pencils down the phone shows its own drawing and its typed words", await phone.until(`/from the phone/i.test(document.body.innerText) && !!document.querySelector('svg path, canvas')`, "phone own answer", 15_000));
+  await phone.shot("phone-all-play");
+  check("the host sees the phone's typed words under its drawing", await hostTab.until(`/typed: .from the phone/i.test(document.body.innerText)`, "host phone answer", 15_000));
+  check("the host sees both players' typed words", await hostTab.until(`/drawn and typed/i.test(document.body.innerText) && /typed only/i.test(document.body.innerText)`, "host typed answers", 15_000));
+  await hostTab.shot("host-all-play");
+  await act({ type: "allPlay/judge", contestantId: ann.id, correct: true });
+  await act({ type: "allPlay/judge", contestantId: bob.id, correct: false });
+  check("the big screen shows both players' typed words", await tv.until(`/drawn and typed/i.test(document.body.innerText) && /typed only/i.test(document.body.innerText)`, "tv typed answers", 15_000));
+  await tv.shot("tv-all-play");
+  await act({ type: "clue/reveal" });
+  await sleep(300);
+  await act({ type: "clue/close" });
+  await sleep(1500);
+
   // ---- the screens a phone fetches apart from the page: the Final and the end of the game
   await act({ type: "final/start" });
   check("the phone shows the Final wager", await phone.until(`/Your wager/.test(document.body.innerText)`, "Final wager", 20_000));
@@ -268,6 +303,53 @@ async function main() {
   await page.shot("results-buzzer");
   // Not for a player or a stranger: the page itself needs a sign-in.
   check("the results page is refused without a sign-in", !(await (await fetch(`${BASE}/results/${id}`, { redirect: "manual" })).text()).includes("How the buzzer did"));
+
+  // ---- the same in a team game: an answer belongs to the team, and its typed words still show
+  const tg = (await (await fetch(`${BASE}/api/games`, { method: "POST", headers: { ...headers, cookie }, body: JSON.stringify({ boardId: boards.boards[0].id, settings: { mode: "team", startCountdownSec: 0, answerTimerSec: 0, lobbyGame: false } }) })).json()) as { code: string };
+  const tjoin = async (name: string) => {
+    const sock = io(BASE, { path: "/socket.io", transports: ["websocket"], auth: { role: "player", code: tg.code, wire: 2 } });
+    sockets.push(sock);
+    await new Promise<void>((r) => sock.on("connect", () => r()));
+    const j = await emit(sock, "player:join", { name, signature: null });
+    if (!j.ok) throw new Error(`${name}: ${j.error}`);
+    return { s: sock, id: String(j.data?.playerId) };
+  };
+  const dee = await tjoin("Dee");
+  const eve = await tjoin("Eve");
+  const thost = io(BASE, { path: "/socket.io", transports: ["websocket"], auth: { role: "host", code: tg.code, wire: 2 }, extraHeaders: { cookie } });
+  sockets.push(thost);
+  type TV = { phase: string; teams: { id: string; name: string }[]; board?: { categories: { clues: { id: string }[] }[] }; host?: { dailyDoubles?: Record<string, string[]> } };
+  const tseen: { v: TV | null } = { v: null };
+  thost.on("state", (v: TV) => (tseen.v = v));
+  await new Promise<void>((r) => thost.on("connect", () => r()));
+  const tact = async (action: Record<string, unknown>) => {
+    const r = await emit(thost, "host:action", { action });
+    if (!r.ok) throw new Error(`team host ${String(action.type)}: ${r.error}`);
+  };
+  await tact({ type: "team/create", name: "Reds" });
+  await tact({ type: "team/create", name: "Blues" });
+  await sleep(500);
+  const [reds, blues] = tseen.v!.teams;
+  await tact({ type: "team/assign", playerId: dee.id, teamId: reds.id });
+  await tact({ type: "team/assign", playerId: eve.id, teamId: blues.id });
+  await hostTab.go(`${BASE}/host/${tg.code}`);
+  await tv.go(`${BASE}/display/${tg.code}`);
+  await tact({ type: "game/start", now: true });
+  await sleep(1200);
+  const tdd = new Set(Object.values(tseen.v!.host?.dailyDoubles ?? {}).flat());
+  const tclue = tseen.v!.board!.categories.flatMap((c) => c.clues.map((x) => x.id)).find((id) => !tdd.has(id))!;
+  await tact({ type: "clue/open", clueId: tclue, allPlay: true });
+  await sleep(600);
+  check("team game: a player sends a drawing and typed words for the team", (await emit(dee.s, "player:allPlayAnswer", { drawing: scribble, typed: "reds drew and typed" })).ok);
+  check("team game: the other team sends typed words only", (await emit(eve.s, "player:allPlayAnswer", { drawing: null, typed: "blues typed" })).ok);
+  await tact({ type: "allPlay/close" });
+  check("team game: the host sees both teams' typed words", await hostTab.until(`/reds drew and typed/i.test(document.body.innerText) && /blues typed/i.test(document.body.innerText)`, "team host typed", 60_000));
+  await hostTab.shot("host-all-play-teams");
+  await tact({ type: "allPlay/judge", contestantId: reds.id, correct: true });
+  await tact({ type: "allPlay/judge", contestantId: blues.id, correct: false });
+  check("team game: the big screen shows both teams' typed words", await tv.until(`/reds drew and typed/i.test(document.body.innerText) && /blues typed/i.test(document.body.innerText)`, "team tv typed", 60_000));
+  await tv.shot("tv-all-play-teams");
+  await tact({ type: "game/end" });
 
   // ---- when a page's code breaks, and an address with nothing at it
   const crash = await tab("", false);

@@ -185,14 +185,22 @@ function AllPlayPanel({ view }: { view: GameView }) {
         return (
           <div key={x.id} className="relative flex flex-col items-center" style={{ width: `${w}vmin` }}>
             <div
-              className={`aspect-[16/9] w-full rounded-[1vmin] bg-[var(--board-deep)] p-[0.6vmin] shadow-xl ring-[0.4vmin] ${
+              className={`relative aspect-[16/9] w-full rounded-[1vmin] bg-[var(--board-deep)] p-[0.6vmin] shadow-xl ring-[0.4vmin] ${
                 judged === true ? "ring-green-400" : judged === false ? "ring-red-500/80" : "ring-white/15"
               }`}
             >
               {!shown ? (
                 <div className="grid h-full place-items-center text-[4vmin] text-white/40">?</div>
               ) : ap.answers[x.id] ? (
-                <Ink drawing={ap.answers[x.id]} className="h-full w-full" />
+                // Drawn and typed: the drawing gives up a strip along the bottom for the typed words.
+                <>
+                  <Ink drawing={ap.answers[x.id]} className={`w-full ${ap.typed[x.id] ? "h-[78%]" : "h-full"}`} />
+                  {ap.typed[x.id] && (
+                    <div className="clue-text absolute inset-x-0 bottom-0 grid h-[22%] place-items-center rounded-b-[1vmin] bg-black/55 px-[0.6vmin] text-center text-[1.9vmin] leading-none">
+                      <span className="max-w-full truncate">{ap.typed[x.id]}</span>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="clue-text grid h-full place-items-center px-[0.5vmin] text-[2.2vmin] leading-tight">{ap.typed[x.id] || "(blank)"}</div>
               )}
