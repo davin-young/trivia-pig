@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { Settings } from "@/engine/types";
 import { SOUNDBOARD, type SoundboardId } from "@/shared/lists";
-import { Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
+import { LinkDot, Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
 import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode, type Panel } from "./HostClient";
 import { sound } from "@/client/sound";
@@ -28,7 +28,7 @@ export function PlayersPanel() {
       className="rounded-xl border border-line bg-panel-2 p-2"
     >
       <div className="flex items-center gap-2">
-        <StatusDot status={presence?.players[p.id] ?? "offline"} />
+        <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} />
         <div className="h-10 w-24 shrink-0 rounded bg-[var(--board-deep)] text-xs">
           <Signature player={p} className="h-full w-full" />
         </div>
@@ -40,7 +40,7 @@ export function PlayersPanel() {
         ) : (
           <div className="min-w-0 flex-1">
             <div className="truncate font-semibold">{p.name}</div>
-            <div className="text-xs text-white/50">{presence?.players[p.id] ?? "offline"}{p.signatureHidden && " · drawing hidden"}</div>
+            <div className="text-xs text-white/50">{presence?.players[p.id] ?? "offline"}{presence?.players[p.id] === "online" && presence.links?.[p.id] === "fair" && " · slow link"}{presence?.players[p.id] === "online" && presence.links?.[p.id] === "poor" && <span className="text-red-300"> · weak link</span>}{p.signatureHidden && " · drawing hidden"}</div>
           </div>
         )}
       </div>
@@ -686,7 +686,7 @@ export function DevicesPanel() {
           ))}
           {view.players.filter((p) => !p.removed).map((p) => (
             <div key={p.id} className="flex items-center gap-2">
-              <StatusDot status={presence?.players[p.id] ?? "offline"} /> {p.name} <span className="text-white/40">{presence?.players[p.id]}{view.settings.mode === "team" && ` · ${contestantName(view, p.teamId)}`}</span>
+              <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} word /> {p.name} <span className="text-white/40">{presence?.players[p.id]}{view.settings.mode === "team" && ` · ${contestantName(view, p.teamId)}`}</span>
             </div>
           ))}
         </div>

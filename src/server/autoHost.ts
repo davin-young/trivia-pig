@@ -92,6 +92,8 @@ function autoStep(s: GameState, online: ReadonlySet<string>, rand: () => number)
   }
 
   const c = s.clue;
+  // A practice buzz is the host's to run, and it is over when the host says so.
+  if (c?.practice) return null;
   if (s.phase === "clue" && c) {
     if (c.stage === "revealed") return c.nobody ? null : step(`close:${c.id}`, AUTO.revealMs, () => ({ type: "clue/close" }));
     if (c.allPlay) {

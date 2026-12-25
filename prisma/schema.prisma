@@ -229,6 +229,8 @@ model Game {
   setup       Json
   actions     Json       @default("[]")
   state       Json?
+  // "How the buzzer did", worked out from the event log when the game ends (src/server/buzzSummaryStore.ts).
+  buzzSummary Json?
   rematchOfId String?
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt

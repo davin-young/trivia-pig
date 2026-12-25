@@ -64,7 +64,9 @@ jobs:
       - run: npm run build
       - name: Start server
         run: |
-          node dist/server.js > server.log 2>&1 &
+          mkdir -p "$RUNNER_TEMP/tp-logs"
+          LOG_DIR="$RUNNER_TEMP/tp-logs" CRASH_CHECK=1 node dist/server.js > server.log 2>&1 &
+          echo $! > server.pid
           for i in $(seq 1 60); do curl -fsS http://localhost:3000/healthz && break; sleep 1; done
       - run: npx tsx scripts/smoke.ts
       # Simulated phones on slow links (docs/BUZZER.md). The limits are loose: they catch a buzz
@@ -74,6 +76,21 @@ jobs:
         run: NET=wifi PLAYERS=8 CLUES=12 WRONG=0.5 MIN_FAIR_PCT=60 MAX_PHONE_BYTES=6000 MAX_AGAIN_SPREAD_P50=15 npx tsx scripts/bench-buzz.ts
       - name: Page weight (what a phone downloads to open the game)
         run: BUDGET_PLAY_KB=260 npx tsx scripts/page-weight.ts
+      # The real pages in headless Chrome (the runner has it): host, big screen and a phone on a
+      # slow link, through a practice buzz, a short game, the results page and the crash screen.
+      - name: Browser check (what a person sees and taps)
+        run: SHOTS="$RUNNER_TEMP/shots" npx tsx scripts/browser-check.ts
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-check-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
+      # The crash test starts its own server on this database, and only one copy may serve a
+      # database (src/server/singleCopy.ts), so the server used above stops first.
+      - name: Stop the server
+        run: kill "$(cat server.pid)" && sleep 3
       - name: Crash recovery (hard-kill the server mid-game, restart, resume)
         run: npx tsx scripts/crash-test.ts
       - if: failure()

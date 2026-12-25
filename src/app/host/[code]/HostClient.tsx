@@ -8,7 +8,7 @@ import { sound } from "@/client/sound";
 import { useClueFont } from "@/client/warmFont";
 import type { GameView } from "@/engine/views";
 import type { FxEvent, HostIntent, PresenceView } from "@/shared/protocol";
-import { ConnBanner, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
+import { ConnBanner, LinkDot, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
 import { BoardCheckNotice } from "@/components/builder/BoardCheckNotice";
 import { MainPane } from "./main";
 import { usePrivacyMode } from "./Peek";
@@ -271,7 +271,7 @@ function TopBar({ onPanel, status }: { onPanel: (p: Panel) => void; status: Retu
             {privacy ? "🙈 Answers hidden" : "👁 Hide answers"}
           </button>
         )}
-        {!scorekeeper && view.phase !== "lobby" && (
+        {!scorekeeper && view.phase !== "lobby" && !view.clue?.practice && (
           <>
             {view.rounds.map((r, i) => (
               <button
@@ -424,7 +424,7 @@ function Scoreboard({ wide }: { wide: boolean }) {
   };
   const [editing, setEditing] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
-  const step = view.clue?.value ?? view.board?.values[0] ?? 100;
+  const step = view.clue?.value || view.board?.values[0] || 100;
   const sortBtn = (value: ScoreSort, label: string) => (
     <button
       type="button"
@@ -463,7 +463,7 @@ function Scoreboard({ wide }: { wide: boolean }) {
               />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 truncate font-semibold" style={{ color: c.color }}>
-                  {c.players.length === 1 && view.settings.mode !== "team" && <StatusDot status={presence?.players[c.id] ?? "offline"} />}
+                  {c.players.length === 1 && view.settings.mode !== "team" && <LinkDot status={presence?.players[c.id] ?? "offline"} link={presence?.links?.[c.id]} word />}
                   {c.name}
                 </div>
                 {view.settings.mode === "team" && <div className="truncate text-xs text-white/50">{c.players.map((p) => p.name).join(", ") || "no players"}</div>}

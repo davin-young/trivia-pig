@@ -35,7 +35,7 @@ services:
     <<: *defaults
     image: ${APP_IMAGE:-triviapig:local}
     # "build" builds from this repo. To pull a published image instead, set
-    # APP_IMAGE=ghcr.io/<you>/jeppidy:latest and APP_PULL_POLICY=always in .env.
+    # APP_IMAGE=ghcr.io/<you>/trivia-pig:latest and APP_PULL_POLICY=always in .env.
     pull_policy: ${APP_PULL_POLICY:-build}
     build:
       context: ../..

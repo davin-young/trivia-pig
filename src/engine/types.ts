@@ -190,7 +190,15 @@ export interface ActiveClue {
   allPlay: AllPlayState | null;
   /** Someone answered wrong and the others may steal (optional: older saved states lack it). */
   steal?: boolean;
+  /**
+   * A practice buzz in the lobby: the real buzzer on every phone, with no clue from the board,
+   * no points and nothing kept for the results. Closing it goes back to the lobby.
+   */
+  practice?: boolean;
 }
+
+/** The id a practice buzz goes by where a clue id is expected (the buzzer's messages, the event log). */
+export const PRACTICE_CLUE_ID = "practice";
 
 /** Players judging an answer on their phones (the "vote" judging setting). */
 export interface Vote {
@@ -333,6 +341,8 @@ export type GameAction =
   | { type: "game/countdownCancel" }
   | { type: "game/start"; dailyDoubles: Record<number, string[]> }
   // clue flow
+  /** A practice buzz in the lobby (again while one is up: a fresh go). */
+  | { type: "practice/start" }
   | { type: "clue/open"; clueId: string; allPlay?: boolean }
   | { type: "allPlay/close" }
   | { type: "allPlay/judge"; contestantId: string; correct: boolean }

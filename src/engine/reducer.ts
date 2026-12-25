@@ -2,6 +2,7 @@ import { findClue, isPlayable } from "@/shared/board";
 import type { BoardContent } from "@/shared/board";
 import {
   DEFAULT_SETTINGS,
+  PRACTICE_CLUE_ID,
   HARD_MAX_AUDIENCE,
   HARD_MAX_PLAYERS,
   type ActiveClue,
@@ -181,12 +182,18 @@ function lowestScorer(s: GameState): string | null {
   return ids.reduce((lo, id) => (scoreOf(s, id) < scoreOf(s, lo) ? id : lo), ids[0]);
 }
 
+/** The game has not started: the lobby, or a practice buzz from it. */
+export function beforeStart(s: GameState): boolean {
+  return s.phase === "lobby" || !!s.clue?.practice;
+}
+
 function closeClue(s: GameState) {
-  if (s.clue) s.used[s.clue.id] = true;
+  const practice = !!s.clue?.practice;
+  if (s.clue && !practice) s.used[s.clue.id] = true;
   s.clue = null;
   s.timer = null;
   s.vote = null;
-  s.phase = "board";
+  s.phase = practice ? "lobby" : "board";
 }
 
 /** Seconds the other players get to vote, on top of the answer timer. */
@@ -273,7 +280,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         return true;
       }
       if (s.lobbyLocked) return false;
-      if (s.phase !== "lobby" && !s.settings.allowLateJoin) return false;
+      if (!beforeStart(s) && !s.settings.allowLateJoin) return false;
       if (activePlayers(s).length >= (s.settings.maxPlayers || HARD_MAX_PLAYERS)) return false;
       const teamId = a.teamId && s.teams.some((t) => t.id === a.teamId) ? a.teamId : null;
       s.players[a.playerId] = {
@@ -335,6 +342,15 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!s.settings.allowRebuzz && c.attempted.includes(contestant)) return false;
       if (c.buzzes.some((b) => b.playerId === a.playerId)) return false;
       c.buzzes.push({ playerId: a.playerId, at });
+      if (c.practice) {
+        // Who was first, and nothing more: no timer, no vote, nothing for the results.
+        if (c.stage === "open") {
+          c.stage = "answering";
+          c.answering = a.playerId;
+          fx.push({ cue: "buzz", playerId: a.playerId });
+        }
+        return true;
+      }
       if (c.openedAt !== null) {
         const ms = Math.max(0, at - c.openedAt);
         const r = ((s.reactions ??= {})[a.playerId] ??= { buzzes: 0, totalMs: 0, fastestMs: ms });
@@ -534,6 +550,30 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
     }
 
     // ------------------------------------------------------------ clue flow
+    case "practice/start": {
+      // Only before the game starts, and not while it is counting down to the start.
+      if (!(s.phase === "lobby" || (s.phase === "clue" && s.clue?.practice)) || s.startingAt || s.paused) return false;
+      s.clue = {
+        id: PRACTICE_CLUE_ID,
+        round: s.roundIndex,
+        value: 0,
+        stage: "reading",
+        buzzes: [],
+        answering: null,
+        attempted: [],
+        lockouts: {},
+        dailyDouble: null,
+        nobody: false,
+        openedAt: null,
+        autoUnlockAt: null,
+        allPlay: null,
+        practice: true,
+      };
+      s.phase = "clue";
+      s.timer = null;
+      s.vote = null;
+      return true;
+    }
     case "clue/open": {
       if (s.phase !== "board" || s.onBreak) return false;
       const found = clueInCurrentRound(s, a.clueId);
@@ -624,7 +664,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
     }
     case "clue/judge": {
       const c = s.clue;
-      if (s.phase !== "clue" || !c || c.allPlay || c.stage === "revealed") return false;
+      if (s.phase !== "clue" || !c || c.allPlay || c.stage === "revealed" || c.practice) return false;
       if (c.dailyDouble) {
         const { contestantId, wager } = c.dailyDouble;
         if (wager === null || !contestantId) return false;
@@ -675,7 +715,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
     }
     case "clue/reveal": {
       const c = s.clue;
-      if (!c || c.stage === "revealed") return false;
+      if (!c || c.stage === "revealed" || c.practice) return false;
       c.stage = "revealed";
       s.vote = null;
       c.answering = null;
@@ -688,7 +728,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
     }
     case "clue/nobody": {
       const c = s.clue;
-      if (!c) return false;
+      if (!c || c.practice) return false;
       c.stage = "revealed";
       s.vote = null;
       c.answering = null;
@@ -777,7 +817,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
 
     // ---------------------------------------------------------------- rounds
     case "round/set": {
-      if (s.phase === "lobby") return false;
+      if (beforeStart(s)) return false;
       if (a.index < 0 || a.index >= s.board.rounds.length) return false;
       const advancing = a.index > s.roundIndex || s.phase === "final" || s.phase === "finished";
       s.roundIndex = a.index;
@@ -793,7 +833,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       return true;
     }
     case "final/start":
-      if (s.phase === "lobby") return false;
+      if (beforeStart(s)) return false;
       return startFinal(s, fx);
     case "final/showClue": {
       if (s.final?.stage !== "category") return false;

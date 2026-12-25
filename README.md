@@ -1,4 +1,4 @@
-# 🐷 Trivia Pig (jeppidy)
+# 🐷 Trivia Pig
 
 A self-hosted, real-time quiz-show game in the style of Jeopardy!: a big-screen **display**, **host
 controls** on a laptop, iPad, or phone, and **buzzers** on everyone's phone. Players sign their names by
@@ -38,6 +38,7 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
   half-filled final round, and jumps to each one. Pressing Play with open items asks first.
 - **Phone-friendly builder.** On a phone the editor shows one category at a time with large fields.
 - **Party-game touches.**
+  - *Practice buzz:* before the game starts the host can give everyone a go on the real buzzer, with no points, to see every phone work.
   - *Lobby games:* while the room waits, anyone can start a game from their phone and it plays out
     on the big screen. The host picks the game, shuffles them, restarts a round or stops it from
     the lobby screen, and can remove anything a player typed or drew. They never affect the trivia
@@ -217,6 +218,7 @@ Useful scripts:
 | `npx tsx scripts/crash-test.ts` | hard-kills the built server mid-game, restarts it, and checks every device resumes |
 | `npx tsx scripts/dev-bots.ts` | creates a game and joins 3 bot players, for UI work |
 | `npm run bench:buzz` | buzzer benchmark against a running server: simulated phones on slow links, scored for fairness, speed and bytes ([`docs/BUZZER.md`](docs/BUZZER.md)) |
+| `npm run check:browser` | the real pages in headless Chrome against a running server: host, big screen and a phone on a slow link, through a practice buzz, a short game, the results page and the crash screen (see the top of `scripts/browser-check.ts`) |
 | `npm run bench:page` | page weight against a running production build: what a phone downloads to open the game |
 | `npm run bench:light` | when the phone's buzzer really turns red, read off the frames a real Chrome draws, with the page idle, slowed and held busy |
 

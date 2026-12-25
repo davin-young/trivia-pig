@@ -4,6 +4,7 @@ import { consumeMagicLink, createMagicLink, sendMail } from "@/server/auth";
 import { env } from "@/server/env";
 import { clientIp, err, startSession } from "@/server/session";
 import { hit } from "@/server/rateLimit";
+import { APP_NAME } from "@/shared/app";
 
 const body = z.object({ email: z.string().email().max(200) });
 
@@ -14,7 +15,7 @@ export async function POST(req: Request) {
   const parsed = body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return err("Enter a valid email");
   const url = await createMagicLink(parsed.data.email);
-  const sent = await sendMail(parsed.data.email, "Your Jeppidy sign-in link", `Sign in to Jeppidy:\n\n${url}\n\nThis link expires in 15 minutes.`);
+  const sent = await sendMail(parsed.data.email, `Your ${APP_NAME} sign-in link`, `Sign in to ${APP_NAME}:\n\n${url}\n\nThis link expires in 15 minutes.`);
   // Without SMTP configured, the link is printed to the server log (see README). It only goes
   // back to the browser in development with MAGIC_LINK_DEV=true.
   return NextResponse.json({ ok: true, sent, devLink: !sent && env.magicLinkDev ? url : undefined });

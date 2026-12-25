@@ -5,7 +5,7 @@ import { MiniHostControl } from "@/components/minigames/MiniHostControl";
 import Link from "next/link";
 import type { BoardCellView } from "@/engine/views";
 import { Ink } from "@/components/Ink";
-import { MediaView, Signature, TimerBar, contestantName, contestants, formatScore, playerName, useCountdown } from "@/components/game";
+import { LinkDot, MediaView, Signature, TimerBar, contestantName, contestants, formatScore, playerName, useCountdown } from "@/components/game";
 import { useTick } from "@/client/useGame";
 import { buzzTimes } from "@/client/buzzTimes";
 import { useHost } from "./HostClient";
@@ -53,7 +53,7 @@ function Phase() {
     case "board":
       return <BoardControl />;
     case "clue":
-      return <ClueControl />;
+      return view.clue?.practice ? <PracticeControl /> : <ClueControl />;
     case "final":
       return <FinalControl />;
     case "finished":
@@ -160,7 +160,7 @@ function LobbyControl() {
                   <button className="flex-1 rounded bg-white/10 px-2 py-1" onClick={() => act({ type: "player/resetSignature", playerId: p.id })}>Erase</button>
                 </div>
               )}
-              <div className="mt-1 truncate text-xs text-white/60">{view.vipId === p.id && "👑 "}{p.bot && "🤖 "}{p.name}{teamMode && ` · ${contestantName(view, p.teamId) === "—" ? "no team" : contestantName(view, p.teamId)}`}</div>
+              <div className="mt-1 truncate text-xs text-white/60">{!p.bot && <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} word className="mr-1.5 align-middle" />}{view.vipId === p.id && "👑 "}{p.bot && "🤖 "}{p.name}{teamMode && ` · ${contestantName(view, p.teamId) === "—" ? "no team" : contestantName(view, p.teamId)}`}</div>
             </div>
           ))}
         </div>
@@ -194,6 +194,11 @@ function LobbyControl() {
           }}
         >
           ▶ Start game
+        </button>
+      )}
+      {left === null && players.length > 0 && (
+        <button className="btn-ghost py-3" onClick={() => act({ type: "practice/start" })}>
+          🔔 Practice buzz <span className="text-sm text-white/50">— everyone tries the buzzer once, no points</span>
         </button>
       )}
       {left === null && <MiniHostControl mini={mini} emit={emit} />}
@@ -519,6 +524,71 @@ function ClueControl() {
         )}
       </div>
       {revealed && c.nobody && <p className="text-center text-sm text-white/50">Returning to the board automatically…</p>}
+    </div>
+  );
+}
+
+/** A practice buzz from the lobby: the real buzzer on every phone, nothing scored. */
+function PracticeControl() {
+  const { view, act, presence } = useHost();
+  const c = view.clue!;
+  const [opening, setOpening] = useState(false);
+  const openBuzzers = async () => {
+    setOpening(true);
+    await act({ type: "buzzers/unlock" });
+    setOpening(false);
+  };
+  const times = buzzTimes(c);
+  const pressed = new Set(c.buzzes.map((b) => b.playerId));
+  // Who has not pressed yet: the people to look at before the game starts.
+  const quiet = view.players.filter((p) => !p.removed && !p.bot && !pressed.has(p.id));
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-3">
+      <div className="card">
+        <div className="mb-1 flex items-center gap-2 text-sm text-white/60">
+          <span>Practice buzz · no points</span>
+          <StageBadge stage={c.stage} />
+        </div>
+        <p className="text-white/80">Every phone shows the buzzer. Open the buzzers, let everyone press, and see who has trouble before the game starts.</p>
+      </div>
+      {c.stage === "reading" && (
+        <button className="btn-ok py-5 text-2xl" disabled={opening} onClick={openBuzzers}>{opening ? "🔓 Opening…" : "🔓 Open buzzers"}</button>
+      )}
+      {c.stage === "open" && <div className="card text-center text-lg text-green-400">Buzzers are open. Waiting for the first press…</div>}
+      {c.stage === "answering" && c.answering && (
+        <div className="rounded-xl bg-gold p-3 text-center text-black">
+          <div className="text-sm">First in</div>
+          <div className="text-2xl font-black">{playerName(view, c.answering)}</div>
+        </div>
+      )}
+      {times.length > 0 && (
+        <div className="card !p-3 text-sm">
+          <div className="mb-1 text-white/60">Buzz order</div>
+          <ol className="flex flex-wrap gap-2">
+            {times.map((b, i) => (
+              <li key={b.playerId} className={`rounded-full px-3 py-1 tabular-nums ${i === 0 ? "bg-gold text-black" : "bg-white/10"}`}>
+                {i + 1}. {playerName(view, b.playerId)} <span className="opacity-80">{b.ms} ms</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {c.stage !== "reading" && quiet.length > 0 && (
+        <div className="card !p-3 text-sm">
+          <div className="mb-1 text-white/60">Not pressed yet</div>
+          <div className="flex flex-wrap gap-2">
+            {quiet.map((p) => (
+              <span key={p.id} className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1">
+                <LinkDot link={presence?.links?.[p.id]} status={presence?.players[p.id] ?? "offline"} /> {p.name}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <button className="btn-ghost py-3" disabled={c.stage === "reading"} onClick={() => act({ type: "practice/start" })}>🔁 Go again</button>
+        <button className="btn-primary py-3" onClick={() => act({ type: "clue/close" })}>⬅ Back to the lobby</button>
+      </div>
     </div>
   );
 }

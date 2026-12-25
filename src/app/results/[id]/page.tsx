@@ -7,6 +7,7 @@ import { gameForUser, gameLog, gameSetup } from "@/server/gameAccess";
 import { getManager } from "@/server/live";
 import { buildResults } from "@/server/results";
 import { buildHighlights } from "@/server/highlights";
+import { buzzSummaryFor } from "@/server/buzzSummaryStore";
 import { computeAwards } from "@/engine/awards";
 import { replay } from "@/engine/reducer";
 
@@ -33,6 +34,9 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
   const top = standings[0]?.score;
   const canRematch = role === "HOST" || role === "COHOST";
   const adjusted = contestants.some((c) => res.adjustments[c.id]);
+  // How the buzzer did, for the people who ran the game: saved with the game when it ends.
+  const buzzer = canRematch ? await buzzSummaryFor(game) : null;
+  const ms = (n: number | null | undefined) => (n === null || n === undefined ? "–" : `${n} ms`);
 
   return (
     <>
@@ -99,6 +103,95 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                 </div>
               ))}
             </div>
+          </section>
+        )}
+
+        {buzzer && (
+          <section>
+            <h2 className="mb-1 text-lg font-semibold">How the buzzer did</h2>
+            <p className="mb-2 text-sm text-white/50">Only hosts see this. It comes from the server&apos;s record of every race and is saved with the game when it ends.</p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="card !p-3">
+                <div className="text-sm text-white/60">Races</div>
+                <div className="text-2xl font-bold tabular-nums">{buzzer.races}</div>
+                <div className="text-xs text-white/50">
+                  {buzzer.contested} with more than one press
+                  {buzzer.practiceRaces > 0 && ` · ${buzzer.practiceRaces} practice`}
+                </div>
+              </div>
+              <div className="card !p-3">
+                <div className="text-sm text-white/60">Closest finish</div>
+                <div className="text-2xl font-bold tabular-nums">{buzzer.closest ? `${buzzer.closest.ms} ms` : "–"}</div>
+                <div className="truncate text-xs text-white/50">{buzzer.closest ? `${buzzer.closest.first} ahead of ${buzzer.closest.second}` : "No race had two presses"}</div>
+              </div>
+              <div className="card !p-3">
+                <div className="text-sm text-white/60">Phones lit together</div>
+                <div className="text-2xl font-bold tabular-nums">{buzzer.lit ? `within ${buzzer.lit.max} ms` : "–"}</div>
+                <div className="text-xs text-white/50">
+                  {buzzer.lit ? `usually ${buzzer.lit.mid} ms off the agreed moment` : "No phone reported"}
+                  {buzzer.notToldAhead > 0 && ` · ${buzzer.notToldAhead} opening${buzzer.notToldAhead === 1 ? "" : "s"} not told ahead`}
+                </div>
+              </div>
+              <div className="card !p-3">
+                <div className="text-sm text-white/60">Press to answer on the phone</div>
+                <div className="text-2xl font-bold tabular-nums">{buzzer.answer ? `${Math.round(buzzer.answer.mid)} ms` : "–"}</div>
+                <div className="text-xs text-white/50">
+                  {buzzer.answer ? `slowest ${Math.round(buzzer.answer.max)} ms` : "No press reported"}
+                  {buzzer.wait && ` · server decided in ${Math.round(buzzer.wait.mid)} ms`}
+                </div>
+              </div>
+            </div>
+            {buzzer.wonOnPressNotArrival > 0 && (
+              <p className="mt-2 text-sm text-white/70">
+                In {buzzer.wonOnPressNotArrival} race{buzzer.wonOnPressNotArrival === 1 ? "" : "s"} the player who pressed first won even though someone else&apos;s press reached the server sooner.
+              </p>
+            )}
+            {buzzer.players.length > 0 && (
+              <div className="card mt-2 overflow-x-auto !p-0">
+                <table className="w-full min-w-[640px] text-sm">
+                  <thead className="bg-panel-2 text-left text-white/60">
+                    <tr>
+                      <th className="px-3 py-2">Player</th>
+                      <th className="px-3 py-2">Connection</th>
+                      <th className="px-3 py-2 text-right">Round trip</th>
+                      <th className="px-3 py-2 text-right">Slowest</th>
+                      <th className="px-3 py-2 text-right">Presses</th>
+                      <th className="px-3 py-2 text-right">Credited back</th>
+                      <th className="px-3 py-2">Trouble</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {buzzer.players.map((p) => {
+                      const trouble = [
+                        p.drops > 0 && `dropped ${p.drops}×`,
+                        p.away > 0 && `page hidden for ${p.away} race${p.away === 1 ? "" : "s"}`,
+                        p.holdUps > 0 && `page held up ${p.holdUps}×`,
+                        p.unstamped > 0 && `${p.unstamped} press${p.unstamped === 1 ? "" : "es"} timed from the round trip`,
+                      ].filter(Boolean);
+                      return (
+                        <tr key={p.id} className="border-t border-line">
+                          <td className="px-3 py-2">
+                            <div className="font-semibold">{p.name}</div>
+                            <div className="text-xs text-white/50">{p.device}</div>
+                          </td>
+                          <td className={`px-3 py-2 font-semibold ${p.grade === "poor" ? "text-red-300" : p.grade === "fair" ? "text-yellow-300" : p.grade === "good" ? "text-green-400" : "text-white/40"}`}>
+                            {p.grade === "poor" ? "Weak" : p.grade === "fair" ? "Slow" : p.grade === "good" ? "Good" : "Not measured"}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">{ms(p.rttMid)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">{ms(p.rttHigh)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">{p.presses}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">{ms(p.datedBackMid === null ? null : Math.round(p.datedBackMid))}</td>
+                          <td className="px-3 py-2 text-white/70">{trouble.length ? trouble.join(", ") : <span className="text-white/40">none</span>}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="mt-2 text-xs text-white/40">
+              Round trip is phone to server and back. Credited back is how far a press was dated before it arrived, to make up for the time it spent on the way. A weak connection is slower than the buzzer can fully make up for.
+            </p>
           </section>
         )}
 

@@ -56,7 +56,7 @@ export const env = {
     return process.env.SMTP_URL ?? "";
   },
   get mailFrom() {
-    return process.env.MAIL_FROM ?? "Jeppidy <no-reply@localhost>";
+    return process.env.MAIL_FROM ?? "Trivia Pig <no-reply@localhost>";
   },
   // ---- Keycloak / OIDC (optional) ----
   get oidcIssuer() {

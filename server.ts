@@ -19,6 +19,7 @@ import { checkDbEncoding, dbReady, startJanitor, startWatchdog, waitForDb, withT
 import { flushLog, holdLogWhile, logEvent } from "@/server/log";
 import { StaticBrotli } from "@/server/staticBrotli";
 import { watchEventLoop } from "@/server/metrics";
+import { singleCopy } from "@/server/singleCopy";
 
 const dev = process.env.NODE_ENV !== "production";
 const port = env.port;
@@ -35,6 +36,9 @@ async function main() {
     throw new Error("Database is not reachable (check DATABASE_URL and that Postgres is up)");
   }
   void checkDbEncoding();
+  // One copy per database: a second one waits as a standby (src/server/singleCopy.ts).
+  const copy = singleCopy();
+  await copy.start();
 
   // Only a built app has files that never change; in development they are rebuilt as you type.
   const staticBrotli = dev ? null : new StaticBrotli();
@@ -53,10 +57,15 @@ async function main() {
     // Readiness + status: also checks the database. For uptime monitors.
     if (path === "/readyz") {
       void dbReady().then((db) => {
-        const ok = db && !shuttingDown;
+        const ok = db && !shuttingDown && (copy.state === "only" || copy.state === "off");
         res.writeHead(ok ? 200 : 503, { "content-type": "application/json", "cache-control": "no-store" });
-        res.end(JSON.stringify({ ok, db, version, uptimeSec: Math.round((Date.now() - startedAt) / 1000), ...getManager().stats() }));
+        res.end(JSON.stringify({ ok, db, ...(copy.state === "standby" || copy.state === "twoCopies" ? { copy: copy.state } : {}), version, uptimeSec: Math.round((Date.now() - startedAt) / 1000), ...getManager().stats() }));
       });
+      return;
+    }
+    if (!copy.serving) {
+      res.writeHead(503, { "content-type": "text/plain", "cache-control": "no-store", "retry-after": "5" });
+      res.end("Another copy of the server is running on this database. This one is on standby.");
       return;
     }
     // Route handlers key their rate limits on this header; the client's own copy never survives.
@@ -86,6 +95,8 @@ async function main() {
     // Clients reconnecting within 2 minutes recover missed packets transparently.
     connectionStateRecovery: { maxDisconnectionDuration: 2 * 60_000, skipMiddlewares: false },
     cors: dev ? { origin: true, credentials: true } : undefined,
+    // A standby takes no players: their page keeps retrying and lands on the copy that serves.
+    allowRequest: (_req, done) => done(null, copy.serving),
   });
   attachSocketServer(io);
 
@@ -94,7 +105,7 @@ async function main() {
     process.exit(1);
   });
   httpServer.listen(port, hostname, () => {
-    console.log(`> Jeppidy ${version} ready on http://${hostname === "0.0.0.0" ? "localhost" : hostname}:${port} (${dev ? "dev" : "production"})`);
+    console.log(`> Trivia Pig ${version} ready on http://${hostname === "0.0.0.0" ? "localhost" : hostname}:${port} (${dev ? "dev" : "production"})`);
     logEvent("server.start", { version, logDir: process.env.LOG_DIR || undefined });
     // Pack the static files now, in the background, so the first phone does not wait for it.
     void staticBrotli?.warm().then((files) => logEvent("static.brotli", { files }));
@@ -131,6 +142,7 @@ async function main() {
       false,
     );
     if (!saved) console.error("Some games could not be saved before exit (they keep their last saved step).");
+    await withTimeout(copy.stop(), 1500, undefined);
     await withTimeout(prisma.$disconnect(), 2000, undefined);
     await withTimeout(flushLog(), 1500, undefined);
     process.exit(code);
