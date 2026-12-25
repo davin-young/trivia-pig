@@ -626,11 +626,19 @@ function AllPlayControl() {
                 <b style={{ color: x.color }}>{x.name}</b>
                 <span className="text-white/50">{judged === true ? `✓ +$${c.value}` : judged === false ? "✗" : has ? "answered" : "no answer"}</span>
               </div>
-              <div className="aspect-[16/9] rounded bg-[var(--board-deep)]">
+              <div className="relative aspect-[16/9] rounded bg-[var(--board-deep)]">
                 {privacy && writing ? (
                   <div className="grid h-full place-items-center text-sm text-white/50">{has ? "🙈 hidden until time is up" : "—"}</div>
                 ) : ap.answers[x.id] ? (
-                  <Ink drawing={ap.answers[x.id]} className="h-full w-full" />
+                  // Drawn and typed: both, so the host rules on what the player meant.
+                  <>
+                    <Ink drawing={ap.answers[x.id]} className={`w-full ${ap.typed[x.id] ? "h-[76%]" : "h-full"}`} />
+                    {ap.typed[x.id] && (
+                      <div className="clue-text absolute inset-x-0 bottom-0 grid h-[24%] place-items-center rounded-b bg-black/55 px-2 text-center text-base leading-none">
+                        <span className="max-w-full truncate">typed: “{ap.typed[x.id]}”</span>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="clue-text grid h-full place-items-center px-2 text-center text-lg">{ap.typed[x.id] || <span className="text-white/30">—</span>}</div>
                 )}

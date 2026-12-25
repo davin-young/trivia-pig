@@ -100,7 +100,10 @@ export function AllPlayPlayer({ view, emit, now }: { view: GameView; emit: Emit;
       <div className="text-5xl">{judged === true ? "✅" : judged === false ? "❌" : "🤞"}</div>
       <h2 className="text-xl font-bold">{judged === true ? `Correct! +$${c.value}` : judged === false ? "Not this time" : "Pencils down! Watch the big screen"}</h2>
       {me.allPlayAnswer ? (
-        <Ink drawing={me.allPlayAnswer} className="aspect-video w-full max-w-sm rounded-xl bg-[var(--board-deep)]" />
+        <>
+          <Ink drawing={me.allPlayAnswer} className="aspect-video w-full max-w-sm rounded-xl bg-[var(--board-deep)]" />
+          {me.allPlayTyped && <p className="clue-text text-lg">“{me.allPlayTyped}”</p>}
+        </>
       ) : me.allPlayTyped ? (
         <p className="clue-text text-lg">{me.allPlayTyped}</p>
       ) : (
