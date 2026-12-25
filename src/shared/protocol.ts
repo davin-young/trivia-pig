@@ -40,6 +40,7 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   /** Starts the countdown (or the game at once when `now` is set, the countdown is off, or it is already running). */
   z.object({ type: z.literal("game/start"), now: z.boolean().optional() }),
   z.object({ type: z.literal("game/cancelStart") }),
+  z.object({ type: z.literal("practice/start") }),
   z.object({ type: z.literal("clue/open"), clueId: id, allPlay: z.boolean().optional() }),
   z.object({ type: z.literal("allPlay/close") }),
   z.object({ type: z.literal("allPlay/judge"), contestantId: id, correct: z.boolean() }),
@@ -215,6 +216,18 @@ export type ClientPayload<E extends ClientEvent> = z.input<(typeof clientEvents)
 export type Ack = { ok: true; data?: unknown } | { ok: false; error: string };
 
 export type PresenceStatus = "online" | "reconnecting" | "offline";
+/**
+ * How good a connected phone's link is, from the server's own round-trip probes. "fair": the
+ * buzzer still makes up for all of it. "poor": slower than the buzzer can make up for, so this
+ * player's presses can count as later than they were made.
+ */
+export type LinkGrade = "good" | "fair" | "poor";
+/** The slowest recent round trip (ms) at which a link stops being "good", and at which it is "poor". */
+export const LINK_FAIR_MS = 130;
+export const LINK_POOR_MS = 300;
+export function linkGrade(rttHighMs: number): LinkGrade {
+  return rttHighMs >= LINK_POOR_MS ? "poor" : rttHighMs >= LINK_FAIR_MS ? "fair" : "good";
+}
 export interface PresenceView {
   display: PresenceStatus;
   displays: number;
@@ -222,6 +235,8 @@ export interface PresenceView {
   spectators: number;
   hosts: { role: string; count: number }[];
   players: Record<string, PresenceStatus>;
+  /** Connected phones whose link has been measured (the worst of a player's phones when there are several). */
+  links?: Record<string, LinkGrade>;
   /** A big screen is connected but none of them can be heard (sound not clicked on, or stopped). */
   displaySilent?: boolean;
   /** True while the server cannot write this game to the database (hosts only see this). */

@@ -1,4 +1,4 @@
-# Jeppidy — plan, data model, socket schema
+# Trivia Pig — plan, data model, socket schema
 
 ## Architecture
 

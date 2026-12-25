@@ -41,7 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
        /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 ARG APP_VERSION=dev
-LABEL org.opencontainers.image.title="Trivia Pig (jeppidy)" \
+LABEL org.opencontainers.image.title="Trivia Pig" \
       org.opencontainers.image.description="Self-hosted real-time quiz show: display, host controls, phone buzzers" \
       org.opencontainers.image.version=$APP_VERSION
 ENV NODE_ENV=production \

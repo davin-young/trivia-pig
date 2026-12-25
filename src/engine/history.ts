@@ -159,6 +159,8 @@ export function describeAction(a: GameAction, state: GameState): string {
       return "Auto-balanced teams";
     case "game/start":
       return "Started game";
+    case "practice/start":
+      return "Practice buzz";
     case "clue/open":
       return a.allPlay ? "Opened clue (all-play)" : "Opened clue";
     case "allPlay/close":

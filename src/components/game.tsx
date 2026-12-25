@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GameView, PlayerView } from "@/engine/views";
 import type { Media } from "@/shared/board";
-import type { PresenceStatus } from "@/shared/protocol";
+import type { LinkGrade, PresenceStatus } from "@/shared/protocol";
 import type { ConnStatus } from "@/client/useGame";
 import { useTick } from "@/client/useGame";
 import { Ink } from "./Ink";
@@ -42,6 +42,27 @@ const DOT: Record<string, string> = {
 
 export function StatusDot({ status, className }: { status: ConnStatus | PresenceStatus; className?: string }) {
   return <span title={status} className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[status] ?? "bg-neutral-500"} ${className ?? ""}`} />;
+}
+
+const LINK_WORD = { fair: "slow link", poor: "weak link" } as const;
+const LINK_TITLE = {
+  good: "online, good connection",
+  fair: "online, slow connection: the buzzer makes up for it",
+  poor: "online, weak connection: slower than the buzzer can fully make up for. Closer to the Wi-Fi, or off mobile data, helps",
+} as const;
+
+/**
+ * A player's dot for the host: connected or not, and for a connected phone how good its link
+ * is. With `word`, a slow or weak link is also said in words next to the dot.
+ */
+export function LinkDot({ status, link, word, className }: { status: PresenceStatus; link?: LinkGrade; word?: boolean; className?: string }) {
+  if (status !== "online" || !link || link === "good") return <StatusDot status={status} className={className} />;
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1 ${className ?? ""}`} title={LINK_TITLE[link]}>
+      <span className={`inline-block h-2.5 w-2.5 rounded-full ring-2 ${link === "poor" ? "bg-red-500 ring-red-500/40" : "bg-yellow-400 ring-yellow-400/40"}`} />
+      {word && <span className={`text-[11px] font-semibold leading-none ${link === "poor" ? "text-red-300" : "text-yellow-300"}`}>{LINK_WORD[link]}</span>}
+    </span>
+  );
 }
 
 export function ConnBanner({ status, error, onRetry }: { status: ConnStatus; error: string | null; onRetry?: () => void }) {

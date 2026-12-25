@@ -5,7 +5,10 @@
  *
  *   npm run build && npx tsx scripts/crash-test.ts
  *
- * Needs DATABASE_URL (migrated + seeded) and uses port CRASH_PORT (default 3100).
+ * Needs DATABASE_URL (migrated + seeded) and uses port CRASH_PORT (default 3100). No other
+ * server may be running on that database: a second copy only waits as a standby
+ * (src/server/singleCopy.ts). The restart after the hard kill also shows that the dead
+ * process's hold on the database is released.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { io } from "socket.io-client";
@@ -31,12 +34,17 @@ function startServer(): ChildProcess {
   return child;
 }
 
+class Standby extends Error {}
+
 async function waitHealthy(label: string) {
   for (let i = 0; i < 120; i++) {
     try {
       const r = await fetch(`${BASE}/readyz`);
       if (r.ok) return (await r.json()) as { ok: boolean; db: boolean; games: number };
-    } catch {}
+      if (((await r.json()) as { copy?: string }).copy === "standby") throw new Standby();
+    } catch (err) {
+      if (err instanceof Standby) throw new Error(`another server is already running on this database, so the test's own server is only a standby: stop it first (${label})`);
+    }
     await sleep(500);
   }
   throw new Error(`server did not become ready (${label})`);

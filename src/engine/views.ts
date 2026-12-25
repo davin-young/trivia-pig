@@ -4,7 +4,7 @@ import type { Drawing } from "@/shared/strokes";
 import type { BoardTheme } from "@/shared/theme";
 import { describeAction } from "./history";
 import { computeAwards, currentStreaks, type Award } from "./awards";
-import { audienceMembers, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf, voters } from "./reducer";
+import { audienceMembers, beforeStart, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf, voters } from "./reducer";
 import { PLAYER_ACTIONS, type FinalStage, type GameState, type LogEntry, type Settings, type Team, type Timer, type Screen, type ClueStage } from "./types";
 
 /**
@@ -79,7 +79,12 @@ export interface ClueView {
   allPlay: AllPlayView | null;
   /** Buzzers reopened after a wrong answer: the others can steal until the timer runs out. */
   steal: boolean;
+  /** A practice buzz from the lobby: no clue, no points (absent on a real clue). */
+  practice?: boolean;
 }
+
+/** What every screen shows where a clue would be during a practice buzz. */
+export const PRACTICE_TEXT = "Practice buzz. Press as soon as your buzzer lights up. No points.";
 
 export interface VoteView {
   kind: "clue" | "final";
@@ -212,7 +217,7 @@ export function buildView(
   const dd = new Set(s.dailyDoubles[s.roundIndex] ?? []);
 
   const board =
-    s.phase === "lobby" && !isHost
+    beforeStart(s) && !isHost
       ? null
       : round
         ? {
@@ -249,9 +254,9 @@ export function buildView(
     clue = {
       id: c.id,
       value: c.value,
-      category: found?.category.name ?? "",
+      category: c.practice ? "Practice" : (found?.category.name ?? ""),
       stage: c.stage,
-      text: showText ? (found?.clue.text ?? "") : null,
+      text: showText ? (c.practice ? PRACTICE_TEXT : (found?.clue.text ?? "")) : null,
       media: showText ? (found?.clue.media ?? null) : null,
       answer: isHost || revealed ? (found?.clue.answer ?? "") : null,
       answerMedia: isHost || revealed ? (found?.clue.answerMedia ?? null) : null,
@@ -268,6 +273,7 @@ export function buildView(
       autoUnlockAt: c.stage === "reading" ? (c.autoUnlockAt ?? null) : null,
       allPlay: null,
       steal: !!c.steal && c.stage === "open" && s.timer?.label === "steal",
+      ...(c.practice ? { practice: true } : {}),
     };
     if (c.allPlay) {
       const ap = c.allPlay;

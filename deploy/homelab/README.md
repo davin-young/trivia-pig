@@ -36,7 +36,7 @@ auth.triviapig.lol ─────────► Cloudflare ──tunnel──�
 
 ## 3. Configure
 ```bash
-git clone <your repo> jeppidy && cd jeppidy/deploy/homelab
+git clone <your repo> trivia-pig && cd trivia-pig/deploy/homelab
 cp .env.example .env
 # generate secrets
 for v in AUTH_SECRET POSTGRES_PASSWORD OIDC_CLIENT_SECRET KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD; do
@@ -124,6 +124,8 @@ The stack is built to come back by itself. You should not need to touch it.
 | Event | What happens |
 |---|---|
 | App crashes or is OOM-killed | Docker restarts it. Phones, the TV and the host reconnect on their own within a few seconds, and the game continues from the last saved step (every action is saved within about 0.3 s). |
+| A page breaks on a phone, the TV or the host | The page shows "Getting you back in", redraws, and reloads itself if that is not enough (three tries in two minutes, then a "Try again" button). The game is on the server, so the device comes back where it was. Each one is in the event log as `client.crash`. |
+| A second copy of the app is started on the same database | It waits as a standby (`/readyz` says `"copy":"standby"`, everything else answers 503) and takes over within seconds when the first one stops. A running game lives in one process's memory, so two must never serve at once. `ALLOW_SECOND_COPY=1` switches the guard off. |
 | App hangs | A watchdog inside the app exits after 45 s of a frozen event loop, and Docker restarts it. |
 | Host reboot / power cut | All services start again on boot (`restart: unless-stopped`; make sure Docker itself starts on boot: `sudo systemctl enable docker`). The app waits for Postgres and retries migrations, so start order doesn't matter. |
 | Postgres restarts or is briefly unreachable | Games keep running from memory. Saves retry with backoff until the database is back, and nothing is evicted from memory while unsaved. If saving keeps failing, the host screen shows a red "not being saved" banner until it recovers. |

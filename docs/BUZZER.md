@@ -129,6 +129,23 @@ site and the new one on a laptop).
 
 ## Measuring
 
+### Before a game: the practice buzz
+In the lobby the host has **Practice buzz**. Every phone gets the real buzzer with no clue: the
+host opens the buzzers, everyone presses, and the host sees the order, each time, and who has
+not pressed yet. "Go again" starts over; "Back to the lobby" ends it. Nothing is scored and
+nothing reaches the results: no reaction times, no stats, no clue marked used. The races are in
+the detailed record under the clue id `practice`. It is a step in the game's history like any
+other (`practice/start`), only before the game starts and not during the countdown.
+
+### In a game: each player's link
+Next to each connected player the host screen marks a link that is slow or weak (lobby, scores,
+Players and Devices). The grade is from the server's own round-trip probes, by the slowest of
+the last few: under 130 ms good (no mark), 130 to 300 ms "slow link" (the buzzer still makes up
+for all of it), 300 ms and over "weak link" (more than the 150 ms a press can be dated back, so
+this player's presses can count as later than they were made). It rides on the presence
+message hosts already get; the server looks every five seconds and sends it again only when a
+grade changed, and never while a race is on.
+
 ### In a game: the Speed panel
 Host screen, **Speed** tab. For each screen: round trip (quickest and slowest of the last few),
 how long after the server opened the buzzers it lit, and press to result. A phone whose page
@@ -159,6 +176,18 @@ count afresh.
 The event log (stdout, and `LOG_DIR` if set) gets one line per decision (`buzz.decided`: who,
 how many presses, how long it waited, the margin) and one per clue with what the screens
 reported (`clue.timing`). A press that did nothing is logged with the reason (`buzz.ignored`).
+
+### After a game: the summary on the results page
+The results page shows hosts and co-hosts **How the buzzer did**: how many races and how many
+were contested, the closest finish, how close to the agreed moment the phones lit, press to
+answer, and a row per player with their connection grade, round trip, how far their presses
+were dated back, and trouble (drops, a hidden page, a page held up, presses timed from the
+round trip because the phone's clock was not known). It is worked out from the detailed record
+below (`src/server/buzzSummary.ts`), so it needs `LOG_DIR`. Fifteen seconds after a game ends
+the summary is saved with the game in the database (`src/server/buzzSummaryStore.ts`), so it
+stays on the results page after the log files are rotated away (14 days on the homelab). A
+game that finished before summaries were saved gets its copy the first time the page is
+opened, if its log files are still there.
 
 ### After a game: the detailed record
 For "what happened on that buzz?", every race is written down in full, by the server and by

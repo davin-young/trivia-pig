@@ -1,143 +1,61 @@
 import { gameNow } from "@/shared/clock";
-import type { Server, Socket } from "socket.io";
-import type { HostRole, Prisma } from "@prisma/client";
-import { nanoid } from "nanoid";
+import type { Socket } from "socket.io";
 import { GameHistory } from "@/engine/history";
 import { activePlayers, contestantOf, own, resolveDailyDoubles, type Cue } from "@/engine/reducer";
-import { storedSettings, type GameAction, type GameState, type LogEntry, type Settings, type Setup } from "@/engine/types";
+import type { GameAction, GameState } from "@/engine/types";
 import { buildView, type Audience, type GameView } from "@/engine/views";
 import { encodeInk, inkAsRefs, WIRE_INK, WIRE_PATCH } from "@/shared/inkWire";
 import { applyPatch, diff, type Patch } from "@/shared/patch";
-import { boardContentSchema, findClue } from "@/shared/board";
-import { BOT_NAMES, TEAM_COLORS, type BuzzDecision, type DiagView, type HostIntent, type PresenceStatus, type PresenceView, type ScreenPerf } from "@/shared/protocol";
+import type { BuzzDecision, DiagView, HostIntent, LinkGrade, PresenceView, ScreenPerf } from "@/shared/protocol";
 export type { BuzzDecision, DiagView, ScreenPerf };
-import { computeAwards } from "@/engine/awards";
-import { prisma } from "./db";
-import { BUZZ_WINDOW_MS, EARLY_GRACE_MS, decideAt, type HeldBuzz, type NetStats } from "./buzzQueue";
+import { EARLY_GRACE_MS, decideAt, type HeldBuzz } from "./buzzQueue";
 import { metrics } from "./metrics";
 import { watchTokenFor } from "./watchToken";
-import { recordResults } from "./playerResults";
 import { LobbyGames } from "./lobbyGames";
 import type { LobbyGameKind, TapInput, TapResult } from "@/shared/minigames";
-import { logDetail, logEvent } from "./log";
+import { logEvent } from "./log";
 import { serverSteps, type Slot } from "./autoHost";
 import { PushAlerts } from "./push";
+import type { GameManager } from "./gameManager";
+import { withoutRoomCode, type GameSocket } from "./liveTypes";
+import {
+  ARM_GRACE_MS,
+  LATE_BATCH_MS,
+  LINK_CHECK_MS,
+  MAX_ANSWER_ENTRIES,
+  MAX_PROFILE_CHANGES,
+  NO_INK,
+  NOBODY_RETURN_MS,
+  NOTICE_GUARD_MS,
+  OPEN_DELAY_MAX_MS,
+  OPEN_DELAY_MIN_MS,
+  OPEN_MISSED_MS,
+  RACE_AHEAD_MS,
+  RACE_OPEN_MS,
+  RECONNECT_GRACE_MS,
+  REOPEN_LEAD_MAX_MS,
+  REOPEN_LEAD_MIN_MS,
+  UNKNOWN_LINK,
+} from "./liveConstants";
+import { RaceRecords } from "./liveDetail";
+import { diagView, TimingFigures } from "./liveDiag";
+import { Bots } from "./liveBots";
+import { resolveIntent } from "./liveIntents";
+import { inLobby, LobbyPlay, miniOn } from "./liveLobby";
+import { linkGrades, presenceView } from "./livePresence";
+import { GameSaver } from "./liveSave";
 
-export interface SocketData {
-  role: "display" | "host" | "player";
-  gameId: string;
-  code: string;
-  userId?: string;
-  hostRole?: HostRole;
-  playerId?: string | null;
-  /** A display socket that is only watching: it is not the room's big screen. */
-  spectator?: boolean;
-  /** Connected with a watch token instead of the room code: never sent the room code. */
-  viaWatch?: boolean;
-  /** How the screen wants the state sent (WIRE_LEVEL); unset for a tab from before an update. */
-  wire?: number;
-  /** A host screen with the step history open: the only time the history is sent. */
-  history?: boolean;
-  /** A big screen that said whether its sound can be heard. Unset: it never said (a tab from before an update, or one muted on purpose). */
-  soundOn?: boolean;
-  /** What the server has measured about this screen's link. */
-  net?: NetStats;
-  /** A host screen with the Speed panel open: it is sent the timing figures while it is. */
-  diag?: boolean;
-  /** A phone whose page is hidden, by its own word: it cannot press, so no decision waits for it. */
-  away?: boolean;
-  /** The last timings this screen reported about itself. */
-  perf?: ScreenPerf;
-  /** "iPhone Safari", "Android Chrome": for the detailed timing records. */
-  device?: string;
-  /** Detailed records taken from this screen lately: how many, and since when (a limit, see detailFrom). */
-  /** Detailed records this screen has sent, and how many clues had come up in the game when it connected. */
-  details?: { n: number; base: number };
-}
-
-/** The view for someone who came in through a watch link: the same game, without the way in to play. */
-export function withoutRoomCode(view: GameView): GameView {
-  return { ...view, code: "", showJoinQr: false, settings: { ...view.settings, hideCode: true } };
-}
-export type GameSocket = Socket<Record<string, never>, Record<string, never>, Record<string, never>, SocketData>;
-/**
- * The detailed record of every race (docs/BUZZER.md, "The detailed record"). On unless
- * BUZZ_DETAIL_LOG is "off": the screens are then told to stop sending theirs, too.
- */
-const DETAIL_LOG = !/^(off|0|false|no)$/i.test(process.env.BUZZ_DETAIL_LOG ?? "");
-const r1 = (n: number) => Math.round(n * 10) / 10;
-/** How many clues back a screen's detailed record is still taken (a screen keeps six unsent), and how many it may send beyond one a clue. */
-const RECENT_CLUES = 12;
-const DETAIL_SPARE = 8;
-/** For each clue that comes up, the game takes this many records beyond one a screen; a record's steps are at most this long as text. */
-const DETAIL_GAME_SPARE = 4;
-const DETAIL_MAX_SCREENS = 40;
-const DETAIL_KEPT_CLUES = 6;
-const DETAIL_MAX_CHARS = 6000;
-/** A race, for holding back what can wait: from this long before an opening that was told far ahead, to this long after it with nobody in. */
-export const RACE_AHEAD_MS = 3000;
-export const RACE_OPEN_MS = 15_000;
-const NO_INK: ReadonlySet<number> = new Set();
-/** A phone the server has no measurements of yet is waited for as long as the old fixed window. */
-const UNKNOWN_LINK = { credit: BUZZ_WINDOW_MS, quietUntil: 0 };
-/**
- * A wrong answer takes effect this long after the host rules, at an instant every screen is
- * told ahead: long enough for the slowest link in the room, within these bounds (see ruleWrong).
- */
-/**
- * Small messages sent behind a notice of the opening, this long after it. The notice is the
- * last thing sent to a phone for a while, and a network stack learns that its last packet was
- * lost only from a timer: 200 ms and more, longer than the notice after a wrong answer gives.
- * A packet behind it shows the gap at once, and the notice is sent again in about one round
- * trip (RFC 8985). The phone does the same behind a press (GUARD_AFTER_MS in gameLink.ts).
- */
-export const NOTICE_GUARD_MS = [4, 12];
-export const REOPEN_LEAD_MIN_MS = 100;
-export const REOPEN_LEAD_MAX_MS = 250;
-/** A press this long after an opening that was called off is let go without a penalty: the phone had lit. */
-const ARM_GRACE_MS = 1_500;
-/** Buzzers due to open on their own this long ago missed their moment: they open now instead. */
-const OPEN_MISSED_MS = 250;
-/** Presses that come after someone has got in are told to the screens in batches this far apart. */
-export const LATE_BATCH_MS = 120;
-
-const RECONNECT_GRACE_MS = 20_000;
-/** Name and drawing entries one player may add to a game's log (the first join counts). */
-export const MAX_PROFILE_CHANGES = 20;
-/** Written answers one player may add to a game's log; far more than any real game needs. */
-export const MAX_ANSWER_ENTRIES = 300;
-const BOT_GUESSES = ["What is... 42?", "Who is Beep Boop?", "What is electricity?", "I was told there would be no math", "What is a toaster?", "Who is my creator?"];
-const NOBODY_RETURN_MS = 4_000;
-/** The host's "open buzzers" takes effect after a random wait in this range, so nobody can time the press. */
-export const OPEN_DELAY_MIN_MS = 300;
-export const OPEN_DELAY_MAX_MS = 1_000;
-
-/** Summary stored on the Game row for dashboards/history (full state is rebuilt from the log). */
-export function summarize(s: GameState) {
-  const players = s.playerOrder.map((id) => s.players[id]).filter((p) => !p.removed && !p.audience);
-  return {
-    phase: s.phase,
-    roundIndex: s.roundIndex,
-    mode: s.settings.mode,
-    scores: s.scores,
-    players: players.map((p) => ({ id: p.id, name: p.name, teamId: p.teamId })),
-    teams: s.teams,
-    // Kept here so the season leaderboard can show buzz speed without replaying every game.
-    reactions: Object.fromEntries(players.filter((p) => s.reactions?.[p.id]?.buzzes).map((p) => [p.id, s.reactions![p.id]])),
-    awards: s.phase === "finished" ? computeAwards(s) : [],
-  };
-}
+export { summarize, withoutRoomCode, type GameSocket, type SocketData } from "./liveTypes";
+export { LATE_BATCH_MS, MAX_ANSWER_ENTRIES, MAX_PROFILE_CHANGES, NOTICE_GUARD_MS, OPEN_DELAY_MAX_MS, OPEN_DELAY_MIN_MS, RACE_AHEAD_MS, RACE_OPEN_MS, REOPEN_LEAD_MAX_MS, REOPEN_LEAD_MIN_MS } from "./liveConstants";
+export { GameManager, getManager } from "./gameManager";
 
 export class LiveGame {
   sockets = new Map<string, GameSocket>();
   playerLastSeen = new Map<string, number>();
-  private saveTimer: NodeJS.Timeout | null = null;
-  private saving: Promise<void> = Promise.resolve();
-  private timers = new Map<string, NodeJS.Timeout>();
-  dirty = false;
+  /** Not private: the parts of the game in other files (liveBots.ts, liveDiag.ts, liveLobby.ts, liveSave.ts) set timers too. */
+  timers = new Map<string, NodeJS.Timeout>();
   /** When the game last changed (steady clock); lets a deploy wait for a quiet moment. */
   lastActivity = gameNow();
-  private saveFailures = 0;
   /** Presses waiting for the decision of who got in. */
   private held: HeldBuzz[] = [];
   private heldOrder = 0;
@@ -462,13 +380,6 @@ export class LiveGame {
 
   /** The last opening the screens were told of ahead, and when they were told (for the detailed record). */
   private notice: { clueId: string; at: number; toldAt: number } | null = null;
-  /** The last few clues that were up (a screen's record is taken for these only), the one up now, and how many have come up. */
-  private recentClues: string[] = [];
-  private clueUp: string | null = null;
-  private showings = 0;
-  /** How many more detailed records the game takes from its screens for now, and for how many clues its share is still to be added. */
-  private detailsLeft = 0;
-  private detailsDue = 0;
 
   /** The opening that is planned, to one screen (every screen when it is planned; a screen that connects meanwhile). */
   private tellArmed(s: GameSocket) {
@@ -603,132 +514,24 @@ export class LiveGame {
 
   // ------------------------------------------------------------ detailed records
   //
-  // What happened in a race, in full, for reading afterwards (docs/BUZZER.md, "The detailed
-  // record"). Gathered as plain figures while the race is on, which costs next to nothing; put
-  // into words and written only once it is over (see LogGate in log.ts).
-
-  /** One screen's link as the server knows it. */
-  private linkOf(s: GameSocket) {
-    const net = s.data.net;
-    const pid = s.data.playerId ?? undefined;
-    const b = net?.beats;
-    return {
-      role: s.data.role,
-      p: pid,
-      name: pid ? own(this.state.players, pid)?.name : undefined,
-      dev: s.data.device,
-      wire: s.data.wire ?? 1,
-      away: s.data.away || undefined,
-      rtt: net ? r1(net.rtt.value) : undefined,
-      rttHigh: net ? r1(net.rttHigh) : undefined,
-      clockErr: net?.clock.ready ? r1(net.clock.error) : undefined,
-      synced: net?.synced,
-      credit: net?.credit,
-      beats: b && b.n ? { n: b.n, gap: r1(b.gap), lag: Number.isFinite(b.lagMin) ? [r1(b.lagMin), r1(b.lagMax)] : undefined } : undefined,
-    };
-  }
+  // What happened in a race, in full, for reading afterwards: see liveDetail.ts.
+  private records = new RaceRecords(this);
 
   /** The buzzers have just opened (for the first time on this clue, or again after a wrong answer). */
-  private openNoted: number | null = null;
   private noteOpened() {
-    const c = this.state.clue;
-    if (!c || c.stage !== "open" || c.openedAt === null || c.openedAt === this.openNoted) return;
-    this.openNoted = c.openedAt;
-    // (The step that opens them can be dated a millisecond or two off the instant the screens were told.)
-    const n = this.notice && this.notice.clueId === c.id && Math.abs(this.notice.at - c.openedAt) <= 50 ? this.notice : null;
-    const now = gameNow();
-    for (const s of this.sockets.values()) s.data.net?.resetBeats();
-    if (!DETAIL_LOG) return;
-    logDetail("buzz.open", {
-      game: this.code,
-      clue: c.id,
-      race: c.attempted.length + 1,
-      openedAt: c.openedAt,
-      // How far ahead the screens were told the instant (null: they were not, and each lit when the news reached it).
-      noticeMs: n ? n.at - n.toldAt : null,
-      // How long after the instant the server's own step ran.
-      lateMs: r1(now - c.openedAt),
-      loopLagMs: metrics.recentMax("loop.lag", 3),
-      screens: [...this.sockets.values()].map((s) => this.linkOf(s)),
-    });
+    this.records.noteOpened(this.notice);
   }
 
   /** Who got in has just been decided. */
   private noteDecision(batch: HeldBuzz[], results: boolean[], decidedAt: number, how?: string) {
-    const c = this.state.clue;
-    const opened = c?.openedAt ?? 0;
     const plan = this.plan;
     this.plan = null;
-    if (!DETAIL_LOG) return;
-    const pressed = new Set(batch.map((b) => b.playerId));
-    const waited = new Set(plan?.out);
-    const others = [...this.sockets.values()].filter((s) => s.data.role === "player" && !!s.data.playerId && !pressed.has(s.data.playerId));
-    const link = (pid: string) => {
-      for (const s of this.sockets.values()) if (s.data.playerId === pid && s.data.role === "player") return this.linkOf(s);
-      return undefined;
-    };
-    logDetail("buzz.detail", {
-      game: this.code,
-      clue: c?.id,
-      race: (c?.attempted.length ?? 0) + 1,
-      openedAt: opened,
-      winner: c?.answering ?? null,
-      // All times are ms after the buzzers opened.
-      decidedMs: r1(decidedAt - opened),
-      // What the decision waited for: nobody else could press ("nobody out"), every phone still
-      // out was heard from ("heard"), one was given up on when its allowance ran out
-      // ("allowance"), or the host's limit ("limit"). "first to arrive": latency-fair buzzing is off.
-      why: how ?? (!plan ? "at once" : !plan.out.length ? "nobody out" : plan.heardBy <= plan.leaderAt ? "heard" : plan.heardBy <= plan.limit ? "allowance" : "limit"),
-      limitMs: this.state.settings.buzzMaxWaitMs,
-      loopLagMs: metrics.recentMax("loop.lag", 3),
-      presses: batch.map((b, i) => ({
-        ...link(b.playerId),
-        p: b.playerId,
-        // When it was made (by the phone's stamp if `stamped`), when it got here, and the difference.
-        atMs: r1(b.at - opened),
-        arrivedMs: r1(b.arrivedAt - opened),
-        datedBackMs: r1(b.arrivedAt - b.at),
-        stamped: b.stamped,
-        counted: results[i],
-      })),
-      // The phones the decision had to think of, that could still have turned up with a press:
-      // `quietMs` is the latest moment each is known not to have pressed (null: never known).
-      out: others.filter((s) => waited.has(s)).map((s) => ({ ...this.linkOf(s), quietMs: s.data.net && s.data.net.quietUntil ? r1(s.data.net.quietUntil - opened) : null })),
-      // And the phones it did not: their page was hidden, they are in the audience, or they could not press on this clue any more.
-      idle: others
-        .filter((s) => !waited.has(s))
-        .map((s) => ({ ...this.linkOf(s), why: s.data.away ? "hidden" : !contestantOf(this.state, s.data.playerId!) ? "audience" : plan ? "could not press" : "not asked" })),
-    });
+    this.records.noteDecision(plan, batch, results, decidedAt, how);
   }
 
   /** A screen's own step-by-step record of the clue that just ended (see Trail in client/gameLink.ts). */
   detailFrom(socket: GameSocket, detail: Record<string, unknown>): boolean {
-    if (!DETAIL_LOG) return false;
-    // Only for a clue that was really up, and from one screen as many as clues have come up
-    // since it connected (and the few it may have been keeping): a page cannot fill the log.
-    // The game as a whole takes about one a screen for each clue, whoever sends them: connecting
-    // again and again gets a page no further. And none that is longer than a real one can be.
-    const d = (socket.data.details ??= { n: 0, base: this.showings });
-    if (typeof detail.clue !== "string" || !this.recentClues.includes(detail.clue) || d.n >= this.showings - d.base + DETAIL_SPARE) return true;
-    if (this.detailsDue) {
-      // A share for each clue that has come up since, by the screens there are now. What is not
-      // used does not add up for ever: a screen keeps the last six clues' records when the host
-      // is too quick for it to send them, and that many clues' worth is the most there is.
-      const share = Math.min(this.sockets.size, DETAIL_MAX_SCREENS) + DETAIL_GAME_SPARE;
-      this.detailsLeft = Math.min(this.detailsLeft + this.detailsDue * share, DETAIL_KEPT_CLUES * share);
-      this.detailsDue = 0;
-    }
-    if (this.detailsLeft <= 0 || JSON.stringify(detail.ev ?? null).length > DETAIL_MAX_CHARS) return true;
-    this.detailsLeft--;
-    d.n++;
-    const { role, p, name, dev, rtt, clockErr } = this.linkOf(socket);
-    // (`ev` is the log's own word for what a line is: the screen's entries go under `steps`.)
-    const { ev: steps, ...rest } = detail;
-    // A screen sends these in a quiet moment. Count the ones that land in a race all the same: there should be none.
-    const inRace = this.racing;
-    metrics.observe("detail.inRace", inRace ? 1 : 0);
-    logDetail("clue.detail", { game: this.code, role, p, name, dev, serverRtt: rtt, serverClockErr: clockErr, inRace: inRace || undefined, ...rest, steps });
-    return true;
+    return this.records.detailFrom(socket, detail);
   }
 
   /** Make several changes and tell the screens once, at the end. */
@@ -810,15 +613,7 @@ export class LiveGame {
     }
     if (action) this.scheduleAutomation(action);
     this.syncTimers();
-    const up = this.state.clue?.id ?? null;
-    if (up !== this.clueUp) {
-      this.clueUp = up;
-      if (up) {
-        this.showings++;
-        if (this.recentClues.push(up) > RECENT_CLUES) this.recentClues.shift();
-        this.detailsDue++;
-      }
-    }
+    this.records.noteClue(this.state.clue?.id ?? null);
     this.noteOpened();
     if (action?.type === "player/kick" || action?.type === "player/ban") {
       this.kickSockets(action.playerId, action.type);
@@ -970,85 +765,29 @@ export class LiveGame {
     return n < MAX_PROFILE_CHANGES;
   }
 
-  private cancel(key: string) {
+  /** Not private: see `timers`. */
+  cancel(key: string) {
     const t = this.timers.get(key);
     if (t) clearTimeout(t);
     this.timers.delete(key);
   }
 
   // ------------------------------------------------------------------- bots
-
-  /** Things each bot has already decided to do, so a state change never double-books them. */
-  private botPlans = new Set<string>();
-
-  private bots() {
-    return activePlayers(this.state).filter((p) => p.bot);
-  }
+  //
+  // See liveBots.ts.
+  private bots = new Bots(this);
 
   addBots(count: number, by: string): number {
-    let added = 0;
-    const taken = new Set(activePlayers(this.state).map((p) => p.name));
-    for (let i = 0; i < count; i++) {
-      const name = BOT_NAMES.find((n) => !taken.has(n)) ?? `Bot ${nanoid(3)}`;
-      taken.add(name);
-      const playerId = `bot_${nanoid(8)}`;
-      if (this.dispatch({ type: "player/join", playerId, name, signature: null, bot: true }, by).ok) added++;
-    }
-    return added;
+    return this.bots.add(count, by);
   }
 
   removeBots(by: string): number {
-    let n = 0;
-    for (const b of this.bots()) if (this.dispatch({ type: "player/kick", playerId: b.id }, by).ok) n++;
-    return n;
+    return this.bots.remove(by);
   }
 
   /** Practice bots: buzz with human-ish delays, write all-play and Final answers, place wagers. */
   private driveBots() {
-    const s = this.state;
-    const bots = this.bots();
-    if (!bots.length || s.paused) return;
-    const plan = (key: string, minMs: number, maxMs: number, fn: () => void) => {
-      if (this.botPlans.has(key)) return;
-      this.botPlans.add(key);
-      if (this.botPlans.size > 5000) this.botPlans.clear();
-      this.later(`bot:${key}`, minMs + Math.random() * (maxMs - minMs), fn);
-    };
-    const c = s.clue;
-    if (c && !c.dailyDouble && !c.allPlay && c.stage === "open") {
-      for (const b of bots) {
-        // Each bot decides once per opening of the buzzers; about 2 in 3 go for it.
-        plan(`buzz:${c.id}:${c.attempted.length}:${b.id}`, 450, 3200, () => {
-          const cur = this.state.clue;
-          if (cur?.id === c.id && cur.stage === "open" && Math.random() < 0.67) void this.buzz(b.id);
-        });
-      }
-    }
-    if (c?.allPlay?.stage === "writing") {
-      for (const b of bots) {
-        plan(`allplay:${c.id}:${b.id}`, 2000, Math.max(2500, Math.min(9000, c.allPlay.endsAt - gameNow() - 500)), () => {
-          this.dispatch({ type: "player/allPlayAnswer", playerId: b.id, drawing: null, typed: BOT_GUESSES[Math.floor(Math.random() * BOT_GUESSES.length)] }, `player:${b.id}`);
-        });
-      }
-    }
-    const f = s.final;
-    if (f && ["category", "clue", "writing"].includes(f.stage)) {
-      for (const b of bots) {
-        const cid = s.settings.mode === "team" ? b.teamId : b.id;
-        if (!cid || !f.eligible.includes(cid)) continue;
-        if (f.wagers[cid] === undefined && s.settings.mode !== "team") {
-          plan(`wager:${b.id}`, 1500, 5000, () => {
-            const max = Math.max(0, this.state.scores[cid] ?? 0);
-            this.dispatch({ type: "player/finalWager", playerId: b.id, amount: Math.round((Math.random() * max) / 50) * 50 }, `player:${b.id}`);
-          });
-        }
-        if (f.stage === "writing" && s.settings.mode !== "team") {
-          plan(`final:${b.id}`, 3000, 9000, () => {
-            this.dispatch({ type: "player/finalAnswer", playerId: b.id, drawing: null, typed: BOT_GUESSES[Math.floor(Math.random() * BOT_GUESSES.length)] }, `player:${b.id}`);
-          });
-        }
-      }
-    }
+    this.bots.drive();
   }
 
   scheduleFinalClose() {
@@ -1059,7 +798,8 @@ export class LiveGame {
     });
   }
 
-  private later(key: string, ms: number, fn: () => void) {
+  /** Not private: see `timers`. */
+  later(key: string, ms: number, fn: () => void) {
     const prev = this.timers.get(key);
     if (prev) clearTimeout(prev);
     this.timers.set(
@@ -1071,68 +811,9 @@ export class LiveGame {
     );
   }
 
-  /** Turn a validated host intent into a fully-resolved engine action. */
+  /** Turn a validated host intent into a fully-resolved engine action (see liveIntents.ts). */
   resolveIntent(intent: HostIntent): GameAction | null {
-    const s = this.state;
-    switch (intent.type) {
-      case "team/create":
-        return {
-          type: "team/create",
-          teamId: `t_${nanoid(8)}`,
-          name: intent.name,
-          color: intent.color ?? TEAM_COLORS[s.teams.length % TEAM_COLORS.length],
-        };
-      case "team/autoBalance": {
-        if (!s.teams.length) return null;
-        const players = activePlayers(s).map((p) => p.id);
-        for (let i = players.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [players[i], players[j]] = [players[j], players[i]];
-        }
-        const assignments: Record<string, string> = {};
-        players.forEach((pid, i) => (assignments[pid] = s.teams[i % s.teams.length].id));
-        return { type: "team/autoBalance", assignments };
-      }
-      case "game/start":
-        return { type: "game/start", dailyDoubles: resolveDailyDoubles(s.board, s.settings) };
-      case "game/cancelStart":
-        return { type: "game/countdownCancel" };
-      case "clue/edit": {
-        const { saveToBoard, ...rest } = intent;
-        if (saveToBoard) void this.saveClueEditToBoard(rest.clueId, rest.text, rest.answer);
-        return rest;
-      }
-      case "final/edit": {
-        const { saveToBoard, ...rest } = intent;
-        if (saveToBoard) void this.saveFinalEditToBoard(rest);
-        return rest;
-      }
-      case "settings/update":
-        return { type: "settings/update", settings: intent.settings as Partial<Settings> };
-      default:
-        return intent as GameAction;
-    }
-  }
-
-  private async saveClueEditToBoard(clueId: string, text?: string, answer?: string) {
-    if (!this.boardId) return;
-    const board = await prisma.board.findUnique({ where: { id: this.boardId } });
-    const parsed = board && boardContentSchema.safeParse(board.content);
-    if (!parsed || !parsed.success) return;
-    const found = findClue(parsed.data, clueId);
-    if (!found) return;
-    if (text !== undefined) found.clue.text = text;
-    if (answer !== undefined) found.clue.answer = answer;
-    await prisma.board.update({ where: { id: this.boardId }, data: { content: parsed.data as Prisma.InputJsonValue, rev: { increment: 1 } } });
-  }
-
-  private async saveFinalEditToBoard(edit: { category?: string; text?: string; answer?: string }) {
-    if (!this.boardId) return;
-    const board = await prisma.board.findUnique({ where: { id: this.boardId } });
-    const parsed = board && boardContentSchema.safeParse(board.content);
-    if (!parsed || !parsed.success || !parsed.data.final) return;
-    Object.assign(parsed.data.final, Object.fromEntries(Object.entries(edit).filter(([, v]) => v !== undefined)));
-    await prisma.board.update({ where: { id: this.boardId }, data: { content: parsed.data as Prisma.InputJsonValue, rev: { increment: 1 } } });
+    return resolveIntent(this.state, this.boardId, intent);
   }
 
   // ------------------------------------------------------------ broadcasting
@@ -1214,82 +895,22 @@ export class LiveGame {
   }
 
   // ------------------------------------------------------------ timing figures
+  //
+  // See liveDiag.ts.
+  private figures = new TimingFigures(this);
 
   /** A screen says how the last clue went on its side. */
   perfFrom(socket: GameSocket, perf: ScreenPerf) {
-    socket.data.perf = perf;
-    const role = socket.data.role;
-    if (perf.openLag !== undefined) metrics.observe(`client.${role}.openLag`, perf.openLag);
-    if (perf.clockErr !== undefined) metrics.observe(`client.${role}.clockErr`, perf.clockErr);
-    for (const key of ["ack", "result", "paint", "input"] as const) if (perf[key] !== undefined) metrics.observe(`client.${role}.${key}`, perf[key]!);
-    this.perfSeen.push({ role, ...perf });
-    // One line for the clue in the event log, once every screen has had its say.
-    if (!this.timers.has("perfLog"))
-      this.later("perfLog", 1500, () => {
-        const seen = this.perfSeen;
-        this.perfSeen = [];
-        const of = (key: "openLag" | "ack" | "result" | "paint", role?: string) => seen.filter((p) => (!role || p.role === role) && p[key] !== undefined).map((p) => p[key]!).sort((a, b) => a - b);
-        const mid = (a: number[]) => (a.length ? a[Math.floor(a.length / 2)] : undefined);
-        const lags = of("openLag", "player");
-        logEvent("clue.timing", {
-          game: this.code,
-          screens: seen.length,
-          armed: seen.filter((p) => p.armed).length,
-          phoneOpenLagMid: mid(lags),
-          phoneOpenLagMax: lags.at(-1),
-          hostOpenLag: mid(of("openLag", "host")),
-          displayOpenLag: mid(of("openLag", "display")),
-          ackMid: mid(of("ack")),
-          resultMid: mid(of("result")),
-          paintMid: mid(of("paint")),
-        });
-      });
+    this.figures.perfFrom(socket, perf);
   }
-  private perfSeen: (ScreenPerf & { role: string })[] = [];
 
   /** A host opened or closed the Speed panel: the figures go out now and every two seconds while it is open. */
   setDiag(socket: GameSocket, on: boolean) {
-    socket.data.diag = on;
-    if (on) this.sendDiag();
-  }
-
-  private sendDiag() {
-    const watching = [...this.sockets.values()].filter((s) => s.data.role === "host" && s.data.diag);
-    if (!watching.length) return this.cancel("diag");
-    const view = this.diagView();
-    for (const s of watching) (s as Socket).emit("diag", view);
-    this.later("diag", 2000, () => this.sendDiag());
+    this.figures.setDiag(socket, on);
   }
 
   diagView(): DiagView {
-    const brief = (name: string) => {
-      const s = metrics.get(name);
-      return s ? { p50: s.p50, p90: s.p90, max: s.max } : null;
-    };
-    const wire: DiagView["wire"] = {};
-    for (const [name, s] of Object.entries(metrics.snapshot("wire.out."))) wire[name.slice("wire.out.".length)] = { n: s.n, mean: s.mean, max: s.max, sum: s.sum };
-    return {
-      screens: [...this.sockets.values()].map((s) => {
-        const net = s.data.net;
-        return {
-          role: s.data.role,
-          playerId: s.data.playerId ?? undefined,
-          wire: s.data.wire ?? 1,
-          rtt: Math.round(net?.rtt.value ?? 0),
-          rttHigh: Math.round(net?.rttHigh ?? 0),
-          clockErr: net?.synced ? Math.round(net.clock.error * 10) / 10 : null,
-          credit: net?.credit ?? BUZZ_WINDOW_MS,
-          away: s.data.away || undefined,
-          perf: s.data.perf ?? null,
-        };
-      }),
-      decisions: this.decisions,
-      wire,
-      broadcastMs: brief("broadcast"),
-      waitMs: brief("buzz.wait"),
-      // The worst of the last five minutes: one stall long ago is not this game's news.
-      loopMs: metrics.get("loop.lag") ? { ...brief("loop.lag")!, max: metrics.recentMax("loop.lag", 150) } : null,
-    };
+    return diagView(this.sockets.values(), this.decisions);
   }
 
   /** A host opened or closed the step history: send it now, and with every change while it is open. */
@@ -1300,67 +921,31 @@ export class LiveGame {
   }
 
   // ------------------------------------------------------------ lobby games
+  //
+  // How they reach the screens: see liveLobby.ts.
   private mini = new LobbyGames();
+  private lobby = new LobbyPlay(this, this.mini);
   private wasLobby = true;
-  private miniSentAt = 0;
   /** The lobby is on every screen: before the game starts, or during a break in the middle of it. */
   private get inLobby() {
-    return this.state.phase === "lobby" || this.state.onBreak;
+    return inLobby(this.state);
   }
   private get miniOn() {
-    return this.inLobby && this.state.settings.lobbyGame;
-  }
-
-  /** Everyone in the lobby with their phone connected plays the lobby games. */
-  private miniRoster() {
-    const online = new Set([...this.sockets.values()].filter((s) => s.data.role === "player").map((s) => s.data.playerId));
-    const here = Object.values(this.state.players).filter((p) => !p.removed && !p.audience);
-    this.mini.headcount = here.length;
-    this.mini.roster = here.filter((p) => online.has(p.id)).map((p) => p.id);
+    return miniOn(this.state);
   }
 
   /** A player tapped in a lobby game. It never touches the game log. */
   miniTap(playerId: string, input: TapInput): TapResult | null {
-    if (!this.miniOn) return null;
-    this.miniRoster();
-    const before = this.mini.view(gameNow()).round?.phase;
-    const { changed, data } = this.mini.tap(playerId, input, gameNow());
-    if (!changed) return data;
-    const after = this.mini.view(gameNow()).round?.phase;
-    // A new phase goes out at once; progress is sent at most ~8 times a second.
-    const wait = before !== after ? 0 : Math.max(0, 120 - (gameNow() - this.miniSentAt));
-    if (wait === 0) this.broadcastMini();
-    else if (!this.timers.has("mini")) this.later("mini", wait, () => this.broadcastMini());
-    return data;
+    return this.lobby.tap(playerId, input);
   }
 
   /** The host picks a game, switches shuffling, restarts the round or stops it. */
   miniControl(opts: { kind?: LobbyGameKind; mix?: boolean; restart?: boolean; stop?: boolean; hide?: string }): boolean {
-    if (!this.miniOn) return false;
-    this.miniRoster();
-    this.mini.configure(opts);
-    if (opts.hide) this.mini.hide(opts.hide, gameNow());
-    if (opts.stop) this.mini.stop();
-    if (opts.restart) this.mini.restart(gameNow());
-    this.broadcastMini();
-    return true;
+    return this.lobby.control(opts);
   }
 
   broadcastMini() {
-    this.cancel("mini");
-    const now = gameNow();
-    this.miniSentAt = now;
-    const on = this.miniOn;
-    const forScreens = on ? this.mini.view(now, true) : null;
-    // Each phone gets its own picture: some games tell a player things nobody else may see.
-    for (const socket of this.sockets.values()) {
-      const mine = socket.data.role === "player";
-      (socket as Socket).emit("mini", !on ? null : mine ? this.mini.view(now, false, socket.data.playerId ?? null) : forScreens);
-    }
-    // Come back at the next step: the countdown ending, GO, time running out, the result clearing.
-    const next = on ? this.mini.tick(now) : null;
-    if (next !== null) this.later("miniStep", Math.max(50, next - now + 20), () => this.broadcastMini());
-    else this.cancel("miniStep");
+    this.lobby.broadcast();
   }
 
   emitFx(cue: Cue) {
@@ -1442,32 +1027,26 @@ export class LiveGame {
   }
 
   presence(): PresenceView {
-    const now = gameNow();
-    const sockets = [...this.sockets.values()];
-    const screens = sockets.filter((s) => s.data.role === "display" && !s.data.spectator);
-    const displays = screens.length;
-    const spectators = sockets.filter((s) => s.data.role === "display" && s.data.spectator).length;
-    const hostCounts = new Map<string, number>();
-    for (const s of sockets) if (s.data.role === "host") hostCounts.set(s.data.hostRole ?? "HOST", (hostCounts.get(s.data.hostRole ?? "HOST") ?? 0) + 1);
-    const online = new Set(sockets.filter((s) => s.data.role === "player" && s.data.playerId).map((s) => s.data.playerId!));
-    const players: Record<string, PresenceStatus> = {};
-    for (const id of this.state.playerOrder) {
-      if (online.has(id) || this.state.players[id]?.bot) players[id] = "online";
-      else {
-        const last = this.playerLastSeen.get(id);
-        players[id] = last && now - last < RECONNECT_GRACE_MS ? "reconnecting" : "offline";
-      }
-    }
-    return {
-      display: displays > 0 ? "online" : "offline",
-      displays,
-      // Silent only when every big screen has said so: one that never said is taken to be heard.
-      displaySilent: displays > 0 && screens.every((s) => s.data.soundOn === false),
-      spectators,
-      hosts: [...hostCounts].map(([role, count]) => ({ role, count })),
-      players,
-      saveFailing: this.saveFailures >= 2,
-    };
+    return presenceView(this.state, this.sockets, this.playerLastSeen, this.saver.saveFailures >= 2);
+  }
+
+  /** Each connected phone's link, graded from the round trips the server has measured to it (see livePresence.ts). */
+  private linkGrades(): Record<string, LinkGrade> {
+    return linkGrades(this.sockets);
+  }
+  private linksSent = "";
+
+  /**
+   * Links get better and worse as a game goes on, and nothing else tells the hosts: look every
+   * few seconds while a host is here, and send the presence again when a grade has changed.
+   * Never while a race is on: it can wait.
+   */
+  private watchLinks() {
+    if (this.timers.has("links") || ![...this.sockets.values()].some((s) => s.data.role === "host")) return;
+    this.later("links", LINK_CHECK_MS, () => {
+      if (!this.racing && JSON.stringify(this.linkGrades()) !== this.linksSent) this.broadcastPresence();
+      this.watchLinks();
+    });
   }
 
   /** A big screen reports whether it can be heard, so a host's device can play the sounds when none can. */
@@ -1479,185 +1058,37 @@ export class LiveGame {
 
   broadcastPresence() {
     const p = this.presence();
+    this.linksSent = JSON.stringify(p.links ?? {});
+    this.watchLinks();
     for (const s of this.sockets.values()) if (s.data.role !== "player") (s as Socket).emit("presence", p);
   }
 
   // ------------------------------------------------------------- persistence
+  //
+  // See liveSave.ts.
+  private saver = new GameSaver(this);
+
+  get dirty() {
+    return this.saver.dirty;
+  }
 
   scheduleSave(delayMs = 300) {
-    this.dirty = true;
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      void this.flush();
-    }, delayMs);
+    this.saver.schedule(delayMs);
   }
 
   /** True while the latest state has not reached the database. */
   get unsaved() {
-    return this.dirty || this.saveFailures > 0;
+    return this.saver.unsaved;
   }
 
   flush(): Promise<void> {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (!this.dirty) return this.saving;
-    this.dirty = false;
-    const s = this.state;
-    const status = s.phase === "lobby" ? "LOBBY" : s.phase === "finished" ? "FINISHED" : "ACTIVE";
-    const data = {
-      actions: this.history.log as unknown as Prisma.InputJsonValue,
-      state: summarize(s) as unknown as Prisma.InputJsonValue,
-      status,
-      finishedAt: s.phase === "finished" ? new Date(s.finishedAt ?? Date.now()) : null,
-    } as const;
-    this.saving = this.saving
-      .then(() => prisma.game.update({ where: { id: this.id }, data }))
-      .then(() => {
-        if (this.saveFailures) console.log(`[game ${this.code}] save recovered after ${this.saveFailures} failed attempt(s)`);
-        const wasFailing = this.saveFailures >= 2;
-        this.saveFailures = 0;
-        if (wasFailing) this.broadcastPresence();
-        this.syncResults(s);
-      })
-      .catch((err) => {
-        // Database hiccup: keep the game running from memory and keep retrying
-        // (1s, 2s, 4s ... capped at 15s) until the write lands.
-        this.saveFailures++;
-        console.error("[game %s] save failed (attempt %d)", this.code, this.saveFailures, err instanceof Error ? err.message : err);
-        logEvent("game.saveFailed", { game: this.code, attempt: this.saveFailures, error: err instanceof Error ? err.message : String(err) });
-        this.dirty = true;
-        // Tell the host once it is clearly not a blip, so they are not surprised later.
-        if (this.saveFailures === 2) this.broadcastPresence();
-        if (!this.disposed) this.scheduleSave(Math.min(15_000, 1000 * 2 ** Math.min(this.saveFailures - 1, 4)));
-      });
-    return this.saving;
+    return this.saver.flush();
   }
-
-  /** null until the first save: a game loaded after a restart may have results to take back. */
-  private resultsSaved: boolean | null = null;
-
-  /**
-   * Saved players get their result when the game ends, and lose it again if the end is
-   * undone. A failure here never disturbs the game: it is logged and retried on the next save.
-   */
-  private syncResults(s: GameState) {
-    const finished = s.phase === "finished";
-    if (!finished && this.resultsSaved === false) return;
-    recordResults(this.id, this.title, s).then(
-      () => (this.resultsSaved = finished),
-      (err) => console.error("[game %s] could not save player results", this.code, err instanceof Error ? err.message : err),
-    );
-  }
-
-  private disposed = false;
 
   dispose() {
-    this.disposed = true;
-    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saver.dispose();
     if (this.buzzTimer) clearTimeout(this.buzzTimer);
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
   }
-}
-
-export class GameManager {
-  private games = new Map<string, LiveGame>(); // by game id
-  private loading = new Map<string, Promise<LiveGame | null>>();
-  private evictTimers = new Map<string, NodeJS.Timeout>();
-  io: Server | null = null;
-
-  /** The newest non-finished game with this code, else the newest finished one. */
-  async findByCode(code: string) {
-    const c = code.toUpperCase();
-    return (
-      (await prisma.game.findFirst({ where: { code: c, status: { not: "FINISHED" } }, orderBy: { createdAt: "desc" } })) ??
-      (await prisma.game.findFirst({ where: { code: c }, orderBy: { createdAt: "desc" } }))
-    );
-  }
-
-  cached(gameId: string): LiveGame | undefined {
-    return this.games.get(gameId);
-  }
-
-  async load(gameId: string): Promise<LiveGame | null> {
-    const hit = this.games.get(gameId);
-    if (hit) return hit;
-    const pending = this.loading.get(gameId);
-    if (pending) return pending;
-    const p = (async () => {
-      const row = await prisma.game.findUnique({ where: { id: gameId } });
-      if (!row) return null;
-      const setup = row.setup as unknown as Setup;
-      setup.settings = storedSettings(setup.settings);
-      const log = (row.actions as unknown as LogEntry[]) ?? [];
-      const live = new LiveGame(row.id, row.code, row.ownerId, row.boardId, row.boardTitle, new GameHistory(setup, log), this);
-      this.games.set(row.id, live);
-      live.restoreAutomation();
-      logEvent("game.load", { game: live.code, title: live.title, phase: live.state.phase, actions: log.length, players: activePlayers(live.state).length });
-      return live;
-    })().finally(() => this.loading.delete(gameId));
-    this.loading.set(gameId, p);
-    return p;
-  }
-
-  scheduleEvict(game: LiveGame) {
-    const prev = this.evictTimers.get(game.id);
-    if (prev) clearTimeout(prev);
-    this.evictTimers.set(
-      game.id,
-      setTimeout(
-        async () => {
-          this.evictTimers.delete(game.id);
-          if (game.sockets.size > 0) return;
-          await game.flush();
-          // Never drop the only copy of a game the database hasn't accepted yet.
-          if (game.unsaved) return this.scheduleEvict(game);
-          game.dispose();
-          this.games.delete(game.id);
-          logEvent("game.unload", { game: game.code, phase: game.state.phase, actions: game.history.log.length });
-        },
-        10 * 60_000,
-      ),
-    );
-  }
-
-  cancelEvict(gameId: string) {
-    const t = this.evictTimers.get(gameId);
-    if (t) clearTimeout(t);
-    this.evictTimers.delete(gameId);
-  }
-
-  async flushAll() {
-    await Promise.all([...this.games.values()].map((g) => g.flush()));
-  }
-
-  /** A buzzer race is on in some game: what can wait, waits (the event log, for one). */
-  racing(): boolean {
-    for (const g of this.games.values()) if (g.racing) return true;
-    return false;
-  }
-
-  stats() {
-    const games = [...this.games.values()];
-    const live = games.filter((g) => g.state.phase !== "finished" && g.sockets.size > 0);
-    return {
-      games: games.length,
-      sockets: games.reduce((n, g) => n + g.sockets.size, 0),
-      unsaved: games.filter((g) => g.unsaved).length,
-      // For deploys: devices in games that are still being played, and how long since any of
-      // those games last changed (null when there is none). A finished game, or a display tab
-      // left open overnight, should not hold up an update.
-      playing: live.reduce((n, g) => n + g.sockets.size, 0),
-      idleSec: live.length ? Math.round((gameNow() - Math.max(...live.map((g) => g.lastActivity))) / 1000) : null,
-    };
-  }
-}
-
-const g = globalThis as unknown as { __gameManager?: GameManager };
-/** Shared between server.ts and Next route handlers (separate module graphs, same process). */
-export function getManager(): GameManager {
-  return (g.__gameManager ??= new GameManager());
 }

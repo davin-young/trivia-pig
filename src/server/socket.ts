@@ -15,7 +15,7 @@ import { userFromSessionToken } from "./auth";
 import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
 import { compactDrawing } from "@/shared/strokes";
-import { FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
+import { beforeStart, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
 import { env } from "./env";
 import { isPushEndpoint, type PushSubscriptionJson } from "./push";
@@ -422,7 +422,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
         ? s.settings.audience ? "The audience is full" : "This game isn't taking an audience"
         : s.lobbyLocked
         ? "The lobby is locked"
-        : s.phase !== "lobby" && !s.settings.allowLateJoin
+        : !beforeStart(s) && !s.settings.allowLateJoin
           ? "This game has already started"
           : "Couldn't join (game full or name not allowed)";
       return { ok: false, error: reason };
