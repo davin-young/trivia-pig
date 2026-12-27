@@ -16,6 +16,8 @@ const id = z
   .min(1)
   .max(64)
   .refine((v) => v !== "__proto__" && v !== "constructor" && v !== "prototype", "Invalid id");
+/** One press for many people. A room holds at most 500 players. */
+const ids = z.array(id).min(1).max(500);
 const shortText = z.string().max(2000);
 const int = z.number().int().min(-10_000_000).max(10_000_000);
 
@@ -29,6 +31,8 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("player/rename"), playerId: id, name: z.string().min(1).max(40) }),
   z.object({ type: z.literal("player/resetSignature"), playerId: id }),
   z.object({ type: z.literal("player/hideSignature"), playerId: id, hidden: z.boolean() }),
+  /** Approve the drawings the host can see waiting (their ids: one that arrives meanwhile is not approved unseen). */
+  z.object({ type: z.literal("player/approveAll"), playerIds: ids }),
   z.object({ type: z.literal("player/kick"), playerId: id }),
   z.object({ type: z.literal("player/ban"), playerId: id }),
   z.object({ type: z.literal("player/restore"), playerId: id }),
@@ -44,6 +48,8 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("clue/open"), clueId: id, allPlay: z.boolean().optional() }),
   z.object({ type: z.literal("allPlay/close") }),
   z.object({ type: z.literal("allPlay/judge"), contestantId: id, correct: z.boolean() }),
+  /** The same ruling for several answers at once ("mark the 12 that match right"). */
+  z.object({ type: z.literal("allPlay/judgeMany"), contestantIds: ids, correct: z.boolean() }),
   z.object({ type: z.literal("bots/add"), count: z.number().int().min(1).max(8) }),
   z.object({ type: z.literal("bots/remove") }),
   z.object({ type: z.literal("buzzers/unlock") }),
@@ -73,6 +79,7 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("final/close") }),
   z.object({ type: z.literal("final/reveal"), contestantId: id }),
   z.object({ type: z.literal("final/judge"), contestantId: id, correct: z.boolean() }),
+  z.object({ type: z.literal("final/judgeMany"), contestantIds: ids, correct: z.boolean() }),
   z.object({ type: z.literal("final/showWager"), contestantId: id }),
   z.object({ type: z.literal("final/hostWager"), contestantId: id, amount: int }),
   z.object({ type: z.literal("final/revealAll") }),
@@ -89,10 +96,12 @@ export type HostIntent = z.infer<typeof hostIntentSchema>;
 export const SCOREKEEPER_INTENTS: ReadonlySet<HostIntent["type"]> = new Set([
   "clue/judge",
   "allPlay/judge",
+  "allPlay/judgeMany",
   "score/adjust",
   "score/set",
   "dd/wager",
   "final/judge",
+  "final/judgeMany",
   "final/showWager",
   "final/showWagerAll",
   "final/hostWager",
@@ -116,6 +125,10 @@ export const clientEvents = {
   "host:undo": z.object({ seq: z.number().int().positive(), undone: z.boolean().default(true) }),
   "host:undoLast": z.object({}),
   "host:backToLobby": z.object({}),
+  /** Change a ruling from an earlier clue (its step in the history) without replaying the rest. */
+  "host:fixRuling": z.object({ seq: z.number().int().positive(), to: z.enum(["right", "wrong", "none"]) }),
+  /** Do not go back to the board by itself: the host is still talking about this answer. */
+  "host:stay": z.object({}),
   /** Take back a Final ruling (and the points, if the wager was already shown) for one contestant. */
   "host:undoFinal": z.object({ contestantId: id }),
   /** Lobby games: pick one, switch shuffling, start a fresh round, or stop the round. */
