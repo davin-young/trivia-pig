@@ -45,7 +45,7 @@ export default function LoginForm({
     const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
-    if (!res.ok) return setMsg(data.error ?? "Something went wrong");
+    if (!res.ok) return setMsg(data.error ?? "That did not work. Check your connection and try again.");
     if (mode === "magic") {
       setMsg(data.sent ? "Check your email for a sign-in link." : "Email isn't configured on this server — the sign-in link was printed to the server log.");
       if (data.devLink) setDevLink(data.devLink);

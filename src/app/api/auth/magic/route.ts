@@ -11,7 +11,7 @@ const body = z.object({ email: z.string().email().max(200), next: z.string().max
 
 /** Request a sign-in link by email. */
 export async function POST(req: Request) {
-  if (!env.localAuth) return err("Password sign-in is disabled; use single sign-on", 403);
+  if (!env.localAuth) return err("Passwords are switched off here. Press the sign-in button above instead.", 403);
   if (!hit(`magic:${clientIp(req)}`, 5, 10 * 60_000)) return err("Too many requests, try later", 429);
   const parsed = body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return err("Enter a valid email");

@@ -18,7 +18,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   if (me instanceof Response) return me;
   const id = (await ctx.params).id;
   const parsed = patchBody.safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return err("Invalid update");
+  if (!parsed.success) return err("That could not be saved. Reload the page and try again.");
   if (id === me.id && !parsed.data.isAdmin) return err("You can't remove your own admin access");
   await prisma.user.update({ where: { id }, data: { isAdmin: parsed.data.isAdmin } });
   return json({ ok: true });

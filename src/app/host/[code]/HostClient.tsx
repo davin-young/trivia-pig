@@ -148,14 +148,17 @@ export default function HostClient({
       const at = performance.now();
       // Tapping "+100" twice means two hundred; tapping "Reveal" twice means once.
       if (last && last.key === key && at - last.at < DOUBLE_TAP_MS && intent.type !== "score/adjust") return last.done;
+      // Opening the buzzers waits a random moment on purpose; anything else answers at once.
+      const slow = setTimeout(() => toast("Still sending…"), intent.type === "buzzers/unlock" ? 2_500 : 1_000);
       const done = emit("host:action", { action: intent }).then((r) => {
+        clearTimeout(slow);
         if (!r.ok) failed(r.error);
         return r.ok;
       });
       lastAct.current = { key, at, done };
       return done;
     },
-    [emit, failed],
+    [emit, failed, toast],
   );
   const undo = useCallback(async () => {
     const r = await emit("host:undoLast", {});

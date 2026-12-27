@@ -41,7 +41,7 @@ export async function PUT(req: Request, ctx: Ctx) {
     return err("Invalid JSON");
   }
   const parsed = putBody.safeParse(raw);
-  if (!parsed.success) return err("Invalid update");
+  if (!parsed.success) return err("That could not be saved. Reload the page and try again.");
   let content;
   if (parsed.data.content !== undefined) {
     try {

@@ -8,7 +8,7 @@ export async function PUT(req: Request) {
   const user = await apiUser();
   if (user instanceof Response) return user;
   const parsed = settingsSchema.safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return err("Invalid settings");
+  if (!parsed.success) return err("Those settings could not be saved. Reload the page and try again.");
   await prisma.user.update({ where: { id: user.id }, data: { gameDefaults: parsed.data as unknown as Prisma.InputJsonValue } });
   return json({ ok: true });
 }
@@ -18,7 +18,7 @@ export async function PATCH(req: Request) {
   const user = await apiUser();
   if (user instanceof Response) return user;
   const parsed = settingsPatchSchema.omit({ sound: true }).strict().safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return err("Invalid settings");
+  if (!parsed.success) return err("Those settings could not be saved. Reload the page and try again.");
   const saved = user.gameDefaults && typeof user.gameDefaults === "object" && !Array.isArray(user.gameDefaults) ? user.gameDefaults : {};
   await prisma.user.update({ where: { id: user.id }, data: { gameDefaults: { ...saved, ...parsed.data } as unknown as Prisma.InputJsonValue } });
   return json({ ok: true });

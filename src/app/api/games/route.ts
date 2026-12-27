@@ -26,7 +26,7 @@ export async function POST(req: Request) {
   const role = await hostRoleFor(user.id, board.ownerId);
   if (role !== "HOST" && role !== "COHOST") return err("You can't host this board", 403);
   const content = boardContentSchema.safeParse(board.content);
-  if (!content.success) return err("This board has invalid content");
+  if (!content.success) return err("This board has a problem. Open it in the editor to see its checklist.");
   const make = (how: Pick<Parameters<typeof createGame>[0], "settings" | "quick" | "initialLog">) =>
     createGame({ ownerId: board.ownerId, boardId: board.id, title: board.title, content: content.data, ...how });
 

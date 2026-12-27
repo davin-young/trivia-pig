@@ -252,7 +252,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
           reply(res);
         } catch (err) {
           console.error("[socket %s]", event, err);
-          reply({ ok: false, error: "Server error" });
+          reply({ ok: false, error: "The server had a problem with that. Try once more." });
         }
       });
     }
@@ -304,6 +304,8 @@ function handlersFor(role: "display" | "host" | "player"): Partial<Record<Client
     },
   };
 }
+
+const KEEPER_ONLY = "Scorekeepers can only rule and change scores. Ask the host.";
 
 /** Why the engine turned a host's step down, in words that say what to do about it. */
 export function refusal(type: HostIntent["type"]): string {
@@ -357,24 +359,24 @@ export const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     return res.ok ? { ok: true } : { ok: false, error: refusal(intent.type) };
   },
   "host:undo": (game, socket, payload: { seq: number; undone: boolean }) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     return game.setUndone(payload.seq, payload.undone) ? { ok: true } : { ok: false, error: "Can't change that step" };
   },
   "host:undoLast": (game, socket) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     const undid = game.undoLast();
     return undid !== null ? { ok: true, data: { undid } } : { ok: false, error: "Nothing to undo" };
   },
   "host:fixRuling": (game, socket, payload: { seq: number; to: RulingFix }) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     return game.fixRuling(payload.seq, payload.to, `host:${socket.data.userId}`) ? { ok: true } : { ok: false, error: "That ruling can't be changed any more" };
   },
   "host:stay": (game, socket) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     return game.stayOnClue() ? { ok: true } : { ok: false, error: "The board is already back" };
   },
   "host:backToLobby": (game, socket) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     return game.backToLobby() ? { ok: true } : { ok: false, error: "The game is already under way. Use History to undo steps." };
   },
   // A scorekeeper may do this too: it only takes back a ruling they are allowed to make.
@@ -393,7 +395,7 @@ export const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     return game.miniControl(payload) ? { ok: true } : { ok: false, error: "Lobby games are off, or the game is being played" };
   },
   "host:sound": (game, socket, payload: { id: string }) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     game.emitSound(payload.id);
     return { ok: true };
   },
