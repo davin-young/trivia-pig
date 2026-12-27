@@ -138,10 +138,12 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
 - **Sound.** All original audio, synthesized with the Web Audio API (no copyrighted show music),
   plus a host soundboard.
 - **Board builder.** Inline grid editing with keyboard navigation and autosave, images (drag, drop,
-  or paste), video/audio/YouTube links, Daily Doubles, CSV/JSON import, JSON export, drag to
-  reorder, preview, version history, share links, and templates. Two people editing the same board
-  (or a typo fix made mid-game) never silently overwrite each other: the second save gets a
-  conflict prompt.
+  or paste), video/audio/YouTube links, Daily Doubles, JSON export, drag to reorder, undo, preview,
+  version history, share links, and templates. "Paste a board" reads spreadsheet rows or grids,
+  numbered lists, CSV and AI replies, and shows what it understood before anything changes. Work
+  survives a lost connection: it is kept in the browser and saved when the network is back. Two
+  people editing the same board (or a typo fix made mid-game) never silently overwrite each other:
+  changes to different clues are merged, and only the same clue changed twice asks which to keep.
 - **Try it without an account.** `/try` opens the builder with no sign-in. The draft is kept in
   the browser and moves into the account when the person signs in.
 - **Public gallery.** Owners can list a copyable board at `/gallery`, where anyone can search,
