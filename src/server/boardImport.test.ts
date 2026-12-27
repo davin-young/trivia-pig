@@ -37,6 +37,14 @@ describe("importing a board file", () => {
     expect(saved()).toMatchObject({ title: "T" });
   });
 
+  it("reads other layouts too, and hands back what it guessed and what found no place", async () => {
+    const res = await send({ text: "Pigs\tCows\tHens\np1\tc1\th1\np2\tc2\th2", filename: "grid.tsv" });
+    expect(await res.json()).toMatchObject({ id: "b1", skipped: [], skippedCount: 0 });
+    expect(saved().content.rounds[0].categories.map((c) => c.name)).toEqual(["Pigs", "Cows", "Hens"]);
+    const extra = await send({ text: "Category,Value,Clue,Answer,Source\nSci,100,a,A,wikipedia", filename: "x.csv" });
+    expect(await extra.json()).toMatchObject({ skipped: ["Source", "wikipedia"], skippedCount: 2 });
+  });
+
   it("still takes the older { format, text } shape, and refuses nonsense", async () => {
     expect((await send({ text: CSV, format: "csv" })).status).toBe(200);
     expect((await send({ text: 5 })).status).toBe(400);

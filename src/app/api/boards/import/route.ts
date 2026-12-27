@@ -3,8 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db";
 import { apiUser, err, json } from "@/server/session";
 import { reId } from "@/server/boards";
-import { boardFromCsv, boardFromJson } from "@/shared/importBoard";
-import { describeBoardError } from "@/shared/simpleBoard";
+import { parseBoardText, type ParsedBoard } from "@/shared/parseBoardText";
 
 const jsonBody = z.object({
   text: z.string().default(""),
@@ -44,39 +43,26 @@ export async function POST(req: Request) {
   } catch {
     return err("Couldn't read the upload");
   }
-  // A board written by an AI assistant often arrives inside a ```json fence.
-  const trimmed = text.trim();
-  if (trimmed.startsWith("```") && trimmed.endsWith("```") && trimmed.length > 6) {
-    const firstLine = trimmed.indexOf("\n");
-    text = firstLine > 0 ? trimmed.slice(firstLine + 1, -3) : trimmed.slice(3, -3);
-  }
   if (!text.trim()) return err("The file is empty");
   if (text.length > 2_000_000) return err("File too large", 413);
 
-  // What is inside decides, not the name: a CSV sent without a name used to be read as JSON.
-  const looksJson = /^\s*[[{]/.test(text);
-  let content;
-  let meta: { title?: string; description?: string; tags?: string[] } = {};
+  // What is inside decides, not the file's name: our own CSV or JSON, or any other table or list.
+  let parsed: ParsedBoard;
   try {
-    if (looksJson) {
-      const parsed = boardFromJson(JSON.parse(text));
-      content = parsed.content;
-      meta = parsed;
-    } else {
-      content = boardFromCsv(text);
-    }
+    parsed = parseBoardText(text);
   } catch (e) {
-    return err(`Couldn't import: ${describeBoardError(e)}`);
+    return err(`Couldn't import: ${(e as Error).message.slice(0, 400)}`);
   }
 
   const board = await prisma.board.create({
     data: {
       ownerId: user.id,
-      title: (title || meta.title || filename.replace(/\.(csv|json|tsv|txt)$/i, "") || "Imported board").slice(0, 120),
-      description: (meta.description ?? "").slice(0, 1000),
-      tags: (meta.tags ?? []).slice(0, 20).map((t) => t.toLowerCase().slice(0, 30)),
-      content: reId(content) as unknown as Prisma.InputJsonValue,
+      title: (title || parsed.title || filename.replace(/\.(csv|json|tsv|txt)$/i, "") || "Imported board").slice(0, 120),
+      description: (parsed.description ?? "").slice(0, 1000),
+      tags: (parsed.tags ?? []).slice(0, 20).map((t) => t.toLowerCase().slice(0, 30)),
+      content: reId(parsed.content) as unknown as Prisma.InputJsonValue,
     },
   });
-  return json({ id: board.id });
+  // Said by the editor when it opens: a file has no preview, so this is where guesses show up.
+  return json({ id: board.id, guessed: parsed.guessed, skipped: parsed.skipped.slice(0, 200), skippedCount: parsed.skipped.length });
 }
