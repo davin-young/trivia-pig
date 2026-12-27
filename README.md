@@ -88,6 +88,8 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
 - **Device pairing.** Hand the host controls to an iPad or phone by scanning a QR code. You can
   hand off as host, co-host, or scorekeeper. Online/reconnecting/offline status shows for every
   device.
+- **Connect a TV by scanning it.** `/display` with no code shows a QR and a short TV code. Scan it
+  with the phone you host with, pick the game, and the TV opens it.
 - **Handwriting.** Names and Final answers are drawn with perfect-freehand. Strokes are stored as
   vector data, so they stay crisp on a 4K TV. You get 10 bright swatches plus a custom color, three
   brush sizes, an eraser, undo/redo, and rainbow and neon-glow brushes.
@@ -150,7 +152,8 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
   a full editable draft from Claude. Drafts are rate limited per host and always need a human
   fact-check before game night.
 - **Season leaderboard.** Wins, podiums, totals and averages across finished games, by player or
-  team name, for the last 30/90/365 days or all time.
+  team name, for the last 30/90/365 days or all time. Share it as a public page if you want to; it
+  is off until you do.
 - **Dashboard.** Search, tags, folders, archive, trash and restore. Active games with resume, game
   history, results with CSV export, and rematch.
 - **Accounts.** **Keycloak/OIDC** single sign-on and/or email + password + magic link. Co-host and
