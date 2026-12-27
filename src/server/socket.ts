@@ -1,7 +1,7 @@
 import { gameNow } from "@/shared/clock";
 import type { Server, Socket } from "socket.io";
 import { nanoid } from "nanoid";
-import { clientEvents, handshakeSchema, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent } from "@/shared/protocol";
+import { clientEvents, handshakeSchema, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent, type HostIntent } from "@/shared/protocol";
 import { containsProfanity, cleanName } from "./profanity";
 import { TokenBucket, hit } from "./rateLimit";
 import { NetStats } from "./buzzQueue";
@@ -16,6 +16,7 @@ import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
 import { catchUp } from "./nextGame";
 import { compactDrawing } from "@/shared/strokes";
+import type { RulingFix } from "@/engine/types";
 import { beforeStart, contestantOf, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
 import { env } from "./env";
@@ -304,7 +305,16 @@ function handlersFor(role: "display" | "host" | "player"): Partial<Record<Client
   };
 }
 
-const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
+/** Why the engine turned a host's step down, in words that say what to do about it. */
+export function refusal(type: HostIntent["type"]): string {
+  if (type === "clue/open") return "A clue is already open, or the game is on a break. Go back to the board first.";
+  if (type === "clue/judge") return "Nobody is answering right now.";
+  if (type.startsWith("buzzers/")) return "The buzzers cannot do that now: the clue is closed or answered.";
+  if (type === "clue/close" || type === "clue/reveal" || type === "clue/nobody") return "That clue is already closed or answered.";
+  return "That has already been done, or the game has moved on.";
+}
+
+export const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
   "host:action": (game, socket, payload: { action: unknown }) => {
     const intent = hostIntentSchema.parse(payload.action);
     if (socket.data.hostRole === "SCOREKEEPER" && !SCOREKEEPER_INTENTS.has(intent.type)) {
@@ -326,16 +336,25 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (intent.type === "final/showWagerAll") {
       return game.showAllFinalWagers(`host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Rule on an answer first: there is no wager to reveal yet" };
     }
+    if (intent.type === "allPlay/judgeMany") {
+      return game.judgeAllPlay(intent.contestantIds, intent.correct, `host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Those answers have been ruled on already" };
+    }
+    if (intent.type === "final/judgeMany") {
+      return game.judgeFinal(intent.contestantIds, intent.correct, `host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Those answers have been ruled on already" };
+    }
+    if (intent.type === "player/approveAll") {
+      return game.approveDrawings(intent.playerIds, `host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "No drawings are waiting" };
+    }
     if (intent.type === "buzzers/unlock") {
-      return game.openBuzzers(`host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+      return game.openBuzzers(`host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: refusal(intent.type) }));
     }
     const action = game.resolveIntent(intent);
     if (!action) return { ok: false, error: "Nothing to do" };
     if (action.type === "clue/judge" && !action.correct) {
-      return game.ruleWrong(action, `host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+      return game.ruleWrong(action, `host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: refusal(intent.type) }));
     }
     const res = game.dispatch(action, `host:${socket.data.userId}`);
-    return res.ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" };
+    return res.ok ? { ok: true } : { ok: false, error: refusal(intent.type) };
   },
   "host:undo": (game, socket, payload: { seq: number; undone: boolean }) => {
     if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
@@ -343,7 +362,16 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
   },
   "host:undoLast": (game, socket) => {
     if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
-    return game.undoLast() ? { ok: true } : { ok: false, error: "Nothing to undo" };
+    const undid = game.undoLast();
+    return undid !== null ? { ok: true, data: { undid } } : { ok: false, error: "Nothing to undo" };
+  },
+  "host:fixRuling": (game, socket, payload: { seq: number; to: RulingFix }) => {
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    return game.fixRuling(payload.seq, payload.to, `host:${socket.data.userId}`) ? { ok: true } : { ok: false, error: "That ruling can't be changed any more" };
+  },
+  "host:stay": (game, socket) => {
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    return game.stayOnClue() ? { ok: true } : { ok: false, error: "The board is already back" };
   },
   "host:backToLobby": (game, socket) => {
     if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };

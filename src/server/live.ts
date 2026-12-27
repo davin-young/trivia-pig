@@ -1,8 +1,8 @@
 import { gameNow } from "@/shared/clock";
 import type { Socket } from "socket.io";
-import { GameHistory } from "@/engine/history";
+import { GameHistory, historyLines } from "@/engine/history";
 import { activePlayers, contestantOf, own, resolveDailyDoubles, type Cue } from "@/engine/reducer";
-import type { GameAction, GameState } from "@/engine/types";
+import type { GameAction, GameState, RulingFix } from "@/engine/types";
 import { buildView, type Audience, type GameView } from "@/engine/views";
 import { encodeInk, inkAsRefs, WIRE_INK, WIRE_PATCH } from "@/shared/inkWire";
 import { applyPatch, diff, type Patch } from "@/shared/patch";
@@ -550,19 +550,37 @@ export class LiveGame {
 
   setUndone(seq: number, undone: boolean): boolean {
     if (!this.history.setUndone(seq, undone)) return false;
+    if (undone && this.history.log.find((e) => e.seq === seq)?.action.type === "clue/close") this.stayHere();
     this.afterChange([], null);
     return true;
   }
 
-  undoLast(): boolean {
+  /** Take back the host's last step. Returns what it was, in words, or null when there is nothing to undo. */
+  undoLast(): string | null {
     // "Wrong", then "undo" in the same breath: the ruling has yet to take effect, and it is what the host means to take back.
     if (this.ruling) {
+      const name = own(this.state.players, this.ruling.playerId)?.name;
       this.dropRuling(true);
-      return true;
+      return `${name ? `${name} ` : ""}wrong`;
     }
-    if (!this.history.undoLast()) return false;
+    const steps = this.history.lastSteps();
+    if (!steps.length) return null;
+    const type = steps[0].action.type;
+    const many = type === "player/hideSignature" ? "drawings" : type === "final/showWager" ? "wagers" : "rulings";
+    // Named before it goes: afterwards the points it moved are no longer in the state.
+    const label = steps.length > 1 ? `${steps.length} ${many}` : (historyLines(this.history.log, this.state).find((l) => l.entry === steps[0])?.label ?? "");
+    this.history.undoLast();
+    // Back on a clue that had been closed: the host wants to be there, so it is not closed again by itself.
+    if (type === "clue/close") this.stayHere();
     this.afterChange([], null);
-    return true;
+    return label;
+  }
+
+  /** Change a ruling from earlier in the game to right, wrong or no points, and leave every other step as it is. */
+  fixRuling(seq: number, to: RulingFix, by: string): boolean {
+    const r = historyLines(this.history.log, this.state).find((l) => l.entry.seq === seq)?.ruling;
+    if (!r) return false;
+    return this.dispatch({ type: "ruling/fix", seq, to, contestantId: r.contestantId, clueId: r.clueId, kind: r.kind, amount: r.amount }, by).ok;
   }
 
   backToLobby(): boolean {
@@ -572,22 +590,20 @@ export class LiveGame {
   }
 
   /**
-   * Reveal the wager of everyone the host has ruled on, and update their scores, in one go.
-   * Each is its own step in the log, so one ruling can still be taken back on its own.
+   * One press of the host's that means the same step for several people. Each is its own step in
+   * the log, so one of them can still be taken back; they carry one time, so "Undo" takes them
+   * all back; and every screen hears of it once, with one sound.
    */
-  showAllFinalWagers(by: string): number {
-    const f = this.state.final;
-    if (this.state.phase !== "final" || !f || f.stage !== "reveal") return 0;
+  private forEach(actions: GameAction[], by: string): number {
+    const at = this.notBefore(gameNow());
     const fx: Cue[] = [];
     let last: GameAction | null = null;
     let n = 0;
-    for (const id of [...f.order]) {
-      const r = own(f.revealed, id);
-      if (!r || r.judged === null || r.wager) continue;
-      const action: GameAction = { type: "final/showWager", contestantId: id };
-      const res = this.history.dispatch(action, by);
+    for (const action of actions) {
+      const res = this.history.dispatch(action, by, at);
       if (!res.ok) continue;
-      logEvent("action", { game: this.code, seq: res.entry?.seq, type: action.type, by, contestant: id });
+      const a = action as { playerId?: unknown; contestantId?: unknown; correct?: unknown };
+      logEvent("action", { game: this.code, seq: res.entry?.seq, type: action.type, by, player: a.playerId, contestant: a.contestantId, correct: a.correct });
       // One sound for the lot, not one each on top of each other.
       if (!n) fx.push(...res.fx);
       last = action;
@@ -595,6 +611,39 @@ export class LiveGame {
     }
     if (n) this.afterChange(fx, last);
     return n;
+  }
+
+  /** Reveal the wager of everyone the host has ruled on, and update their scores, in one go. */
+  showAllFinalWagers(by: string): number {
+    const f = this.state.final;
+    if (this.state.phase !== "final" || !f || f.stage !== "reveal") return 0;
+    const due = f.order.filter((id) => {
+      const r = own(f.revealed, id);
+      return r && r.judged !== null && !r.wager;
+    });
+    return this.forEach(due.map((contestantId) => ({ type: "final/showWager", contestantId })), by);
+  }
+
+  /** The same ruling for several all-play answers. An answer somebody has ruled on meanwhile keeps that ruling. */
+  judgeAllPlay(contestantIds: string[], correct: boolean, by: string): number {
+    const ap = this.state.clue?.allPlay;
+    if (!ap) return 0;
+    const open = [...new Set(contestantIds)].filter((id) => own(ap.judged, id) === undefined);
+    return this.forEach(open.map((contestantId) => ({ type: "allPlay/judge", contestantId, correct })), by);
+  }
+
+  /** The same ruling for several Final answers that are up and not ruled on yet. */
+  judgeFinal(contestantIds: string[], correct: boolean, by: string): number {
+    const f = this.state.final;
+    if (!f) return 0;
+    const open = [...new Set(contestantIds)].filter((id) => own(f.revealed, id)?.judged === null);
+    return this.forEach(open.map((contestantId) => ({ type: "final/judge", contestantId, correct })), by);
+  }
+
+  /** Let the drawings the host has looked at onto the big screen. */
+  approveDrawings(playerIds: string[], by: string): number {
+    const hidden = [...new Set(playerIds)].filter((id) => own(this.state.players, id)?.signatureHidden);
+    return this.forEach(hidden.map((playerId) => ({ type: "player/hideSignature", playerId, hidden: false })), by);
   }
 
   undoFinalRuling(contestantId: string): boolean {
@@ -607,6 +656,7 @@ export class LiveGame {
   private afterChange(fx: Cue[], action: GameAction | null) {
     this.lastActivity = gameNow();
     this.scheduleSave();
+    this.planReturn(); // before the screens are told: the host's shows the countdown
     if (this.batching) this.batching.push(...fx);
     else {
       this.broadcast();
@@ -631,14 +681,8 @@ export class LiveGame {
     this.push.notify(this.state, new Set([...this.sockets.values()].map((s) => s.data.playerId)));
   }
 
-  /** Server-driven follow-ups: "nobody got it" returns to the board; Final closes when time's up. */
+  /** Server-driven follow-ups: the Final closes when time's up. */
   private scheduleAutomation(action: GameAction) {
-    if (action.type === "clue/nobody") {
-      const clueId = this.state.clue?.id;
-      this.later("nobody", NOBODY_RETURN_MS, () => {
-        if (this.state.clue?.id === clueId && this.state.clue?.nobody) this.dispatch({ type: "clue/close" }, "system");
-      });
-    }
     if (action.type === "final/startTimer") this.scheduleFinalClose();
   }
 
@@ -648,14 +692,53 @@ export class LiveGame {
    */
   restoreAutomation() {
     this.scheduleFinalClose();
+    this.planReturn();
     this.syncTimers();
+  }
+
+  /** The return to the board that is counting down, and the clue the host asked to stay on instead. */
+  private returning: { clueId: string; wait: number; at: number } | null = null;
+  private stayOn: string | null = null;
+
+  /**
+   * Back to the board by itself once the answer is up: always after "nobody got it", and after
+   * any answer when the host has set a time for it. Safe to call after every change: a countdown
+   * that is running is left alone, and one that no longer fits is dropped.
+   */
+  private planReturn() {
     const c = this.state.clue;
-    if (c?.nobody) {
-      const clueId = c.id;
-      this.later("nobody", NOBODY_RETURN_MS, () => {
-        if (this.state.clue?.id === clueId && this.state.clue?.nobody) this.dispatch({ type: "clue/close" }, "system");
-      });
+    const { autoHost, autoReturnSec } = this.state.settings;
+    if (this.stayOn !== c?.id) this.stayOn = null;
+    let wait = 0;
+    if (c && !c.practice && c.stage === "revealed" && this.stayOn !== c.id) {
+      if (c.nobody) wait = NOBODY_RETURN_MS;
+      // All-play answers are still being ruled on, and auto-host has a pace of its own.
+      else if (!c.allPlay && !autoHost && !this.state.paused) wait = autoReturnSec * 1000;
     }
+    if (!c || !wait) {
+      this.returning = null;
+      return this.cancel("return");
+    }
+    if (this.returning?.clueId === c.id && this.returning.wait === wait) return;
+    const plan = (this.returning = { clueId: c.id, wait, at: gameNow() + wait });
+    this.later("return", wait, () => {
+      if (this.returning !== plan) return;
+      this.returning = null;
+      this.dispatch({ type: "clue/close" }, "system");
+    });
+  }
+
+  private stayHere() {
+    this.stayOn = this.state.clue?.id ?? null;
+  }
+
+  /** The host wants to talk about this answer: no going back to the board by itself. */
+  stayOnClue(): boolean {
+    if (!this.returning) return false;
+    this.stayHere();
+    this.planReturn();
+    this.broadcast();
+    return true;
   }
 
   /**
@@ -829,6 +912,7 @@ export class LiveGame {
       playerId,
       log: audience === "host" && withHistory ? this.history.log : undefined,
       watchToken: audience === "host" ? watchTokenFor(this.id) : undefined,
+      returnAt: audience === "host" ? this.returning?.at : undefined,
     });
   }
 

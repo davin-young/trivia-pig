@@ -33,6 +33,10 @@ export function resolveIntent(s: GameState, boardId: string | null, intent: Host
       return { type: "game/start", dailyDoubles: resolveDailyDoubles(s.board, s.settings) };
     case "game/cancelStart":
       return { type: "game/countdownCancel" };
+    case "clue/judge":
+      // Write down who it was for. Left out, a replay gives the ruling to whoever is answering
+      // by then: undoing an earlier "wrong" handed the next player's points to the wrong person.
+      return !intent.playerId && s.clue?.answering && !s.clue.dailyDouble ? { ...intent, playerId: s.clue.answering } : intent;
     case "clue/edit": {
       const { saveToBoard, ...rest } = intent;
       if (saveToBoard) void saveClueEditToBoard(boardId, rest.clueId, rest.text, rest.answer);
