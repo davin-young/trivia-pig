@@ -14,6 +14,7 @@ import type { MiniView } from "@/shared/protocol";
 import { ReactionBar, type Buzz, type Emit, type Note } from "./shared";
 import { BetweenClues } from "./Between";
 import { LobbyWait } from "./Lobby";
+import { NoTeamBuzzer, TeamPicker, needsTeam } from "./Team";
 import { AllPlayPlayer, DdWagerCard, FinalPlayer, Finished, VoteCard } from "./lazyParts";
 
 export function PlayerStage({ view, mini, emit, buzz, pressed, opening, note, now, onFlash }: { view: GameView; mini: MiniView | null; emit: Emit; buzz: Buzz; pressed: boolean; opening: Opening | null; note: Note; now: () => number; onFlash: (s: string) => void }) {
@@ -26,9 +27,11 @@ export function PlayerStage({ view, mini, emit, buzz, pressed, opening, note, no
     (view.phase === "clue" && view.clue?.stage === "revealed") ||
     (view.phase === "final" && ["closed", "reveal", "done"].includes(view.final?.stage ?? ""));
   const c = view.clue;
-  const myDdWager = !!c?.dailyDouble && c.dailyDouble.wager === null && view.settings.autoHost && !!view.me?.contestantId && c.dailyDouble.contestantId === view.me.contestantId;
+  const myDdWager = !!c?.dailyDouble && c.dailyDouble.wager === null && !!view.me?.contestantId && c.dailyDouble.contestantId === view.me.contestantId;
+  const teamless = needsTeam(view);
   return (
     <>
+      {teamless && view.phase !== "finished" && <div className="mb-3"><TeamPicker view={view} emit={emit} /></div>}
       {view.vote && (
         <Suspense fallback={null}>
           <VoteCard key={`${view.vote.kind}:${view.vote.contestantId}:${view.vote.endsAt}`} view={view} emit={emit} now={now} />
@@ -54,7 +57,9 @@ export function PlayerStage({ view, mini, emit, buzz, pressed, opening, note, no
         </Suspense>
       ) : view.phase === "board" && !view.clue ? (
         <BetweenClues view={view} emit={emit} />
-      ) : view.vote?.canVote ? null : (
+      ) : view.vote?.canVote ? null : teamless && c?.stage !== "revealed" ? (
+        <NoTeamBuzzer view={view} />
+      ) : (
         <Buzzer view={view} press={buzz} sent={pressed} opening={opening} note={note} now={now} onFlash={onFlash} />
       )}
       {view.settings.reactions && quiet && <ReactionBar emit={emit} />}
@@ -305,7 +310,8 @@ function Buzzer({ view, press, sent, opening, note, now, onFlash }: { view: Game
       {c && !c.dailyDouble && (
         <div className="rounded-xl bg-[var(--board)] p-3 text-center">
           <div className="text-xs uppercase text-white/60">{c.practice ? "Practice · no points" : <>{c.category} · ${c.value}</>}</div>
-          <div className={`mt-1 ${c.stage === "revealed" ? "text-sm text-white/70" : "text-base text-white/90"}`}>{c.text}</div>
+          {/* With large text set on the phone, a long clue scrolls in its box: the button stays on the screen. */}
+          <div className={`mt-1 max-h-[30dvh] overflow-y-auto ${c.stage === "revealed" ? "text-sm text-white/70" : "text-base text-white/90"}`}>{c.text}</div>
           {c.stage === "revealed" && <div className="clue-text mt-2 text-lg text-gold">{c.answer}</div>}
           {/* Photos only: sound and video play on the big screen, not on every phone at once. */}
           <CluePhoto media={c.stage === "revealed" ? (c.answerMedia ?? c.media) : c.media} />

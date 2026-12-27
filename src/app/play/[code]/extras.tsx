@@ -64,7 +64,7 @@ export function WagerSlider({ max, value, onChange, min = 0 }: { max: number; va
   );
 }
 
-/** Auto-host: the Daily Double belongs to this phone, so the wager is made here. */
+/** The Daily Double belongs to this phone (or its team): the wager can be made here, or said aloud for the host to type. */
 export function DdWagerCard({ view, emit }: { view: GameView; emit: Emit }) {
   const c = view.clue!;
   const dd = c.dailyDouble!;
@@ -88,7 +88,7 @@ export function DdWagerCard({ view, emit }: { view: GameView; emit: Emit }) {
       >
         Lock in {formatScore(amount)}
       </button>
-      <p className="text-center text-sm text-white/50">Then the clue appears. Say your answer out loud.</p>
+      <p className="text-center text-sm text-white/50">{view.settings.autoHost ? "Then the clue appears. Say your answer out loud." : "Or tell the host your wager. Then the clue appears: say your answer out loud."}</p>
     </div>
   );
 }
