@@ -152,6 +152,71 @@ describe("taking a seat back", () => {
   });
 });
 
+describe("choosing a team on the phone", () => {
+  function teams(settings: Partial<Settings> = {}) {
+    const game = live({ mode: "team", ...settings });
+    for (const t of ["red", "blue"]) game.dispatch({ type: "team/create", teamId: t, name: t, color: "#fff" }, "host:u");
+    seat(game, "a", "Ann");
+    return { game, ann: fakeSocket(game, { playerId: "a" }).socket };
+  }
+
+  it("lets a player change teams in the lobby, and join one at any time with none", async () => {
+    const { game, ann } = teams();
+    expect(await call("player:team", game, ann, { teamId: "red" })).toEqual({ ok: true });
+    expect(game.state.players.a.teamId).toBe("red");
+    expect(await call("player:team", game, fakeSocket(game, { playerId: "a" }).socket, { teamId: "blue" })).toEqual({ ok: true });
+    expect(game.state.players.a.teamId).toBe("blue");
+
+    const late = teams();
+    late.game.dispatch({ type: "game/start", dailyDoubles: {} }, "host:u");
+    expect(await call("player:team", late.game, late.ann, { teamId: "red" })).toEqual({ ok: true });
+    // On a team now, with the game on: no hopping to the leaders.
+    expect(await call("player:team", late.game, fakeSocket(late.game, { playerId: "a" }).socket, { teamId: "blue" })).toMatchObject({ ok: false });
+    expect(late.game.state.players.a.teamId).toBe("red");
+  });
+
+  it("refuses teams that are not there, solo games, and anyone without a seat", async () => {
+    const { game, ann } = teams();
+    expect(await call("player:team", game, ann, { teamId: "green" })).toMatchObject({ ok: false });
+    expect(await call("player:team", game, fakeSocket(game).socket, { teamId: "red" })).toEqual({ ok: false, error: "Join first" });
+    game.dispatch({ type: "player/join", playerId: "w", name: "Wes", signature: null, audience: true }, "player:w");
+    expect(await call("player:team", game, fakeSocket(game, { playerId: "w" }).socket, { teamId: "red" })).toEqual({ ok: false, error: "Join first" });
+    const solo = live();
+    seat(solo, "a", "Ann");
+    expect(await call("player:team", solo, fakeSocket(solo, { playerId: "a" }).socket, { teamId: "red" })).toMatchObject({ ok: false });
+  });
+
+  it("is not a step the host's Undo takes back", async () => {
+    const { game, ann } = teams();
+    await call("player:team", game, ann, { teamId: "red" });
+    game.undoLast(); // the last thing the host did: making the blue team
+    expect(game.state.players.a.teamId).toBe("red");
+    expect(game.state.teams.map((t) => t.id)).toEqual(["red"]);
+  });
+});
+
+describe("correcting your own name", () => {
+  it("changes the name and leaves the drawing, and the host's say over it, alone", async () => {
+    const game = live({ familyMode: true });
+    game.dispatch({ type: "player/join", playerId: "a", name: "Anm", signature: ink }, "player:a");
+    game.dispatch({ type: "player/hideSignature", playerId: "a", hidden: false }, "host:u");
+    expect(await call("player:signature", game, fakeSocket(game, { playerId: "a" }).socket, { name: "Ann" })).toEqual({ ok: true });
+    expect(game.state.players.a).toMatchObject({ name: "Ann", signatureHidden: false });
+    expect(game.state.players.a.signature?.strokes).toHaveLength(1);
+  });
+
+  it("holds a new name to the same rules as the first one", async () => {
+    const game = live();
+    seat(game, "a", "Ann");
+    const { socket } = fakeSocket(game, { playerId: "a" });
+    expect(await call("player:signature", game, socket, { name: "shit" })).toMatchObject({ ok: false });
+    expect(await call("player:signature", game, socket, { name: "\u0007" })).toEqual({ ok: false, error: "Enter a name" });
+    for (let i = 0; i < MAX_PROFILE_CHANGES + 5; i++) await call("player:signature", game, fakeSocket(game, { playerId: "a" }).socket, { name: `Ann ${i}` });
+    expect(game.history.log.filter((e) => e.action.type === "player/rename").length).toBeLessThan(MAX_PROFILE_CHANGES);
+    expect(await call("player:signature", game, fakeSocket(game).socket, { name: "Zed" })).toEqual({ ok: false, error: "Join first" });
+  });
+});
+
 describe("turning spectators off", () => {
   it("disconnects the watch link and overlays, and leaves the big screen and players alone", () => {
     const game = live();
@@ -221,6 +286,27 @@ describe("watch-link connections", () => {
     const viewer = fakeSocket(game, { viaWatch: true }).socket;
     expect(await call("player:seats", game, viewer, {})).toEqual({ ok: true, data: { seats: [] } });
     expect(await call("player:reclaim", game, viewer, { playerId: "a" })).toMatchObject({ ok: false, error: expect.stringContaining("watching") });
+  });
+});
+
+describe("leaving the audience to play", () => {
+  it("never happens through a watch link", async () => {
+    const game = live();
+    game.dispatch({ type: "player/join", playerId: "w", name: "Wes", signature: null, audience: true }, "player:w");
+    const viewer = fakeSocket(game, { playerId: "w", viaWatch: true }).socket;
+    expect(await call("player:join", game, viewer, { name: "Wes", signature: null })).toMatchObject({ ok: true, data: { playerId: "w" } });
+    expect(game.state.players.w).toMatchObject({ audience: true, removed: false });
+    expect(Object.keys(game.state.players)).toEqual(["w"]);
+  });
+
+  it("keeps the audience seat when the game takes no new players", async () => {
+    const game = live();
+    game.dispatch({ type: "player/join", playerId: "w", name: "Wes", signature: null, audience: true }, "player:w");
+    game.dispatch({ type: "lobby/lock", locked: true }, "host:u");
+    const { socket } = fakeSocket(game, { playerId: "w" });
+    expect(await call("player:join", game, socket, { name: "Wes", signature: null })).toEqual({ ok: false, error: "The lobby is locked" });
+    expect(game.state.players.w).toMatchObject({ audience: true, removed: false });
+    expect(socket.data.playerId).toBe("w");
   });
 });
 

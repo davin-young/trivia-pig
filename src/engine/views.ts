@@ -192,6 +192,9 @@ export interface GameView {
     finalTyped: string | null;
     allPlayAnswer: Drawing | null;
     allPlayTyped: string | null;
+    /** Team games: which teammate last wrote the team's answer or set its wager (their id; may be this player). */
+    answerBy?: string | null;
+    wagerBy?: string | null;
   };
   /** Set once the game is finished. */
   awards: Award[] | null;
@@ -448,6 +451,9 @@ export function buildView(
       finalTyped: f && contestantId ? (f.typed[contestantId] ?? null) : null,
       allPlayAnswer: c?.allPlay && contestantId ? (c.allPlay.answers[contestantId] ?? null) : null,
       allPlayTyped: c?.allPlay && contestantId ? (c.allPlay.typed[contestantId] ?? null) : null,
+      ...(s.settings.mode === "team" && contestantId && (f || c?.allPlay)
+        ? { answerBy: (f ?? c?.allPlay)?.writers?.[contestantId] ?? null, wagerBy: f?.wagerers?.[contestantId] ?? null }
+        : {}),
     };
   }
 

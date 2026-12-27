@@ -129,7 +129,15 @@ export const clientEvents = {
     /** Join to watch instead of play. */
     audience: z.boolean().optional(),
   }),
-  "player:signature": z.object({ signature: drawingSchema.nullable(), avatar: drawingSchema.nullable().optional() }),
+  "player:signature": z.object({
+    /** Left out: that part stays as it is. */
+    signature: drawingSchema.nullable().optional(),
+    avatar: drawingSchema.nullable().optional(),
+    /** The typed name, when the player corrects it from the lobby. */
+    name: z.string().trim().min(1).max(24).optional(),
+  }),
+  /** Team games: put yourself on a team (in the lobby, or at any time with no team). */
+  "player:team": z.object({ teamId: id }),
   /** The VIP (first player in) starts the game from their phone. */
   "player:start": z.object({ cancel: z.boolean().optional() }),
   /** Audience: cheer for a contestant (null clears it). */
@@ -157,12 +165,16 @@ export const clientEvents = {
   "player:finalWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
   /** Auto-host: the player in control picks a clue. */
   "player:pick": z.object({ clueId: id }),
-  /** Auto-host: the Daily Double wager, from the player who found it. */
+  /** The Daily Double wager, from the player who found it. */
   "player:ddWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
   /** Vote judging: was the answer right? */
   "player:vote": z.object({ correct: z.boolean() }),
-  "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
-  "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
+  /**
+   * A written answer. `whole`: this is all of it, so a drawing or words left out were erased.
+   * Without it (tabs from before an update) what is left out stays as it was.
+   */
+  "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional(), whole: z.boolean().optional() }),
+  "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional(), whole: z.boolean().optional() }),
   "player:react": z.object({ emoji: z.enum(REACTIONS) }),
   /** Lock-screen alerts: this phone's Web Push subscription (null turns them off). */
   "player:push": z.object({

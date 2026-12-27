@@ -116,6 +116,61 @@ describe("all-play clues", () => {
   });
 });
 
+describe("a whole answer, and whose it is in a team", () => {
+  const ink = { v: 1 as const, w: 800, h: 450, strokes: [{ c: "#ffffff", s: 8, p: [[1, 1, 0.5] as [number, number, number]] }] };
+
+  it("takes away what the player erased, but only when the phone says this is all of it", () => {
+    const { g, host, player, clue } = setup();
+    host({ type: "clue/open", clueId: clue(0, 1), allPlay: true });
+    player({ type: "player/allPlayAnswer", playerId: "a", drawing: ink, typed: "pig" });
+    // A phone from before the update: nothing left out means nothing changed.
+    player({ type: "player/allPlayAnswer", playerId: "a", drawing: null });
+    expect(view(g, "player", "a").me).toMatchObject({ allPlayAnswer: ink, allPlayTyped: "pig" });
+    player({ type: "player/allPlayAnswer", playerId: "a", drawing: null, typed: "cow", whole: true });
+    expect(view(g, "player", "a").me).toMatchObject({ allPlayAnswer: null, allPlayTyped: "cow" });
+    player({ type: "player/allPlayAnswer", playerId: "a", drawing: null, whole: true });
+    expect(view(g, "player", "a").me).toMatchObject({ allPlayAnswer: null, allPlayTyped: null });
+    // Wiped clean is no answer at all: nothing goes up for judging.
+    expect(view(g, "display").clue?.allPlay?.hasAnswer).toEqual({});
+    expect(replay({ board: g.setup.board, settings: g.setup.settings }, g.log)).toEqual(g.state);
+  });
+
+  it("says which teammate wrote it, to that team only", () => {
+    const { g, host, player, clue } = setup({ mode: "team" });
+    for (const id of ["red", "blue"]) host({ type: "team/create", teamId: id, name: id, color: "#fff" });
+    for (const [playerId, teamId] of [["a", "red"], ["b", "red"], ["c", "blue"]]) host({ type: "team/assign", playerId, teamId });
+    host({ type: "clue/open", clueId: clue(0, 1), allPlay: true });
+    player({ type: "player/allPlayAnswer", playerId: "a", drawing: null, typed: "miss piggy", whole: true });
+    expect(view(g, "player", "b").me).toMatchObject({ allPlayTyped: "miss piggy", answerBy: "a" });
+    expect(view(g, "player", "c").me).toMatchObject({ allPlayTyped: null, answerBy: null });
+    player({ type: "player/allPlayAnswer", playerId: "b", drawing: ink, whole: true });
+    expect(view(g, "player", "a").me).toMatchObject({ allPlayAnswer: ink, allPlayTyped: null, answerBy: "b" });
+  });
+
+  it("does not mention writers in a solo game", () => {
+    const { g, host, player, clue } = setup();
+    host({ type: "clue/open", clueId: clue(0, 1), allPlay: true });
+    player({ type: "player/allPlayAnswer", playerId: "a", drawing: null, typed: "x" });
+    expect(g.state.clue?.allPlay?.writers).toBeUndefined();
+    expect(view(g, "player", "a").me).not.toHaveProperty("answerBy");
+  });
+});
+
+describe("leaving the audience to play", () => {
+  it("swaps the audience seat for a player's in one step", () => {
+    const { g, player } = setup();
+    player({ type: "player/join", playerId: "w", name: "Wes", signature: null, audience: true });
+    player({ type: "player/cheer", playerId: "w", contestantId: "a" });
+    player({ type: "player/join", playerId: "p", name: "Wes", signature: null, from: "w" });
+    expect(g.state.players.w.removed).toBe(true);
+    expect(g.state.audiencePicks).toEqual({});
+    expect(view(g, "player", "p").me).toMatchObject({ audience: false, contestantId: "p" });
+    // It never takes a player's seat away.
+    player({ type: "player/join", playerId: "q", name: "Q", signature: null, from: "a" });
+    expect(g.state.players.a.removed).toBe(false);
+  });
+});
+
 describe("bots and awards", () => {
   it("marks practice bots in the view", () => {
     const { g, player } = setup();
