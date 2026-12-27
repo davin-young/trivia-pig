@@ -95,7 +95,7 @@ export function PlayerCard({ initial, signedIn }: { initial: ProfileView | null;
           </div>
           <div>
             <div className="mb-1 text-sm text-white/70">Doodle yourself 🎨 <span className="text-white/40">(optional, used in games that turn avatars on)</span></div>
-            <div className="mx-auto max-w-[16rem]">
+            <div className="mx-auto max-w-[16rem] [@media(orientation:landscape)_and_(max-height:500px)]:max-w-none">
               <DrawingPad width={AVATAR_CANVAS.w} height={AVATAR_CANVAS.h} multiColor initial={avatar} onChange={setAvatar} placeholder="A face, a pig, anything" />
             </div>
           </div>

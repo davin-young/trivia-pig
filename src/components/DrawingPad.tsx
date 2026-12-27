@@ -169,8 +169,9 @@ export function DrawingPad({ width, height, initial, multiColor, onChange, class
   const drawingObj: Drawing = { v: 1, w: width, h: height, strokes };
 
   return (
-    // A phone held sideways has room beside the pad and none under it.
-    <div className={`flex flex-col gap-2 [@media(orientation:landscape)_and_(max-height:500px)]:flex-row ${className ?? ""}`}>
+    // A phone held sideways has room beside the pad and none under it. (Aligned to the top: tools
+    // taller than the pad would stretch it, and with it the drawing.)
+    <div className={`flex flex-col gap-2 [@media(orientation:landscape)_and_(max-height:500px)]:flex-row [@media(orientation:landscape)_and_(max-height:500px)]:items-start ${className ?? ""}`}>
       <div
         ref={svgRef}
         className="relative mx-auto w-[min(100%,var(--pad-w))] shrink-0 overflow-hidden [@media(orientation:landscape)_and_(max-height:500px)]:w-[min(60%,var(--pad-w))] rounded-xl border-2 border-white/25 bg-[var(--board-deep)] shadow-inner"
@@ -227,7 +228,7 @@ export function DrawingPad({ width, height, initial, multiColor, onChange, class
           </div>
         )}
         {/* One row of tools, so the pad and what comes after it fit on a phone screen. */}
-        <div className="flex overflow-hidden rounded-lg border border-white/20 bg-white/5 text-sm">
+        <div className="flex overflow-hidden rounded-lg border border-white/20 bg-white/5 text-sm [@media(orientation:landscape)_and_(max-height:500px)]:flex-wrap">
           <SegBtn
             onClick={() => {
               const sizes = Object.values(BRUSH_SIZES) as number[];

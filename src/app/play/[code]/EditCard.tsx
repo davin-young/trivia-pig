@@ -61,7 +61,7 @@ export function EditCard({ view, emit, start, onClose }: { view: GameView; emit:
       {tab === "name" ? (
         <DrawingPad key="name" width={NAME_CANVAS.w} height={NAME_CANVAS.h} multiColor={view.settings.multiColor} initial={sig} onChange={(d) => (setSig(d), setRedrawn((x) => ({ ...x, sig: true })))} placeholder="Draw your name here" />
       ) : (
-        <div className="mx-auto w-full max-w-[18rem]">
+        <div className="mx-auto w-full max-w-[18rem] [@media(orientation:landscape)_and_(max-height:500px)]:max-w-none">
           <DrawingPad key="face" width={AVATAR_CANVAS.w} height={AVATAR_CANVAS.h} multiColor={view.settings.multiColor} initial={face} onChange={(d) => (setFace(d), setRedrawn((x) => ({ ...x, face: true })))} placeholder="A face, a pig, anything" />
         </div>
       )}

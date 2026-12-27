@@ -262,7 +262,7 @@ export function JoinForm({ view, emit, code, rejoinName }: { view: GameView; emi
             {lookTab === "name" || !view.settings.avatars ? (
               <DrawingPad key={`name-${saved ? "s" : "n"}`} width={NAME_CANVAS.w} height={NAME_CANVAS.h} multiColor={view.settings.multiColor} initial={drawing} onChange={setDrawing} placeholder="Draw your name here" />
             ) : (
-              <div className="mx-auto max-w-[17rem]">
+              <div className="mx-auto max-w-[17rem] [@media(orientation:landscape)_and_(max-height:500px)]:max-w-none">
                 <DrawingPad key={`face-${saved ? "s" : "n"}`} width={AVATAR_CANVAS.w} height={AVATAR_CANVAS.h} multiColor={view.settings.multiColor} initial={avatar} onChange={setAvatar} placeholder="A face, a pig, anything" />
               </div>
             )}
@@ -284,8 +284,8 @@ export function JoinForm({ view, emit, code, rejoinName }: { view: GameView; emi
             </label>
             <Link href="/player" className="shrink-0 underline underline-offset-2">{saved ? "My player card" : "What's this?"}</Link>
           </div>
-          {/* Always in reach: the button stays at the bottom of the screen while the page scrolls. */}
-          <div className="sticky bottom-0 z-10 -mx-4 bg-gradient-to-t from-[var(--ui-bg)] from-70% to-transparent px-4 pb-3 pt-5">
+          {/* Always in reach: the button stays at the bottom of the screen while the page scrolls. (Not on a phone held sideways, where it would cover the pad.) */}
+          <div className="sticky bottom-0 z-10 [@media(orientation:landscape)_and_(max-height:500px)]:static -mx-4 bg-gradient-to-t from-[var(--ui-bg)] from-70% to-transparent px-4 pb-3 pt-5">
             {/* Beside the button that was pressed, so it is seen wherever the page is scrolled to. */}
             {err && <div role="alert" className="mb-2 rounded-lg bg-[#5a1a24] p-3 text-red-200">{err}</div>}
             {sameName ? (
