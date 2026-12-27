@@ -3,33 +3,25 @@
 // Final Jeopardy on a phone: the wager, the written answer and the result. Fetched apart from the
 // page (see lazyParts.tsx).
 
-import { useEffect, useState } from "react";
-import { DrawingPad } from "@/components/DrawingPad";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Ink } from "@/components/Ink";
-import { MediaView, TimerBar, formatScore, useCountdown } from "@/components/game";
+import { MediaView, TimerBar, formatScore, playerName, useCountdown } from "@/components/game";
 import type { GameView } from "@/engine/views";
-import { FINAL_CANVAS, type Drawing } from "@/shared/strokes";
-import { useAnswerSaver } from "./answerSaver";
+import { AnswerPad } from "./AnswerPad";
+import { Standings } from "./Between";
+import { Outbox, type SaveState } from "./outbox";
 import { Center, type Emit } from "./shared";
 
 export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; now: () => number }) {
   const me = view.me!;
   const f = view.final!;
-  const [wager, setWager] = useState<string>(me.finalWager?.toString() ?? "");
-  const [msg, setMsg] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<Drawing | null>(me.finalAnswer);
-  const [typed, setTyped] = useState(me.finalTyped ?? "");
+  const team = view.settings.mode === "team";
+  const wager = useWager(view, emit);
   const left = useCountdown(f.stage === "writing" ? f.endsAt : null, now);
-
-  const { saved, msg: saveMsg, queue, saveNow } = useAnswerSaver(emit, "player:finalAnswer", !!(me.finalAnswer || me.finalTyped));
-  // Send what is on the phone right before time runs out.
-  useEffect(() => {
-    if (left !== null && left < 900 && left > 0 && saved === "idle") saveNow(answer, typed);
-  }, [left, saved, answer, typed, saveNow]);
 
   if (!me.finalEligible) {
     return (
-      <Center>
+      <Center inline>
         <div className="text-5xl">🍿</div>
         <h2 className="text-xl font-bold">You&apos;re sitting out Final Jeopardy</h2>
         <p className="text-white/60">{!me.contestantId ? "You're not on a team yet." : view.settings.finalEveryone ? "It started before you joined." : "Only players with a positive score play."} Watch the big screen!</p>
@@ -37,47 +29,7 @@ export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; n
     );
   }
 
-  if (f.stage === "category" || (f.stage === "clue" && me.finalWager === null)) {
-    const anyWager = view.settings.finalAnyWager;
-    const allIn = anyWager ? Math.max(0, view.scores[me.contestantId ?? ""] ?? 0) : me.finalMaxWager;
-    const tooMuch = wager !== "" && Number(wager) > me.finalMaxWager;
-    return (
-      <div className="flex flex-col gap-4">
-        <div className="rounded-xl bg-[var(--board)] p-4 text-center">
-          <div className="text-sm uppercase text-white/60">Final Jeopardy category</div>
-          <div className="cat-text mt-1 text-3xl">{f.category}</div>
-        </div>
-        <label className="flex flex-col gap-1">
-          <span className="text-white/70">{anyWager ? "Your wager: any amount you like" : `Your wager (0 – ${formatScore(me.finalMaxWager)})`}</span>
-          <input
-            className="input text-center font-[family-name:var(--f-display)] text-4xl"
-            inputMode="numeric"
-            value={wager}
-            onChange={(e) => setWager(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
-            placeholder="0"
-          />
-        </label>
-        <div className="flex gap-2">
-          {allIn > 0 && <button className="btn-ghost flex-1" onClick={() => setWager(String(allIn))}>All in ({formatScore(allIn)})</button>}
-          <button className="btn-ghost flex-1" onClick={() => setWager("0")}>Nothing</button>
-        </div>
-        <p className="text-center text-sm text-white/60">Right: you win your wager. Wrong: you lose it.</p>
-        {tooMuch && <div className="text-red-300">The most you can wager is {formatScore(me.finalMaxWager)}.</div>}
-        {msg && <div className="text-red-300">{msg}</div>}
-        <button
-          className="btn-primary py-4 text-xl"
-          disabled={Number(wager || 0) > me.finalMaxWager}
-          onClick={async () => {
-            const r = await emit("player:finalWager", { amount: Number(wager || 0) });
-            setMsg(r.ok ? null : r.error);
-          }}
-        >
-          {me.finalWager !== null ? `Update wager (locked: $${me.finalWager.toLocaleString()})` : "Lock in wager"}
-        </button>
-        {me.finalWager !== null && <p className="text-center text-green-400">✓ Wager locked in. Wait for the clue…</p>}
-      </div>
-    );
-  }
+  if (f.stage === "category" || (f.stage === "clue" && me.finalWager === null)) return <WagerStep view={view} wager={wager} />;
 
   if (f.stage === "clue" || f.stage === "writing") {
     return (
@@ -92,38 +44,15 @@ export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; n
         ) : (
           <div className="text-center text-sm text-white/60">Get ready — start writing when the timer starts (you can begin now).</div>
         )}
-        <DrawingPad
-          width={FINAL_CANVAS.w}
-          height={FINAL_CANVAS.h}
-          multiColor={view.settings.multiColor}
-          initial={me.finalAnswer}
-          onChange={(d) => {
-            setAnswer(d);
-            queue(d, typed);
-          }}
-          placeholder="Write your answer"
-        />
-        <input
-          className="input"
-          placeholder="Or type it (optional)"
-          maxLength={200}
-          value={typed}
-          onChange={(e) => {
-            setTyped(e.target.value);
-            queue(answer, e.target.value);
-          }}
-        />
-        <button className="btn-primary py-3 text-lg" onClick={() => saveNow(answer, typed)} disabled={saved === "saving"}>
-          {saved === "saved" ? "✓ Answer saved — tap to resave" : saved === "saving" ? "Saving…" : "Lock in answer"}
-        </button>
-        {saveMsg && <div className="text-red-300">{saveMsg}</div>}
+        <p className="text-center text-sm text-white/60">{me.finalWager === null ? "No wager was locked in, so this one is for $0." : `${team ? "Your team's wager" : "Your wager"}: ${formatScore(me.finalWager)}`}</p>
+        <AnswerPad view={view} emit={emit} event="player:finalAnswer" server={{ ink: me.finalAnswer, words: me.finalTyped ?? "" }} left={left} />
       </div>
     );
   }
 
   const r = me.contestantId ? f.revealed[me.contestantId] : null;
   return (
-    <Center>
+    <Center inline>
       <div className="w-full max-w-sm rounded-xl bg-[var(--board)] p-3">
         <div className="text-xs uppercase text-white/60">{f.category}</div>
         {f.text && <div className="mt-1 text-sm text-white/80">{f.text}</div>}
@@ -135,5 +64,140 @@ export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; n
       {me.finalTyped && <p className="clue-text text-lg">“{me.finalTyped}”</p>}
       {me.finalWager !== null && <p className="text-white/60">Your wager: ${me.finalWager.toLocaleString()}</p>}
     </Center>
+  );
+}
+
+/** How long after the last keystroke a wager saves by itself. */
+const WAGER_AUTOSAVE_MS = 700;
+
+/**
+ * The wager box. A number typed while the category is up counts without a tap: it saves by
+ * itself, and at the latest when the clue comes up. A number typed after the clue is up needs
+ * the button, so nobody bets on a clue they have read by accident.
+ *
+ * It belongs to the whole Final, not to the wager step: the step can go away (the host shows
+ * the clue) with the last number still on its way.
+ */
+function useWager(view: GameView, emit: Emit) {
+  const locked = view.me!.finalWager;
+  const max = view.me!.finalMaxWager;
+  const stage = view.final!.stage;
+  const [text, setText] = useState(locked?.toString() ?? "");
+  const [state, setState] = useState<{ saved: SaveState; msg: string | null }>({ saved: "idle", msg: null });
+  const box = useMemo(() => new Outbox<number>((amount) => emit("player:finalWager", { amount }), (saved, msg) => setState({ saved, msg }), 300), [emit]);
+  useEffect(() => {
+    box.start();
+    return () => box.stop();
+  }, [box]);
+  useEffect(() => box.flush(), [box, stage]);
+
+  // Someone else changed it (a teammate, the host): show that, unless this phone is in the middle
+  // of a number of its own. A box that shows the wager as it was is not in the middle of one.
+  const typing = useRef(false);
+  const before = useRef(locked);
+  useEffect(() => {
+    const was = before.current;
+    before.current = locked;
+    if (locked === null || box.pending) return;
+    setText((cur) => (!typing.current || (was !== null && cur === String(was)) ? String(locked) : cur));
+  }, [locked, box]);
+
+  const change = useCallback(
+    (next: string) => {
+      setText(next);
+      const ok = next !== "" && Number(next) <= max;
+      if (stage === "category" && ok && Number(next) !== locked) box.put(Number(next), WAGER_AUTOSAVE_MS);
+      else box.drop();
+    },
+    [box, stage, max, locked],
+  );
+  const lockIn = useCallback(() => {
+    if (text !== "" && Number(text) <= max) box.put(Number(text));
+  }, [box, text, max]);
+  return { text, change, lockIn, typing, ...state };
+}
+
+function WagerStep({ view, wager }: { view: GameView; wager: ReturnType<typeof useWager> }) {
+  const me = view.me!;
+  const f = view.final!;
+  const locked = me.finalWager;
+  const team = view.settings.mode === "team";
+  const anyWager = view.settings.finalAnyWager;
+  const allIn = anyWager ? Math.max(0, view.scores[me.contestantId ?? ""] ?? 0) : me.finalMaxWager;
+  const { text, saved, msg } = wager;
+  const amount = text === "" ? null : Number(text);
+  const tooMuch = amount !== null && amount > me.finalMaxWager;
+  const same = amount !== null && amount === locked;
+  const clueUp = f.stage === "clue";
+  const quick: [string, number][] = [["Nothing", 0]];
+  if (allIn > 1) quick.push([`Half (${formatScore(Math.floor(allIn / 2))})`, Math.floor(allIn / 2)]);
+  if (allIn > 0) quick.push([`All in (${formatScore(allIn)})`, allIn]);
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="rounded-xl bg-[var(--board)] p-4 text-center">
+        <div className="text-sm uppercase text-white/60">Final Jeopardy category</div>
+        <div className="cat-text mt-1 text-3xl">{f.category}</div>
+      </div>
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          (document.activeElement as HTMLElement | null)?.blur(); // puts the phone's keyboard away
+          wager.lockIn();
+        }}
+      >
+        <label className="flex flex-col gap-1">
+          <span className="text-white/70">
+            {team ? "Your team's wager" : "Your wager"}
+            {anyWager ? ": any amount you like" : ` (0 – ${formatScore(me.finalMaxWager)})`}
+          </span>
+          <input
+            className="input text-center font-[family-name:var(--f-display)] text-4xl"
+            inputMode="numeric"
+            enterKeyHint="done"
+            autoComplete="off"
+            value={text}
+            onFocus={() => (wager.typing.current = true)}
+            onBlur={() => (wager.typing.current = false)}
+            onChange={(e) => wager.change(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
+            placeholder="How much?"
+          />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          {quick.map(([label, v]) => (
+            <button key={label} type="button" className={`btn-ghost flex-1 !px-2 ${amount === v ? "!border-gold !text-gold" : ""}`} onClick={() => wager.change(String(v))}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="text-center text-sm text-white/60">Right: you win your wager. Wrong: you lose it.</p>
+        <button type="submit" className="btn-primary py-4 text-xl" disabled={amount === null || tooMuch || same}>
+          {same ? `✓ Locked in: ${formatScore(amount)}` : amount !== null && locked !== null ? `Change wager to ${formatScore(amount)}` : "Lock in wager"}
+        </button>
+        <div className="text-center" role="status">
+          {tooMuch ? (
+            <p className="text-red-300">The most you can wager is {formatScore(me.finalMaxWager)}.</p>
+          ) : msg ? (
+            <p className="text-red-300">{msg}</p>
+          ) : saved === "waiting" ? (
+            <p className="text-amber-300">Not sent yet. It goes by itself when you are back online.</p>
+          ) : same ? (
+            <p className="text-green-400">✓ {team ? `Your team's wager is in${me.wagerBy && me.wagerBy !== me.playerId ? ` (set by ${playerName(view, me.wagerBy)})` : ""}.` : "Wager locked in."} Wait for the clue…</p>
+          ) : clueUp ? (
+            <p className="text-amber-300">The clue is up. Lock in a wager before the timer starts, or you play for $0.</p>
+          ) : amount !== null ? (
+            <p className="text-white/60">Saving…</p>
+          ) : locked !== null ? (
+            <p className="text-white/60">{team ? "Your team's" : "Your"} wager is still {formatScore(locked)}.</p>
+          ) : null}
+        </div>
+      </form>
+      {Object.keys(view.scores).length > 1 && (
+        <section className="flex flex-col gap-1.5" aria-label="The scores">
+          <h3 className="text-xs uppercase tracking-wide text-white/50">The scores</h3>
+          <Standings view={view} />
+        </section>
+      )}
+    </div>
   );
 }
