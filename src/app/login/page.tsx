@@ -3,6 +3,7 @@ import { currentUser } from "@/server/session";
 import { env } from "@/server/env";
 import { prisma } from "@/server/db";
 import { oidcEnabled } from "@/server/oidc";
+import { loginIntro } from "@/shared/loginIntro";
 import { safeNext } from "@/shared/safeNext";
 import LoginForm from "./LoginForm";
 
@@ -18,6 +19,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     <main className="grid min-h-dvh place-items-center p-6">
       <LoginForm
         next={dest}
+        intro={loginIntro(dest)}
+        // Somebody who was invited usually has no account yet.
+        startWithSignup={dest.startsWith("/invite/") && env.allowSignup}
         allowSignup={env.allowSignup || firstRun}
         firstRun={firstRun && env.localAuth}
         error={error ?? null}
