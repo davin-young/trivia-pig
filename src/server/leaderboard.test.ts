@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLeaderboard, summaryReactions, type FinishedGame } from "./leaderboard";
+import { buildLeaderboard, countedGames, summaryReactions, type FinishedGame } from "./leaderboard";
 
 const g = (id: string, standings: [string, number][], mode: "solo" | "team" = "solo"): FinishedGame => ({ id, mode, standings: standings.map(([name, score]) => ({ name, score })) });
 
@@ -21,6 +21,24 @@ describe("season leaderboard", () => {
     const rows = buildLeaderboard([g("1", [["A", 500], ["B", 500]]), g("2", [["A", 9999]])]);
     expect(rows.find((r) => r.key === "a")).toMatchObject({ games: 1, wins: 1, total: 500 });
     expect(rows.find((r) => r.key === "b")).toMatchObject({ games: 1, wins: 1 });
+  });
+
+  it("a game that ended with everyone on nothing counts for nobody", () => {
+    const rows = buildLeaderboard([g("1", [["A", 500], ["B", -300]], "team"), g("2", [["A", 0], ["B", 0]], "team"), g("3", [["A", 0], ["B", 0]], "team")], "team");
+    expect(rows.find((r) => r.key === "a")).toMatchObject({ games: 1, wins: 1 });
+    expect(rows.find((r) => r.key === "b")).toMatchObject({ games: 1, wins: 0 });
+  });
+
+  it("practice bots are not in the season, and a rehearsal against them is not a game", () => {
+    const withBots = (id: string, people: [string, number][]): FinishedGame => ({
+      id,
+      mode: "solo",
+      standings: [{ id: "bot_abc", name: "Botty McBuzz", score: 5000 }, ...people.map(([name, score]) => ({ id: `p_${name}`, name, score }))],
+    });
+    const games = [withBots("1", [["Ann", 300], ["Bob", 100]]), withBots("2", [["Ann", 9000]]), withBots("3", [["Ann", 0], ["Bob", 0]])];
+    const rows = buildLeaderboard(games);
+    expect(rows.map((r) => [r.key, r.games, r.wins])).toEqual([["ann", 1, 1], ["bob", 1, 0]]);
+    expect(countedGames(games, "solo").map((x) => x.id)).toEqual(["1"]);
   });
 
   it("keeps team games separate from individual games", () => {
