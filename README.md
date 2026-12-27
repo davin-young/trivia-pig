@@ -79,15 +79,17 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
     podiums and winner screen.
   - *Winner gallery and shareable results:* the end screen shows everyone's card with awards and a
     QR code to a public, read-only results page (`/r/<game id>`).
-  - *Play again:* the host picks the next board on the end screen and the whole room moves over.
+  - *Play again:* the host picks the next board on the end screen and the whole room moves over,
+    with the settings as they were at the end. A phone or TV that was asleep follows when it wakes.
   - *Family friendly:* one switch makes the host approve every drawing before it reaches the display.
   - *Take your seat back:* a player whose phone died picks their name on the join screen. Only
     seats with no connected phone can be taken.
   - *Accessibility:* 1.5× or 2× timers, and captions on the display for sound cues.
   - *Streamer mode:* keeps the room code and QR off the display.
 - **Device pairing.** Hand the host controls to an iPad or phone by scanning a QR code. You can
-  hand off as host, co-host, or scorekeeper. Online/reconnecting/offline status shows for every
-  device.
+  hand off as host, co-host, or scorekeeper. The device keeps its controls when the room moves to
+  the next game (18 hours from the scan), and a host or co-host can start that game from it.
+  Online/reconnecting/offline status shows for every device.
 - **Handwriting.** Names and Final answers are drawn with perfect-freehand. Strokes are stored as
   vector data, so they stay crisp on a 4K TV. You get 10 bright swatches plus a custom color, three
   brush sizes, an eraser, undo/redo, and rainbow and neon-glow brushes.
@@ -152,7 +154,8 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
 - **Season leaderboard.** Wins, podiums, totals and averages across finished games, by player or
   team name, for the last 30/90/365 days or all time.
 - **Dashboard.** Search, tags, folders, archive, trash and restore. Active games with resume, game
-  history, results with CSV export, and rematch.
+  history, results with CSV export, and rematch. *Same as last time* starts a game with the last
+  one's settings and teams, and a room with people waiting can be moved to any board.
 - **Accounts.** **Keycloak/OIDC** single sign-on and/or email + password + magic link. Co-host and
   scorekeeper invites. A super-admin page.
 

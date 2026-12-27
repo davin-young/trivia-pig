@@ -85,7 +85,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <span className="text-2xl">🔁</span>
             <div className="flex-1">
               <div className="font-semibold">Pick a board for the rematch</div>
-              <div className="text-sm text-white/60">Same players as “{rematch.boardTitle}”, fresh scores. Phones move over automatically.</div>
+              <div className="text-sm text-white/60">The next game after “{rematch.boardTitle}”, with fresh scores. You choose next who comes along: everyone who played, or just the teams.</div>
             </div>
             <Link href={href({ rematch: undefined })} className="btn-ghost !py-1.5 text-sm">Cancel</Link>
           </div>
