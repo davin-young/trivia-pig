@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { CodeEntry } from "@/components/CodeEntry";
+import { BackToGame } from "@/components/ResumeGame";
 import { APP_NAME } from "@/shared/app";
 
 export const metadata = {
@@ -9,12 +10,14 @@ export const metadata = {
   alternates: { canonical: "/join" },
 };
 
-export default async function JoinPage({ searchParams }: { searchParams: Promise<{ code?: string; audience?: string }> }) {
-  const { code, audience } = await searchParams;
+export default async function JoinPage({ searchParams }: { searchParams: Promise<{ code?: string; audience?: string; retry?: string }> }) {
+  const { code, audience, retry } = await searchParams;
   // QR codes link straight here with ?code=XXXX — skip the form.
   // An audience link carries a watch token instead of the room code: it only opens the audience.
   if (code && /^[A-Za-z0-9]{7,80}$/.test(code)) redirect(`/play/${code.toLowerCase()}?audience=1`);
   if (code && /^[A-Za-z0-9]{4,6}$/.test(code)) redirect(`/play/${code.toUpperCase()}${audience === "1" ? "?audience=1" : ""}`);
+  // Back from a code that opened nothing: keep it in the box, so one wrong letter is one letter to fix.
+  const wrong = typeof retry === "string" && /^[A-Za-z0-9]{4,6}$/.test(retry) ? retry : undefined;
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-6 bg-gradient-to-b from-[var(--board-deep)] to-[var(--board-edge)] p-6">
       <div className="text-center">
@@ -23,7 +26,8 @@ export default async function JoinPage({ searchParams }: { searchParams: Promise
         <p className="mt-1 text-white/60">Enter the code shown on the big screen</p>
       </div>
       <div className="w-full max-w-sm">
-        <CodeEntry target="/play" cta="Join" />
+        <BackToGame />
+        <CodeEntry target="/play" cta="Join" initial={wrong} note={wrong && "No game with that code. Check the big screen."} />
       </div>
       <p className="text-sm text-white/60">
         Running the game?{" "}
