@@ -87,7 +87,7 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
   - *Accessibility:* 1.5× or 2× timers, and captions on the display for sound cues.
   - *Streamer mode:* keeps the room code and QR off the display.
 - **Device pairing.** Hand the host controls to an iPad or phone by scanning a QR code. You can
-  hand off as host, co-host, or scorekeeper. The device keeps its controls when the room moves to
+  hand off as host, co-host, or scorekeeper (who sees only rulings and scores). The device keeps its controls when the room moves to
   the next game (18 hours from the scan), and a host or co-host can start that game from it.
   Online/reconnecting/offline status shows for every device.
 - **Connect a TV by scanning it.** `/display` with no code shows a QR and a short TV code. Scan it
@@ -119,9 +119,13 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
 - **Live controls.** Open, reveal, and close clues. "Nobody got it" auto-returns to the board.
   Daily Double wagers, the full Final Jeopardy reveal flow, manual score edits, and passing control.
   Skip, re-open, or mark clues used. Fix a typo mid-game. Pause, BRB or blank screen, scoreboard
-  overlay, announcements, show/hide the join QR, and switch rounds.
+  overlay, announcements, show/hide the join QR, switch rounds, and take a break with a countdown.
+- **Put a ruling right later.** History names every ruling with its clue, player and points. Change
+  one to right, wrong or no points at any time: only that score moves, nothing is replayed.
 - **All-play clues.** Open any clue as "all-play": everyone types an answer on their phone at once,
-  the host judges each one, right answers score and wrong ones cost nothing.
+  the host judges each one, right answers score and wrong ones cost nothing. Answers that match the
+  written one are gathered under one button ("Mark the 12 that match right"); an answer typed while
+  the phone was offline is sent when it is back.
 - **Ways to play.** Starting a game asks how you want to play: individuals or teams, buzz in or
   "everyone answers" (every clue is all-play, good for big or remote groups), and full board or a
   quick game (first round, three rows, then the final: about 15 minutes).
