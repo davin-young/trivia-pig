@@ -169,11 +169,14 @@ export function DrawingPad({ width, height, initial, multiColor, onChange, class
   const drawingObj: Drawing = { v: 1, w: width, h: height, strokes };
 
   return (
-    <div className={`flex flex-col gap-2 ${className ?? ""}`}>
+    // A phone held sideways has room beside the pad and none under it.
+    <div className={`flex flex-col gap-2 [@media(orientation:landscape)_and_(max-height:500px)]:flex-row ${className ?? ""}`}>
       <div
         ref={svgRef}
-        className="relative w-full overflow-hidden rounded-xl border-2 border-white/25 bg-[var(--board-deep)] shadow-inner"
-        style={{ aspectRatio: `${width} / ${height}`, touchAction: "none" }}
+        className="relative mx-auto w-[min(100%,var(--pad-w))] shrink-0 overflow-hidden [@media(orientation:landscape)_and_(max-height:500px)]:w-[min(60%,var(--pad-w))] rounded-xl border-2 border-white/25 bg-[var(--board-deep)] shadow-inner"
+        // Never taller than about half the screen: the pad does not scroll the page, so one that fills
+        // the screen leaves no place to scroll from.
+        style={{ aspectRatio: `${width} / ${height}`, touchAction: "none", "--pad-w": `calc(55dvh * ${width / height})` } as React.CSSProperties}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -186,59 +189,64 @@ export function DrawingPad({ width, height, initial, multiColor, onChange, class
         <div className="pointer-events-none absolute inset-x-6 bottom-[22%] border-b border-dashed border-white/15" />
       </div>
 
-      {multiColor && (
-        <div className="flex items-center gap-1 overflow-x-auto p-1" role="radiogroup" aria-label="Colour">
-          {PALETTE.map((c) => (
-            <button
-              key={c}
-              type="button"
-              aria-label={`Colour ${c}`}
-              aria-checked={tool === "pen" && brush !== "rainbow" && color === c}
-              role="radio"
-              onClick={() => {
-                setColor(c);
-                setTool("pen");
-                if (brush === "rainbow") setBrush("solid");
-              }}
-              className={`h-7 w-7 shrink-0 rounded-full border-2 transition ${tool === "pen" && brush !== "rainbow" && color === c ? "scale-110 border-white ring-2 ring-white/50" : "border-white/20"}`}
-              style={{ background: c }}
-            />
-          ))}
-          <label className="relative h-7 w-7 shrink-0 cursor-pointer overflow-hidden rounded-full border-2 border-white/20" title="Custom colour" style={{ background: "conic-gradient(red, yellow, lime, cyan, blue, magenta, red)" }}>
-            <input
-              type="color"
-              value={color}
-              onChange={(e) => {
-                setColor(e.target.value);
-                setTool("pen");
-                if (brush === "rainbow") setBrush("solid");
-              }}
-              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-              aria-label="Custom colour"
-            />
-          </label>
-        </div>
-      )}
-      {/* One row of tools, so the pad and what comes after it fit on a phone screen. */}
-      <div className="flex overflow-hidden rounded-lg border border-white/20 bg-white/5 text-sm">
-        <SegBtn
-          onClick={() => {
-            const sizes = Object.values(BRUSH_SIZES) as number[];
-            setSize(sizes[(sizes.indexOf(size) + 1) % sizes.length]);
-          }}
-          label={`Brush size: ${(Object.entries(BRUSH_SIZES) as [string, number][]).find(([, px]) => px === size)?.[0] ?? "medium"} (tap to change)`}
-        >
-          <span className="inline-block rounded-full bg-white" style={{ width: size / 1.5 + 2, height: size / 1.5 + 2 }} />
-        </SegBtn>
-        <SegBtn active={tool === "eraser"} onClick={() => setTool(tool === "eraser" ? "pen" : "eraser")} label="Eraser">🧽</SegBtn>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
         {multiColor && (
-          <>
-            <SegBtn active={tool === "pen" && brush === "rainbow"} onClick={() => { setBrush(brush === "rainbow" ? "solid" : "rainbow"); setTool("pen"); }} label="Rainbow brush">🌈</SegBtn>
-            <SegBtn active={tool === "pen" && brush === "glow"} onClick={() => { setBrush(brush === "glow" ? "solid" : "glow"); setTool("pen"); }} label="Neon glow">✨</SegBtn>
-          </>
+          // Each colour is a tall target with its dot in the middle and no gap between, so a thumb cannot miss.
+          <div className="flex overflow-x-auto px-1 [@media(orientation:landscape)_and_(max-height:500px)]:flex-wrap" role="radiogroup" aria-label="Colour">
+            {PALETTE.map((c) => (
+              <button
+                key={c}
+                type="button"
+                aria-label={`Colour ${c}`}
+                aria-checked={tool === "pen" && brush !== "rainbow" && color === c}
+                role="radio"
+                onClick={() => {
+                  setColor(c);
+                  setTool("pen");
+                  if (brush === "rainbow") setBrush("solid");
+                }}
+                className="grid h-11 min-w-8 flex-1 place-items-center"
+              >
+                <span aria-hidden className={`h-7 w-7 rounded-full border-2 transition ${tool === "pen" && brush !== "rainbow" && color === c ? "scale-110 border-white ring-2 ring-white/50" : "border-white/20"}`} style={{ background: c }} />
+              </button>
+            ))}
+            <label className="relative grid h-11 min-w-8 flex-1 cursor-pointer place-items-center" title="Custom colour">
+              <span aria-hidden className="h-7 w-7 rounded-full border-2 border-white/20" style={{ background: "conic-gradient(red, yellow, lime, cyan, blue, magenta, red)" }} />
+              <input
+                type="color"
+                value={color}
+                onChange={(e) => {
+                  setColor(e.target.value);
+                  setTool("pen");
+                  if (brush === "rainbow") setBrush("solid");
+                }}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                aria-label="Custom colour"
+              />
+            </label>
+          </div>
         )}
-        <SegBtn onClick={undo} disabled={!undoStack.length} label="Undo">↶</SegBtn>
-        <SegBtn onClick={clear} disabled={!strokes.length} label="Clear">🗑</SegBtn>
+        {/* One row of tools, so the pad and what comes after it fit on a phone screen. */}
+        <div className="flex overflow-hidden rounded-lg border border-white/20 bg-white/5 text-sm">
+          <SegBtn
+            onClick={() => {
+              const sizes = Object.values(BRUSH_SIZES) as number[];
+              setSize(sizes[(sizes.indexOf(size) + 1) % sizes.length]);
+            }}
+            label={`Brush size: ${(Object.entries(BRUSH_SIZES) as [string, number][]).find(([, px]) => px === size)?.[0] ?? "medium"} (tap to change)`}
+          >
+            <span className="inline-block rounded-full bg-white" style={{ width: size / 1.5 + 2, height: size / 1.5 + 2 }} />
+          </SegBtn>
+          <SegBtn active={tool === "eraser"} onClick={() => setTool(tool === "eraser" ? "pen" : "eraser")} label="Eraser">🧽</SegBtn>
+          {multiColor && (
+            <>
+              <SegBtn active={tool === "pen" && brush === "rainbow"} onClick={() => { setBrush(brush === "rainbow" ? "solid" : "rainbow"); setTool("pen"); }} label="Rainbow brush">🌈</SegBtn>
+              <SegBtn active={tool === "pen" && brush === "glow"} onClick={() => { setBrush(brush === "glow" ? "solid" : "glow"); setTool("pen"); }} label="Neon glow">✨</SegBtn>
+            </>
+          )}
+          <SegBtn onClick={undo} disabled={!undoStack.length} label="Undo">↶</SegBtn>
+          <SegBtn onClick={clear} disabled={!strokes.length} label="Clear">🗑</SegBtn>
+        </div>
       </div>
     </div>
   );
@@ -253,7 +261,7 @@ function SegBtn({ children, active, onClick, disabled, label }: { children: Reac
       aria-pressed={active}
       disabled={disabled}
       onClick={onClick}
-      className={`grid h-10 min-w-10 flex-1 place-items-center px-2 transition disabled:opacity-30 ${active ? "bg-white/25" : "hover:bg-white/10"}`}
+      className={`grid h-11 min-w-10 flex-1 place-items-center px-2 transition disabled:opacity-30 ${active ? "bg-white/25" : "hover:bg-white/10"}`}
     >
       {children}
     </button>
