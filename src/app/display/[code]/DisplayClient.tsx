@@ -9,13 +9,14 @@ import type { GameView } from "@/engine/views";
 import type { FxEvent, MiniView, PresenceView } from "@/shared/protocol";
 import { AwayBanner, PresenceContext, StreakCallout, VoteBanner, useReadAloud } from "./extras";
 import { ConnBanner, useBoardTheme } from "@/components/game";
+import { CodeEntry } from "@/components/CodeEntry";
 import { Lobby } from "./Lobby";
-import { BoardGrid } from "./Board";
+import { BoardGrid, RoundDone } from "./Board";
 import { ClueScreen } from "./Clue";
 import { WithPodiums } from "./Podiums";
 import { FinalScreen } from "./Final";
 import { WinnerScreen } from "./Winner";
-import { ScoresOverlay, Announcement, PausedOverlay, BrbScreen, EnableSound, FullscreenButton } from "./Overlays";
+import { ScoresOverlay, Announcement, PausedOverlay, BrbScreen, SoundPrompt, FullscreenButton, usePointerIdle } from "./Overlays";
 
 /**
  * The big screen. The same screen also serves two other uses:
@@ -24,9 +25,18 @@ import { ScoresOverlay, Announcement, PausedOverlay, BrbScreen, EnableSound, Ful
  *  - obs: a browser source in streaming software, where nobody can click. Sound starts by
  *    itself (or stays off with mute) and the fullscreen button and cursor are hidden.
  */
-export default function DisplayClient({ code, mode = "display", obs = false, mute = false }: { code: string; mode?: "display" | "watch"; obs?: boolean; mute?: boolean }) {
+export default function DisplayClient({ code: opened, mode = "display", obs = false, mute = false }: { code: string; mode?: "display" | "watch"; obs?: boolean; mute?: boolean }) {
   const watching = mode === "watch";
+  // The game on this screen. It starts as the one in the address and changes when the host plays
+  // again: moving on without loading the page anew keeps the sound and the full screen, which a
+  // browser only gives in answer to a click.
+  const [code, setCode] = useState(opened);
   const [soundOn, setSoundOn] = useState(false);
+  // Ask for the click only when the browser has not let the sound start by itself.
+  const [askSound, setAskSound] = useState(false);
+  // The first press also takes the screen full screen. After that it is up to whoever is there.
+  const [hadSound, setHadSound] = useState(false);
+  const idle = usePointerIdle();
   // This screen was asked to play sound and cannot (some TV browsers): stop asking for the click.
   const [noSound, setNoSound] = useState(false);
   useWakeLock();
@@ -83,16 +93,26 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     code,
     watch: watching,
     onFx,
-    onRedirect: (next) => window.location.replace(`/${watching ? "watch" : "display"}/${next}${window.location.search}`),
+    onRedirect: (next) => {
+      window.history.replaceState(null, "", `/${watching ? "watch" : "display"}/${next}${window.location.search}`);
+      setCode(next);
+    },
   });
 
-  // Streaming software cannot click "enable sound"; its browser source may play audio unasked.
+  // Try the sound without a click. Streaming software may always play it, and so may a browser
+  // that has played this site's sound before (after a reload, say). It can also leave the
+  // question open for good, so the prompt does not wait for an answer.
   useEffect(() => {
-    if (!obs || mute) return;
+    if (mute || (watching && !obs)) return;
     void sound().unlock().then((ok) => ok && setSoundOn(true));
-  }, [obs, mute]);
+    const t = setTimeout(() => setAskSound(true), 400);
+    return () => clearTimeout(t);
+  }, [obs, mute, watching]);
+  useEffect(() => {
+    if (soundOn) setHadSound(true);
+  }, [soundOn]);
   // The browser can stop a page's audio on its own (another app takes the sound, the device
-  // dozes). Wake it; if it stays stopped, say so: the click-to-enable screen comes back.
+  // dozes). Wake it; if it stays stopped, say so: the prompt for a click comes back.
   useEffect(() => {
     if (!soundOn || watching) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -108,10 +128,13 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     };
   }, [soundOn, watching]);
   // Tell the hosts whether this screen can be heard, so their own device plays the sounds when it cannot.
+  // Again for each game: the status stays "online" through a move, so it is the new game's first
+  // state that says its connection is up.
+  const room = view?.code;
   useEffect(() => {
     if (status !== "online" || watching || mute) return;
     void emit("display:sound", { on: soundOn });
-  }, [status, soundOn, watching, mute, emit]);
+  }, [status, soundOn, watching, mute, emit, room]);
   useBoardTheme(view?.theme);
   useClueFont();
   viewRef.current = view;
@@ -125,7 +148,8 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
   const timerEnd = view?.timer?.endsAt ?? null;
   const firedFor = useRef<number | null>(null);
   useEffect(() => {
-    if (!timerEnd) return;
+    // Long over: a break whose countdown ran out, seen by a screen that has just been opened.
+    if (!timerEnd || timerEnd - now() < -2000) return;
     const t = setTimeout(() => {
       const v = viewRef.current;
       if (firedFor.current === timerEnd || v?.timer?.endsAt !== timerEnd) return;
@@ -144,13 +168,12 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     return () => sound().stopMusic();
   }, [soundOn, inLobby]);
 
+  if (!view && status === "error") return <NoGame code={code} error={error} target={watching ? "/watch" : "/display"} form={!obs} />;
   if (!view) {
     return (
       <Shell>
         <ConnBanner status={status} error={error} />
-        <div className="grid h-full place-items-center text-[4vmin] text-white/70">
-          {status === "error" ? (error ?? "Game not found") : "Connecting to game…"}
-        </div>
+        <div className="grid h-full place-items-center text-[4vmin] text-white/70">Connecting to game…</div>
       </Shell>
     );
   }
@@ -169,15 +192,18 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
     );
   }
 
+  const game = view.gameId ?? view.code;
+  const announceAt = view.screen !== "none" || view.phase === "lobby" || view.phase === "finished" ? "top" : view.onBreak ? "footer" : "podiums";
   return (
-    <Shell hideCursor={obs}>
+    <Shell hideCursor={obs || idle}>
       <PresenceContext.Provider value={presence}>
       <ReadAloud view={view} enabled={soundOn && !watching} />
       <ConnBanner status={status} error={error} />
-      <Stage view={view} now={now} presence={presence} mini={mini} />
+      {/* A new game starts with a fresh stage, whatever the last one was in the middle of. */}
+      <Stage key={game} view={view} now={now} presence={presence} mini={mini} />
       {view.vote && (view.phase === "clue" || view.phase === "final") && <VoteBanner key={view.vote.endsAt} view={view} now={now} />}
       {view.phase !== "lobby" && view.phase !== "finished" && <AwayBanner view={view} />}
-      {view.phase !== "lobby" && <StreakCallout view={view} />}
+      {view.phase !== "lobby" && <StreakCallout key={`streaks:${game}`} view={view} />}
       {jumpers.length > 0 && view.phase === "clue" && (
         <div className="pointer-events-none fixed inset-x-0 top-[7vmin] z-30 flex flex-col items-center gap-[1vmin]" role="status" aria-live="polite">
           {jumpers.map((j) => (
@@ -196,7 +222,7 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
         </div>
       )}
       {view.screen === "scores" && <ScoresOverlay view={view} />}
-      {view.announcement && <Announcement key={view.announcement.at} text={view.announcement.text} />}
+      {view.announcement && <Announcement key={view.announcement.at} text={view.announcement.text} at={announceAt} />}
       {/* Above the scoreboard, "be right back" and blank screens, so the room can still react. */}
       {(
         <div className="pointer-events-none fixed inset-0 z-50 overflow-hidden" aria-hidden>
@@ -209,15 +235,10 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
         </div>
       )}
       {view.paused && view.screen === "none" && <PausedOverlay />}
-      {view.screen === "brb" && <BrbScreen title={view.title} />}
+      {view.screen === "brb" && <BrbScreen view={view} now={now} />}
       {view.screen === "blank" && <div className="fixed inset-0 z-40 bg-black" />}
-      {!soundOn && !noSound && !watching && !obs && (
-        <EnableSound
-          onEnable={async () => {
-            if (await sound().unlock()) setSoundOn(true);
-            else setNoSound(true);
-          }}
-        />
+      {askSound && !soundOn && !noSound && !watching && !obs && (
+        <SoundPrompt full={!hadSound} centre={view.settings.hideCode} onUnlock={(ok) => (ok ? setSoundOn(true) : setNoSound(true))} />
       )}
       {noSound && !soundOn && (
         <button type="button" onClick={async () => (await sound().unlock()) && setSoundOn(true)} className="fixed left-[1.5vmin] top-[1.5vmin] z-[60] rounded-[1vmin] bg-black/70 px-[1.4vmin] py-[0.6vmin] text-[1.9vmin] text-white/80 ring-1 ring-white/20">
@@ -236,11 +257,14 @@ export default function DisplayClient({ code, mode = "display", obs = false, mut
           }}
         />
       )}
-      {!obs && <FullscreenButton />}
+      {!obs && <FullscreenButton idle={idle} />}
       </PresenceContext.Provider>
     </Shell>
   );
 }
+
+/** The code box as big as a TV wants it, seen from the sofa. */
+const BIG_FORM = "[&_input]:text-[max(2.25rem,9vmin)] [&_button]:text-[max(1.125rem,3.4vmin)]";
 
 /** Text shown for each sound cue when captions are on. */
 const CAPTIONS: Record<string, string> = {
@@ -271,6 +295,25 @@ function Shell({ children, hideCursor }: { children: React.ReactNode; hideCursor
   return <main className={`relative h-dvh w-screen select-none overflow-hidden bg-[var(--board-edge)] text-white ${hideCursor ? "cursor-none" : ""}`}>{children}</main>;
 }
 
+/** No such game: say so, with a box to put the code right (a TV remote is no way to edit an address). */
+function NoGame({ code, error, target, form }: { code: string; error: string | null; target: string; form: boolean }) {
+  const typed = /^[A-Z0-9]{4,6}$/.test(code);
+  const missing = !error || /not found/i.test(error);
+  return (
+    <main className="grid min-h-dvh place-items-center bg-[var(--board-edge)] p-6 text-center text-white">
+      <div className="w-[min(92vw,max(24rem,80vmin))]">
+        <h1 className="mb-[1vmin] text-[max(1.5rem,5vmin)] leading-tight font-bold">{!missing ? error : typed ? `No game with code ${code}` : "This link does not lead to a game any more"}</h1>
+        <p className="mb-[3vmin] text-[max(1rem,2.8vmin)] text-white/70">Check the code on the host&apos;s screen.</p>
+        {form && (
+          <div className={BIG_FORM}>
+            <CodeEntry key={code} target={target} cta="Open" initial={typed ? code : ""} />
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
+
 /** Spectator controls: their own sound switch, and a way into the audience. */
 function WatchBar({ code, canJoin, soundOn, onSound }: { code: string; canJoin: boolean; soundOn: boolean; onSound: () => void }) {
   return (
@@ -297,7 +340,7 @@ function Stage({ view, now, presence, mini }: { view: GameView; now: () => numbe
     case "board":
       return (
         <WithPodiums view={view} presence={presence}>
-          <BoardGrid view={view} />
+          {view.roundComplete ? <RoundDone view={view} /> : <BoardGrid view={view} />}
         </WithPodiums>
       );
     case "clue":

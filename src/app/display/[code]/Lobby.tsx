@@ -12,6 +12,7 @@ import { LOBBY_GAME_INFO, PARTY_KINDS } from "@/shared/minigames";
 import { Ink } from "@/components/Ink";
 import { APP_NAME, Signature, formatScore, useCountdown, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
+import { BreakCountdown } from "./extras";
 
 /** Deterministic little tilt per card so the wall of names looks hand-pinned, not gridded. */
 const TILTS = [-2.2, 1.6, -1.1, 2.4, -1.8, 0.9, 2, -2.6, 1.2, -0.7];
@@ -53,10 +54,11 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
         <div className="min-w-0 flex-1">
           <div className="cat-text text-[2.6vmin] text-white/60">
             🐷 {APP_NAME}
-            {onBreak && <span className="ml-[1.6vmin] rounded-full bg-gold px-[1.4vmin] py-[0.2vmin] text-[2.2vmin] text-black">☕ Break · scores so far</span>}
+            {onBreak && <span className="ml-[1.6vmin] rounded-full bg-gold px-[1.4vmin] py-[0.2vmin] text-[2.2vmin] text-black ![text-shadow:none]">☕ Break · scores so far</span>}
           </div>
           <h1 className="cat-text truncate text-[5.5vmin] leading-tight text-white">{view.title}</h1>
         </div>
+        {onBreak && <BreakCountdown view={view} now={now} className="text-[8vmin] leading-none" />}
         {!canJoin ? null : view.settings.hideCode ? (
           <div className="flex shrink-0 items-center gap-[2vmin] rounded-[2vmin] bg-black/35 px-[2.6vmin] py-[1.8vmin] shadow-xl ring-1 ring-white/10">
             <span className="text-[5vmin]">🤫</span>
@@ -85,7 +87,7 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
           </div>
           <div className="flex gap-[0.8vmin]" aria-label={`Room code ${view.code}`}>
             {view.code.split("").map((ch, i) => (
-              <span key={i} className="money grid h-[8vmin] w-[6vmin] place-items-center rounded-[1.2vmin] bg-white text-[6.4vmin] leading-none text-[var(--board-edge)] shadow-lg">
+              <span key={i} className="money grid h-[8vmin] w-[6vmin] place-items-center rounded-[1.2vmin] bg-white text-[6.4vmin] leading-none !text-[var(--board-edge)] shadow-lg ![text-shadow:none]">
                 {ch}
               </span>
             ))}
