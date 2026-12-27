@@ -14,6 +14,7 @@ import {
   type Vote,
 } from "./types";
 import { readingTimeMs } from "./reading";
+import { pickDailyDoubles } from "@/shared/dailyDoubles";
 
 // Kept importable from here; it lives in reading.ts so the big screen can use it without the engine.
 export { readingTimeMs };
@@ -987,30 +988,7 @@ export function resolveDailyDoubles(board: BoardContent, settings: Settings, ran
       return;
     }
     const count = round.kind === "double" ? settings.dailyDoublesDouble : settings.dailyDoublesSingle;
-    // Weight lower rows higher (like the show) and avoid two in one category.
-    const candidates = round.categories.flatMap((c, ci) =>
-      c.clues.map((q, row) => ({ id: q.id, ci, w: isPlayable(q) ? 1 + row : 0 })),
-    );
-    const picked: string[] = [];
-    const usedCats = new Set<number>();
-    for (let i = 0; i < count; i++) {
-      let pool = candidates.filter((c) => c.w > 0 && !picked.includes(c.id) && !usedCats.has(c.ci));
-      if (!pool.length) pool = candidates.filter((c) => c.w > 0 && !picked.includes(c.id));
-      if (!pool.length) break;
-      const total = pool.reduce((n, c) => n + c.w, 0);
-      let x = rand() * total;
-      let choice = pool[pool.length - 1];
-      for (const c of pool) {
-        x -= c.w;
-        if (x <= 0) {
-          choice = c;
-          break;
-        }
-      }
-      picked.push(choice.id);
-      usedCats.add(choice.ci);
-    }
-    out[r] = picked;
+    out[r] = pickDailyDoubles(round, count, rand);
   });
   return out;
 }
