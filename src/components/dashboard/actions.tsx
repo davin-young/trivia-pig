@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { TEMPLATES } from "@/shared/board";
 import { BoardCheckNotice } from "@/components/builder/BoardCheckNotice";
@@ -419,11 +420,15 @@ export function RematchDialog({ gameId, board, onClose, warning }: { gameId: str
   );
 }
 
-/** "New board" picker: templates or import from a file. Enter makes the first template, the usual one. */
+/** Reads anything pasted into a board. Its reader is only fetched when somebody pastes. */
+const PasteBoardBox = dynamic(() => import("@/components/builder/PasteBoard").then((m) => m.PasteBoardBox), { ssr: false, loading: () => <p className="p-3 text-sm text-white/60">Opening…</p> });
+
+/** "New board" picker: templates, a paste, or import from a file. Enter makes the first template, the usual one. */
 export function NewBoardButton() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [pasting, setPasting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -443,18 +448,20 @@ export function NewBoardButton() {
     const r = await call("/api/boards/import", "POST", { text, filename: file.name, title: title.trim() || undefined });
     setBusy(false);
     if (!r.ok) return setMsg(String(r.data.error ?? "Import failed"));
+    // What the reader guessed or left out is shown in the editor. Fetched now, it is part of the editor.
+    await import("@/components/builder/dialogs").then((m) => m.rememberImportNotes(r.data)).catch(() => {});
     router.push(`/boards/${r.data.id}/edit`);
   }
 
   return (
     <>
-      <button className="btn-primary" onClick={() => setOpen(true)}>＋ New board</button>
+      <button className="btn-primary" onClick={() => (setPasting(false), setMsg(null), setOpen(true))}>＋ New board</button>
       {open && (
-        <Dialog label="New board" onClose={() => setOpen(false)} locked={busy} keepOnOutsideClick={!!title.trim()} className="max-w-lg">
+        <Dialog label="New board" onClose={() => setOpen(false)} locked={busy} keepOnOutsideClick={pasting || !!title.trim()} className="max-w-lg">
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!busy) void create(TEMPLATES[0].id);
+              if (!busy && !pasting) void create(TEMPLATES[0].id);
             }}
           >
             <div className="mb-3 flex items-center justify-between gap-2">
@@ -462,7 +469,11 @@ export function NewBoardButton() {
               <button type="button" className="btn-ghost min-h-11 !px-3 !py-1 text-sm" disabled={busy} onClick={() => setOpen(false)}>Close</button>
             </div>
             <input className="input mb-3" data-main="" aria-label="Board title" placeholder="Board title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} enterKeyHint="go" />
-            <div className="grid gap-2">
+            <div className={pasting ? "hidden" : "grid gap-2"}>
+              <button type="button" disabled={busy} onClick={() => setPasting(true)} className="rounded-xl border border-gold/60 bg-panel-2 p-3 text-left hover:border-gold">
+                <div className="font-semibold">📋 Paste your questions</div>
+                <div className="text-sm text-white/60">From a spreadsheet, a document or an AI chat. All rounds and the final at once.</div>
+              </button>
               {TEMPLATES.map((t) => (
                 <button type="button" key={t.id} disabled={busy} onClick={() => create(t.id)} className="rounded-xl border border-line bg-panel-2 p-3 text-left hover:border-gold">
                   <div className="font-semibold">{t.name}</div>
@@ -487,6 +498,12 @@ export function NewBoardButton() {
             </div>
             {msg && <div role="alert" className="mt-3 rounded-lg bg-red-600/20 p-2 text-sm text-red-300">{msg}</div>}
           </form>
+          {pasting && (
+            <>
+              <PasteBoardBox title={title} autoFocus />
+              <button type="button" className="mt-2 min-h-11 text-sm text-white/70 underline underline-offset-2 hover:text-white" onClick={() => setPasting(false)}>Back to templates</button>
+            </>
+          )}
         </Dialog>
       )}
     </>
