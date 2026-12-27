@@ -7,13 +7,14 @@ import { haptic } from "@/client/haptics";
 import { contestantName, formatScore, ordinal } from "@/components/game";
 import type { GameView } from "@/engine/views";
 import { Center } from "./shared";
+import { standingOf } from "./standing";
 import { phoneSound } from "./phoneSounds";
 
 export function Finished({ view }: { view: GameView }) {
   const me = view.me!;
   const ids = view.settings.mode === "team" ? view.teams.map((t) => t.id) : view.players.filter((p) => !p.removed).map((p) => p.id);
   const ranked = [...ids].sort((a, b) => (view.scores[b] ?? 0) - (view.scores[a] ?? 0));
-  const place = me.contestantId ? ranked.indexOf(me.contestantId) + 1 : 0;
+  const { place, tied } = standingOf(me.contestantId, ids, view.scores);
   const won = place === 1;
   useEffect(() => {
     phoneSound(won ? "fanfare" : "applause");
@@ -38,15 +39,15 @@ export function Finished({ view }: { view: GameView }) {
   }, [won]);
   const medals = ["🥇", "🥈", "🥉"];
   return (
-    <Center>
+    <Center inline>
       <div className="text-6xl">{won ? "🏆" : place === 2 ? "🥈" : place === 3 ? "🥉" : "👏"}</div>
-      <h2 className="text-2xl font-bold">{won ? "You won!" : place ? `You finished ${ordinal(place)} of ${ranked.length}` : "Game over"}</h2>
+      <h2 className="text-2xl font-bold">{won ? (tied ? "It's a tie! You share the win" : "You won!") : place ? `${tied ? "Tied for" : "You finished"} ${ordinal(place)} of ${ranked.length}` : "Game over"}</h2>
       <div className="money text-5xl">{formatScore(view.scores[me.contestantId ?? ""] ?? 0)}</div>
       {ranked.length > 1 && (
         <ol className="flex w-full max-w-xs flex-col gap-1.5 text-left">
-          {ranked.slice(0, 3).map((id, i) => (
+          {ranked.slice(0, 3).map((id) => (
             <li key={id} className={`flex items-center gap-3 rounded-xl px-3 py-2 ${id === me.contestantId ? "bg-gold/15 ring-1 ring-gold" : "bg-white/5"}`}>
-              <span className="text-xl">{medals[i]}</span>
+              <span className="text-xl">{medals[standingOf(id, ids, view.scores).place - 1]}</span>
               <span className="min-w-0 flex-1 truncate font-semibold">{contestantName(view, id)}</span>
               <span className="money text-lg tabular-nums">{formatScore(view.scores[id] ?? 0)}</span>
             </li>
