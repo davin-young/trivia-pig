@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { boardFromJson } from "./importBoard";
-import { EXAMPLE_BOARD, aiPrompt, boardJsonSchema, contentToSimple, describeBoardError, isSimpleBoard, simpleBoardSchema, simpleToContent } from "./simpleBoard";
+import { EXAMPLE_BOARD, aiPrompt, boardJsonSchema, contentToSimple, describeBoardError, isSimpleBoard, notesPrompt, simpleBoardSchema, simpleToContent } from "./simpleBoard";
 
 describe("published board format", () => {
   it("turns the example into editor content with ids, kinds and default values", () => {
@@ -69,4 +69,11 @@ describe("published board format", () => {
     expect(prompt).toContain("dinosaurs");
     expect(simpleBoardSchema.safeParse(JSON.parse(prompt.slice(prompt.indexOf("{"), prompt.lastIndexOf("}") + 1))).success).toBe(true);
   });
+});
+
+it("the own-notes prompt carries the notes and forbids inventing", () => {
+  const p = notesPrompt("Baby pig? piglet");
+  expect(p).toContain("Do not invent");
+  expect(p.endsWith("Baby pig? piglet")).toBe(true);
+  expect(notesPrompt()).toContain("[PASTE YOUR NOTES HERE]");
 });

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { isPlayable, type BoardContent, type Clue, type Media } from "@/shared/board";
 import { MediaView } from "@/components/game";
+import { clueSize } from "@/shared/clueSize";
 import { themeVars } from "@/shared/theme";
 
 type Open = { category: string; value: number | null; text: string; answer: string; media?: Media | null; answerMedia?: Media | null; dd?: boolean };
@@ -17,6 +18,21 @@ export function BoardPreview({ content, title }: { content: BoardContent; title:
   const [revealed, setRevealed] = useState(false);
   const [seen, setSeen] = useState<Record<string, boolean>>({});
   const round = typeof tab === "number" ? content.rounds[tab] : null;
+
+  // Same as a click: Space or Enter shows the answer, then goes back. Esc goes back at once.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      // The sound and video players use these keys themselves.
+      if ((e.target as HTMLElement).closest?.("audio, video, iframe") && e.key !== "Escape") return;
+      if (e.key === "Escape" || ((e.key === " " || e.key === "Enter") && revealed)) setOpen(null);
+      else if (e.key === " " || e.key === "Enter") setRevealed(true);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, revealed]);
 
   function show(o: Open, id?: string) {
     setOpen(o);
@@ -101,14 +117,14 @@ export function BoardPreview({ content, title }: { content: BoardContent; title:
             {open.dd && <span className="text-gold"> · Daily Double</span>}
           </div>
           {open.media && <MediaView media={open.media} className="max-h-[40vh] max-w-[85vw] rounded-[1vmin]" />}
-          <div className="clue-text max-w-[90vw] text-[6vmin]">{open.text}</div>
+          <div className="clue-text max-w-[90vw]" style={{ fontSize: `${clueSize(open.text, !!open.media)}vmin` }}>{open.text}</div>
           {revealed ? (
             <div className="anim-pop rounded-[1.5vmin] bg-black/35 px-[4vmin] py-[2vmin]">
               {open.answerMedia && <MediaView media={open.answerMedia} className="mx-auto mb-[1.5vmin] max-h-[30vh] rounded-[1vmin]" />}
               <div className="clue-text text-[4.5vmin] text-gold">{open.answer}</div>
             </div>
           ) : null}
-          <div className="absolute bottom-[3vmin] text-[2vmin] text-white/50">{revealed ? "Click to return to the board" : "Click to reveal the answer"}</div>
+          <div className="absolute bottom-[3vmin] text-[2vmin] text-white/50">{revealed ? "Click, or press Space, to return to the board" : "Click, or press Space, to reveal the answer"}</div>
         </div>
       )}
     </div>

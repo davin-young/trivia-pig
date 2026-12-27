@@ -30,6 +30,7 @@ export async function GET(req: Request) {
 
 const createBody = z.object({
   title: z.string().trim().min(1).max(120).default("Untitled board"),
+  description: z.string().max(1000).optional(),
   template: z.string().optional(),
   content: z.unknown().optional(),
   folder: z.string().max(80).optional(),
@@ -52,6 +53,7 @@ export async function POST(req: Request) {
     data: {
       ownerId: user.id,
       title: parsed.data.title,
+      description: parsed.data.description ?? "",
       folder: parsed.data.folder ?? "",
       tags: (parsed.data.tags ?? []).map((t) => t.toLowerCase()),
       content: content as unknown as Prisma.InputJsonValue,

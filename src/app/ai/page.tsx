@@ -2,10 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { currentUser } from "@/server/session";
 import { AppNav } from "@/components/AppNav";
-import { ConnectedApps, CopyBlock, PasteBoard, TokenManager } from "@/components/ai/AiConnect";
+import { ConnectedApps, CopyBlock, TokenManager } from "@/components/ai/AiConnect";
+import { PasteReply, PromptBuilder } from "@/components/ai/WriteWithAi";
 import { APP_NAME } from "@/shared/app";
 import { siteUrl } from "@/shared/site";
-import { aiPrompt } from "@/shared/simpleBoard";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -57,12 +57,11 @@ export default async function AiPage() {
         <section className="card flex flex-col gap-4">
           <h2 className="text-xl font-bold">1. Copy, paste, play <span className="ml-1 rounded-full bg-gold/20 px-2 py-0.5 align-middle text-xs font-semibold text-gold">easiest</span></h2>
           <ol className="flex flex-col gap-4">
-            <Step n={1} title="Copy this prompt into ChatGPT, Claude, Gemini or any assistant">
-              <p>Replace <b>[YOUR TOPIC]</b> with anything: 90s movies, your family, the office.</p>
-              <CopyBlock label="Prompt" text={aiPrompt()} tall />
+            <Step n={1} title="Say what you want, then copy the prompt into ChatGPT, Claude, Gemini or any assistant">
+              <PromptBuilder />
             </Step>
             <Step n={2} title="Paste the reply here">
-              {user ? <PasteBoard /> : <>{signIn}<p>No account? Save the reply as a <code>.json</code> file and use New board, Import after you sign up.</p></>}
+              <PasteReply guest={!user} />
             </Step>
             <Step n={3} title="Check the clues and start a game">
               <p>The board opens in the editor, where you can fix wording and add pictures or sound.</p>

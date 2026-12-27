@@ -9,6 +9,7 @@ import { readingTimeMs } from "@/engine/reading";
 import { buzzTimes } from "@/client/buzzTimes";
 import type { GameView } from "@/engine/views";
 import { Ink } from "@/components/Ink";
+import { clueSize } from "@/shared/clueSize";
 import { MediaView, TimerBar, contestantName, contestants, playerName } from "@/components/game";
 
 export function ClueScreen({ view, now }: { view: GameView; now: () => number }) {
@@ -218,11 +219,7 @@ function AllPlayPanel({ view }: { view: GameView }) {
   );
 }
 
-export function clueSize(text: string, hasMedia: boolean) {
-  const len = text.length;
-  const base = len < 60 ? 7.5 : len < 120 ? 6 : len < 200 ? 5 : 4;
-  return hasMedia ? base * 0.7 : base;
-}
+export { clueSize };
 
 export function SubmittedRow({ view, flags, label }: { view: GameView; flags: Record<string, boolean>; label: string }) {
   const ids = Object.keys(flags);

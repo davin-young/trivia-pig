@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeRound, type BoardContent } from "./board";
-import { checkBoard, uploadedMedia } from "./boardCheck";
+import { boardHints, boardProblems, checkBoard, linkedImages, uploadedMedia } from "./boardCheck";
+import { pickDailyDoubles, usualDailyDoubles } from "./dailyDoubles";
 
 function full(): BoardContent {
   const r = makeRound("single", 2, [100, 200, 300]);
@@ -75,4 +76,36 @@ describe("checkBoard: board check before game night", () => {
     b.final!.media = { type: "video", url: "/media/u/f.mp4" };
     expect(checkBoard(b, { missingMedia: new Set(["/media/u/f.mp4"]) }).map((i) => i.message)).toEqual(["The final round's video is missing. Upload it again."]);
   });
+});
+
+describe("Daily Double hints", () => {
+  it("says which played round has none, and never as a problem", () => {
+    const b = full();
+    b.rounds.push(makeRound("double", 1, [200]));
+    expect(boardHints(b).map((i) => [i.level, i.message])).toEqual([["info", "Jeopardy! has no Daily Double."]]);
+    expect(boardProblems(b).join()).not.toContain("no Daily Double");
+    b.rounds[0].categories[0].clues[0].dailyDouble = true;
+    expect(boardHints(b)).toEqual([]);
+  });
+
+  it("places the usual number on playable clues, in different categories", () => {
+    const r = full().rounds[0];
+    r.kind = "double";
+    r.categories[0].clues[2].text = "";
+    for (let i = 0; i < 50; i++) {
+      const ids = pickDailyDoubles(r, usualDailyDoubles(r));
+      expect(ids).toHaveLength(2);
+      expect(ids).not.toContain(r.categories[0].clues[2].id);
+      expect(r.categories.filter((c) => c.clues.some((q) => ids.includes(q.id)))).toHaveLength(2);
+    }
+  });
+});
+
+it("reports pictures on other sites that do not load", () => {
+  const b = full();
+  b.rounds[0].categories[0].clues[0].media = { type: "image", url: "https://example.com/page" };
+  b.rounds[0].categories[0].clues[1].media = { type: "youtube", url: "https://youtu.be/x" };
+  expect(linkedImages(b)).toEqual(["https://example.com/page"]);
+  expect(checkBoard(b)).toEqual([]);
+  expect(checkBoard(b, { deadLinks: new Set(["https://example.com/page"]) }).map((i) => i.message)).toEqual(["Jeopardy!: Cat 0 for $100: the picture does not load. Its link may be a web page, or gone."]);
 });

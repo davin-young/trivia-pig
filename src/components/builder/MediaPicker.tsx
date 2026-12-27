@@ -5,7 +5,62 @@ import type { Media } from "@/shared/board";
 import { MediaView, youtubeId } from "@/components/game";
 import { AudioRecorder, recordingMime } from "./AudioRecorder";
 
-export async function uploadFile(file: File): Promise<Media> {
+/** Longest side worth sending: the big screen is a 1080p TV. */
+const MAX_SIDE = 1920;
+
+/** Animated WebP and PNG keep a marker near the start. Drawing one would keep only its first frame. */
+async function isAnimated(file: File): Promise<boolean> {
+  const head = new TextDecoder("latin1").decode(await file.slice(0, 4096).arrayBuffer());
+  return head.includes("ANIM") || head.includes("acTL");
+}
+
+/**
+ * A large photo made smaller before it is sent, for the upload and for every phone and TV that
+ * loads it later. Anything that cannot be shrunk safely is sent as it is.
+ */
+export async function shrinkPhoto(file: File): Promise<File> {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return file;
+  try {
+    if (await isAnimated(file)) return file;
+    // from-image: phones store photos sideways with a note saying which way is up.
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = MAX_SIDE / Math.max(bmp.width, bmp.height);
+    if (scale >= 1) return file;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    const ctx = canvas.getContext("2d")!;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    const encode = (type: string) => new Promise<Blob | null>((r) => canvas.toBlob(r, type, 0.85));
+    let blob = await encode("image/webp");
+    if (blob?.type !== "image/webp") {
+      // Safari cannot write WebP and hands back a PNG. JPEG has no transparency, so look first.
+      const seeThrough = file.type !== "image/jpeg" && ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((v, i) => i % 4 === 3 && v < 255);
+      if (!seeThrough) blob = await encode("image/jpeg");
+    }
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.\w+$/, "") + (blob.type === "image/webp" ? ".webp" : blob.type === "image/jpeg" ? ".jpg" : ".png"), { type: blob.type });
+  } catch {
+    return file;
+  }
+}
+
+/** Does this address show a picture? "unknown" when the site is too slow to say. */
+export function probeImage(url: string, timeoutMs = 8000): Promise<"ok" | "bad" | "unknown"> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = setTimeout(() => resolve("unknown"), timeoutMs);
+    img.onload = () => (clearTimeout(timer), resolve("ok"));
+    // Offline, every picture fails, which says nothing about the link.
+    img.onerror = () => (clearTimeout(timer), resolve(navigator.onLine ? "bad" : "unknown"));
+    img.src = url;
+  });
+}
+
+export async function uploadFile(original: File): Promise<Media> {
+  const file = await shrinkPhoto(original);
   const fd = new FormData();
   fd.append("file", file);
   const res = await fetch("/api/media", { method: "POST", body: fd });
@@ -37,6 +92,9 @@ export function MediaPicker({ label, value, onChange }: { label: string; value: 
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const [recording, setRecording] = useState(false);
+  const [checking, setChecking] = useState(false);
+  /** A link that did not load as a picture, waiting for "Add anyway". */
+  const [doubtful, setDoubtful] = useState<Media | null>(null);
   // Known only in the browser, so decided after mount.
   const [can, setCan] = useState({ camera: false, mic: false });
   useEffect(() => {
@@ -152,15 +210,41 @@ export function MediaPicker({ label, value, onChange }: { label: string; value: 
             e.preventDefault();
             const m = mediaFromUrl(url);
             if (!m) return setError("Enter an http(s) URL");
-            onChange(m);
-            setUrl("");
+            setError(null);
+            setDoubtful(null);
+            void (async () => {
+              if (m.type === "image") {
+                setChecking(true);
+                const found = await probeImage(m.url);
+                setChecking(false);
+                if (found === "bad") return setDoubtful(m);
+              }
+              onChange(m);
+              setUrl("");
+            })();
           }}
         >
-          <input className="input !py-1.5 text-sm" placeholder="…or paste a YouTube / video / audio / image URL" value={url} onChange={(e) => setUrl(e.target.value)} />
-          <button className="btn-ghost !px-3 !py-1.5 text-sm" disabled={!url.trim()}>
-            Add
+          <input className="input !py-1.5 text-sm" placeholder="…or paste a YouTube / video / audio / image URL" value={url} disabled={checking} onChange={(e) => (setUrl(e.target.value), setDoubtful(null))} />
+          <button className="btn-ghost !px-3 !py-1.5 text-sm" disabled={!url.trim() || checking}>
+            {checking ? "Checking…" : "Add"}
           </button>
         </form>
+      )}
+      {doubtful && !value && (
+        <div role="alert" className="flex flex-col items-start gap-2 rounded-xl border border-amber-400/50 bg-amber-500/10 p-3 text-sm">
+          <p>That link does not open as a picture; it may be a web page. Right-click the picture itself, choose Copy image, and paste it here.</p>
+          <button
+            type="button"
+            className="btn-ghost !px-3 !py-1.5 text-sm pointer-coarse:min-h-11"
+            onClick={() => {
+              onChange(doubtful);
+              setDoubtful(null);
+              setUrl("");
+            }}
+          >
+            Add anyway
+          </button>
+        </div>
       )}
       {error && <div className="text-sm text-red-300">{error}</div>}
     </div>

@@ -2,8 +2,8 @@ import { isPlayable, type BoardContent, type Media } from "./board";
 import { normalizeAnswer } from "./answerMatch";
 
 export interface BoardIssue {
-  /** "error": there is nothing to play. "warn": worth a look before game night. */
-  level: "error" | "warn";
+  /** "error": there is nothing to play. "warn": worth a look before game night. "info": good to know. */
+  level: "error" | "warn" | "info";
   message: string;
   /** Where to jump to in the editor. */
   at: { tab: number | "final"; c?: number; r?: number; field?: "name" | "clue" | "answer" };
@@ -30,17 +30,37 @@ export function uploadedMedia(content: BoardContent): string[] {
   return [...urls];
 }
 
+/** Pictures linked from other sites. Only a browser can tell whether they load. */
+export function linkedImages(content: BoardContent): string[] {
+  const all = content.rounds.flatMap((r) => r.categories.flatMap((c) => c.clues.flatMap((q) => [q.media, q.answerMedia])));
+  return [...new Set([...all, content.final?.media, content.final?.answerMedia].flatMap((m) => (m?.type === "image" && !m.url.startsWith("/media/") ? [m.url] : [])))];
+}
+
+/**
+ * Things that are not wrong but surprise a host during the game. Kept apart from `checkBoard`,
+ * whose lines are shown as problems before a game.
+ */
+export function boardHints(content: BoardContent): BoardIssue[] {
+  return content.rounds.flatMap((round, tab): BoardIssue[] => {
+    const clues = round.categories.flatMap((c) => c.clues);
+    if (!clues.some(isPlayable) || clues.some((q) => q.dailyDouble && isPlayable(q))) return [];
+    return [{ level: "info", message: `${round.name || `Round ${tab + 1}`} has no Daily Double.`, at: { tab } }];
+  });
+}
+
 const MEDIA_WORD: Record<Media["type"], string> = { image: "picture", audio: "sound clip", video: "video", youtube: "video" };
 
 /**
  * Things worth fixing before game night, in board order. Blank cells are legal (they show
  * as empty on the board), so everything except "no clues at all" is a warning.
- * `missingMedia` lists uploaded media URLs the caller found to be gone.
+ * `missingMedia` lists uploaded media URLs the caller found to be gone, `deadLinks` pictures on
+ * other sites that did not load.
  */
-export function checkBoard(content: BoardContent, opts: { missingMedia?: ReadonlySet<string> } = {}): BoardIssue[] {
+export function checkBoard(content: BoardContent, opts: { missingMedia?: ReadonlySet<string>; deadLinks?: ReadonlySet<string> } = {}): BoardIssue[] {
   const out: BoardIssue[] = [];
   const lost = (m: Media | null | undefined, what: string, at: BoardIssue["at"]) => {
     if (m && opts.missingMedia?.has(m.url)) out.push({ level: "warn", message: `${what} ${MEDIA_WORD[m.type]} is missing. Upload it again.`, at });
+    if (m && opts.deadLinks?.has(m.url)) out.push({ level: "warn", message: `${what} ${MEDIA_WORD[m.type]} does not load. Its link may be a web page, or gone.`, at });
   };
   /** Normalized answer -> where it was first used. */
   const answers = new Map<string, string>();

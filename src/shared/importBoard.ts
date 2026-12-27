@@ -10,27 +10,53 @@ import {
   type Round,
 } from "./board";
 
-/** Minimal RFC 4180 CSV/TSV parser: quoted fields, escaped quotes, newlines inside quotes. */
-export function parseDelimited(text: string, delimiter?: string): string[][] {
-  const src = text.replace(/^﻿/, "");
+/**
+ * Where a quoted field that starts at `open` ends, or -1 when the quote is just part of the
+ * text: a clue like `"Hey Jude" was sung by this band`, or a quote nobody closed. Without this
+ * check one stray quote would swallow every row after it into a single cell.
+ */
+function closingQuote(src: string, open: number, delim: string): number {
+  for (let i = open + 1; i < src.length; i++) {
+    if (src[i] !== '"') continue;
+    if (src[i + 1] === '"') {
+      i++;
+      continue;
+    }
+    let after = i + 1;
+    while (src[after] === " ") after++;
+    if (after < src.length && src[after] !== delim && src[after] !== "\n" && src[after] !== "\r") return -1;
+    // Spreadsheets never put a tab inside a cell, so this "field" is really several rows.
+    const inside = src.slice(open + 1, i);
+    return delim === "\t" && inside.includes("\t") && inside.includes("\n") ? -1 : i;
+  }
+  return -1;
+}
+
+/** RFC 4180 rows with every field trimmed. Blank rows are kept: they separate blocks and hold places. */
+export function splitRows(text: string, delimiter?: string): string[][] {
+  const src = text.replace(/^\uFEFF/, "");
   const delim = delimiter ?? detectDelimiter(src);
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
-  let quoted = false;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
-    if (quoted) {
-      if (ch === '"') {
-        if (src[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else quoted = false;
-      } else field += ch;
-      continue;
+    if (ch === '"' && field.trim() === "") {
+      const end = closingQuote(src, i, delim);
+      if (end >= 0) {
+        field = src.slice(i + 1, end).replace(/""/g, '"');
+        i = end;
+        while (src[i + 1] === " ") i++;
+        // Push it as it is, so a quoted field that is empty or starts with a quote is not read again.
+        if (i + 1 >= src.length) {
+          row.push(field);
+          rows.push(row);
+          return rows.map((r) => r.map((f) => f.trim()));
+        }
+        continue;
+      }
     }
-    if (ch === '"' && field === "") quoted = true;
-    else if (ch === delim) {
+    if (ch === delim) {
       row.push(field);
       field = "";
     } else if (ch === "\n" || ch === "\r") {
@@ -45,7 +71,12 @@ export function parseDelimited(text: string, delimiter?: string): string[][] {
     row.push(field);
     rows.push(row);
   }
-  return rows.map((r) => r.map((f) => f.trim())).filter((r) => r.some((f) => f !== ""));
+  return rows.map((r) => r.map((f) => f.trim()));
+}
+
+/** CSV/TSV parser: quoted fields, escaped quotes, newlines inside quotes. Blank rows are dropped. */
+export function parseDelimited(text: string, delimiter?: string): string[][] {
+  return splitRows(text, delimiter).filter((r) => r.some((f) => f !== ""));
 }
 
 function detectDelimiter(text: string): string {

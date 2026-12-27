@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 
 /** A block of text with a Copy button (prompts, commands, config). */
 export function CopyBlock({ text, label, tall }: { text: string; label?: string; tall?: boolean }) {
@@ -12,7 +11,7 @@ export function CopyBlock({ text, label, tall }: { text: string; label?: string;
         <span className="text-xs text-white/60">{label}</span>
         <button
           type="button"
-          className="rounded bg-white/10 px-2.5 py-1 text-xs font-semibold hover:bg-white/20"
+          className="rounded bg-white/10 px-2.5 py-1 text-xs font-semibold hover:bg-white/20 pointer-coarse:min-h-11 pointer-coarse:px-4"
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(text);
@@ -25,87 +24,6 @@ export function CopyBlock({ text, label, tall }: { text: string; label?: string;
         </button>
       </div>
       <pre className={`overflow-auto whitespace-pre-wrap break-words p-3 text-xs leading-relaxed text-white/85 ${tall ? "max-h-72" : "max-h-48"}`}>{text}</pre>
-    </div>
-  );
-}
-
-/** AI replies often arrive wrapped in a ```json fence or with a sentence around them. */
-function extractJson(text: string): unknown {
-  // Everything from the first { to the last } is the board, whatever is wrapped around it.
-  const body = text;
-  const start = body.indexOf("{");
-  const end = body.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("That does not look like a board. Paste the whole reply, from the first { to the last }.");
-  return JSON.parse(body.slice(start, end + 1));
-}
-
-type Review = { ok: boolean; clues: number; rounds: string[]; hasFinal: boolean; problems: string[]; warnings: string[] };
-
-/** Paste what the assistant wrote and get a board. Signed-in hosts only. */
-export function PasteBoard() {
-  const router = useRouter();
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [review, setReview] = useState<Review | null>(null);
-
-  async function send(path: string) {
-    setMsg(null);
-    setReview(null);
-    let board: unknown;
-    try {
-      board = extractJson(text);
-    } catch (e) {
-      return setMsg(e instanceof SyntaxError ? "The reply is not complete JSON. Ask the assistant to send the whole board again." : (e as Error).message);
-    }
-    setBusy(true);
-    try {
-      const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(board) });
-      const data = (await r.json().catch(() => ({}))) as { error?: string; id?: string } & Partial<Review>;
-      if (!r.ok) return setMsg(data.error ?? "That did not work. Try again.");
-      if (data.id) return router.push(`/boards/${data.id}/edit`);
-      setReview(data as Review);
-    } catch {
-      setMsg("Could not reach the server. Check your connection and try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="flex flex-col gap-2">
-      <textarea
-        className="input min-h-36 font-mono text-xs"
-        placeholder="Paste the assistant's reply here"
-        aria-label="The assistant's reply"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        spellCheck={false}
-      />
-      <div className="flex flex-wrap gap-2">
-        <button className="btn-primary" disabled={busy || !text.trim()} onClick={() => send("/api/v1/boards")}>
-          {busy ? "Working…" : "Create board"}
-        </button>
-        <button className="btn-ghost" disabled={busy || !text.trim()} onClick={() => send("/api/v1/boards/check")}>
-          Check it first
-        </button>
-      </div>
-      {msg && <div role="alert" className="rounded-lg bg-red-600/20 p-3 text-sm text-red-200">{msg}</div>}
-      {review && (
-        <div className="rounded-lg bg-white/5 p-3 text-sm">
-          <div className="font-semibold">
-            {review.ok ? "✓ Ready to create" : "✗ Needs fixing"}: {review.clues} clues, {review.rounds.join(" + ")}
-            {review.hasFinal ? ", with a final" : ", no final"}
-          </div>
-          {[...review.problems, ...review.warnings].length > 0 && (
-            <ul className="mt-1 list-disc pl-5 text-white/70">
-              {[...review.problems, ...review.warnings].slice(0, 12).map((w, i) => (
-                <li key={i}>{w}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
     </div>
   );
 }
