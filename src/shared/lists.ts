@@ -11,3 +11,6 @@ export const REACTIONS = ["👏", "😂", "🔥", "😱", "🤔", "💀", "🎉"
 export const BOT_NAMES = ["Botty McBuzz", "Ada Bot", "Sir Buzzalot", "Robo Trebek", "Quizzy", "Beep Boop", "Dot Matrix", "Captain Clue"];
 
 export const TEAM_COLORS = ["#ff5d73", "#4ff0b1", "#ffd23f", "#7bdff2", "#c792ff", "#ff8c42", "#b8f35d", "#ff7ad9", "#f2e9dc", "#ffffff"];
+
+/** The label of the timer that counts down a break ("Back in 9:42" on the big screen). */
+export const BREAK_TIMER = "break";

@@ -1,5 +1,6 @@
 import { findClue, isPlayable } from "@/shared/board";
 import type { BoardContent } from "@/shared/board";
+import { BREAK_TIMER } from "@/shared/lists";
 import {
   DEFAULT_SETTINGS,
   PRACTICE_CLUE_ID,
@@ -195,6 +196,14 @@ function closeClue(s: GameState) {
   s.vote = null;
   s.phase = practice ? "lobby" : "board";
 }
+
+/** A break is over: its countdown goes with it. */
+function clearBreakTimer(s: GameState) {
+  if (s.timer?.label === BREAK_TIMER) s.timer = null;
+}
+
+/** Auto-host: an announcement younger than this is not cleared by the next clue. */
+const AUTO_ANNOUNCE_MS = 12_000;
 
 /** Seconds the other players get to vote, on top of the answer timer. */
 export const VOTE_MS = 10_000;
@@ -598,6 +607,9 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       s.used[a.clueId] = true;
       s.phase = "clue";
       s.timer = null;
+      // The room has seen an announcement by the time the next clue comes up. When the game runs
+      // itself that can be a moment later, so there a new one stays for one clue more.
+      if (s.announcement && !(s.settings.autoHost && at - s.announcement.at < AUTO_ANNOUNCE_MS)) s.announcement = null;
       if ((a.allPlay || s.settings.everyoneAnswers) && !isDD) {
         const endsAt = at + scaled(s, s.settings.allPlayTimerSec * 1000);
         clue.allPlay = { stage: "writing", endsAt, answers: {}, typed: {}, judged: {} };
@@ -671,6 +683,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         addScore(s, entry, contestantId, a.correct ? wager : -wager, a.correct ? "dd-correct" : "dd-incorrect", c.id);
         s.vote = null;
         c.stage = "revealed";
+        c.result = { contestantId, correct: a.correct, points: wager };
         s.controlId = contestantId;
         s.timer = null;
         fx.push({ cue: a.correct ? "correct" : "incorrect" });
@@ -685,6 +698,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (a.correct) {
         addScore(s, entry, contestant, c.value, "correct", c.id);
         c.stage = "revealed";
+        c.result = { contestantId: contestant, correct: true, points: c.value };
         c.answering = null;
         s.controlId = contestant;
         s.timer = null;
@@ -697,6 +711,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         // Voters have seen the answer, so with vote judging a wrong answer ends the clue.
         if (voted) {
           c.stage = "revealed";
+          c.result = { contestantId: contestant, correct: false, points: c.value };
           s.timer = null;
           fx.push({ cue: "reveal" });
           return true;
@@ -797,6 +812,8 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       s.paused = a.paused;
       return true;
     case "screen/set":
+      // "Be right back" shows the break countdown too; taking it down ends that countdown.
+      if (s.screen === "brb" && a.screen === "none" && !s.onBreak) clearBreakTimer(s);
       s.screen = a.screen;
       return true;
     case "announce":
@@ -917,6 +934,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       // Only between clues: a clue, the Final and the winner screen are never interrupted.
       if (a.on && s.phase !== "board") return false;
       s.onBreak = a.on;
+      if (!a.on) clearBreakTimer(s);
       return true;
     }
     case "game/end": {

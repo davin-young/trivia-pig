@@ -64,7 +64,8 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("screen/set"), screen: z.enum(["none", "blank", "brb", "scores"]) }),
   z.object({ type: z.literal("announce"), text: z.string().max(280).nullable() }),
   z.object({ type: z.literal("qr/show"), show: z.boolean() }),
-  z.object({ type: z.literal("timer/start"), seconds: z.number().int().min(1).max(600), label: z.string().max(40).optional() }),
+  /** Up to half an hour: the label "break" counts down a break on the big screen. */
+  z.object({ type: z.literal("timer/start"), seconds: z.number().int().min(1).max(1800), label: z.string().max(40).optional() }),
   z.object({ type: z.literal("timer/stop") }),
   z.object({ type: z.literal("round/set"), index: z.number().int().min(0).max(10) }),
   z.object({ type: z.literal("final/start") }),

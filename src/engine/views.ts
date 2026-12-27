@@ -81,6 +81,8 @@ export interface ClueView {
   steal: boolean;
   /** A practice buzz from the lobby: no clue, no points (absent on a real clue). */
   practice?: boolean;
+  /** The ruling that ended the clue: who, and the points won or lost (absent when it was only shown). */
+  result?: { contestantId: string; correct: boolean; points: number };
 }
 
 /** What every screen shows where a clue would be during a practice buzz. */
@@ -274,6 +276,7 @@ export function buildView(
       allPlay: null,
       steal: !!c.steal && c.stage === "open" && s.timer?.label === "steal",
       ...(c.practice ? { practice: true } : {}),
+      ...(c.result ? { result: c.result } : {}),
     };
     if (c.allPlay) {
       const ap = c.allPlay;
