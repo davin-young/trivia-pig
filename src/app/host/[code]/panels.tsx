@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Settings } from "@/engine/types";
+import type { RulingFix, Settings } from "@/engine/types";
 import { SOUNDBOARD, type SoundboardId } from "@/shared/lists";
 import { LinkDot, Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
 import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode, type Panel } from "./HostClient";
+import { leaderLine } from "./words";
 import { sound } from "@/client/sound";
 
 // ----------------------------------------------------------------- players
@@ -55,6 +56,8 @@ export function PlayersPanel() {
           </select>
         )}
         <SmallBtn danger onClick={() => confirm(`Kick ${p.name}? They can rejoin.`) && act({ type: "player/kick", playerId: p.id })}>Kick</SmallBtn>
+        {/* Well away from Kick: a ban is for good. */}
+        <span className="ml-auto" />
         <SmallBtn danger onClick={() => confirm(`Ban ${p.name}? They can't rejoin with this name or device.`) && act({ type: "player/ban", playerId: p.id })}>Ban</SmallBtn>
       </div>
     </div>
@@ -154,7 +157,7 @@ function TeamHeader({ teamId }: { teamId: string }) {
 
 function SmallBtn({ children, onClick, danger }: { children: React.ReactNode; onClick: () => void; danger?: boolean }) {
   return (
-    <button onClick={onClick} className={`rounded-md border px-2 py-1 ${danger ? "border-red-500/40 text-red-300 hover:bg-red-500/20" : "border-line hover:bg-white/10"}`}>
+    <button onClick={onClick} className={`rounded-md border px-2 py-1 max-md:min-h-11 max-md:px-3 ${danger ? "border-red-500/40 text-red-300 hover:bg-red-500/20" : "border-line hover:bg-white/10"}`}>
       {children}
     </button>
   );
@@ -195,7 +198,8 @@ export function DisplayPanel() {
   const setJoinQr = async (on: boolean) => {
     act({ type: "settings/update", settings: { joinQrInGame: on } });
     const r = await fetch("/api/me/defaults", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ joinQrInGame: on }) }).catch(() => null);
-    toast(r?.ok ? `Join QR ${on ? "on" : "off"} during the game. Your next games start the same way.` : `Join QR ${on ? "on" : "off"} for this game. Couldn't save it for your next games.`);
+    if (r?.ok) toast(`Join QR ${on ? "on" : "off"} during the game. Your next games start the same way.`);
+    else toast(`Join QR ${on ? "on" : "off"} for this game. Couldn't save it for your next games.`, "error");
   };
   const origin = useOrigin();
   const watchers = presence?.spectators ?? 0;
@@ -239,6 +243,12 @@ export function DisplayPanel() {
         <Toggle label="Lock lobby (no new joins)" checked={view.lobbyLocked} onChange={(v) => act({ type: "lobby/lock", locked: v })} />
       </section>
       <a className="btn-ghost" href={`/display/${view.code}`} target="_blank" rel="noreferrer">Open display in a new tab ↗</a>
+      {origin && (
+        <section className="flex flex-col gap-2">
+          <h3 className="font-semibold">Invite players</h3>
+          <LinkRow label="Join link" hint="For people who cannot scan the QR code: it opens on their phone, with the room code filled in." url={`${origin}/join?code=${view.code}`} />
+        </section>
+      )}
       {origin && (
         <section className="flex flex-col gap-2">
           <h3 className="font-semibold">
@@ -327,7 +337,7 @@ export function SoundPanel() {
               className="btn-ghost py-4"
               onClick={async () => {
                 const r = await emit("host:sound", { id });
-                if (!r.ok) toast(r.error);
+                if (!r.ok) toast(r.error, "error");
                 else if (view.settings.sound.muted || !view.settings.sound.sfx) toast(view.settings.sound.muted ? "Everything is muted: turn off “Mute everything” above to hear it" : "Sound effects are off: turn them on above to hear it");
                 else if (here === "off" && (!displayOn || silent)) toast(displayOn ? "Nothing can play it: the big screen's sound is off, and so is this device's" : "Nothing can play it: no big screen is connected and this device's sounds are off");
               }}
@@ -344,7 +354,7 @@ export function SoundPanel() {
 // ---------------------------------------------------------------- settings
 
 export function SettingsPanel() {
-  const { view, act, toast } = useHost();
+  const { view, act, toast, openPanel } = useHost();
   const s = view.settings;
   const lobby = view.phase === "lobby";
   const set = (patch: Partial<Settings>) => act({ type: "settings/update", settings: patch });
@@ -356,7 +366,7 @@ export function SettingsPanel() {
             <button key={m} disabled={!lobby} className={`btn-ghost flex-1 ${s.mode === m ? "!border-gold !text-gold" : ""}`} onClick={() => set({ mode: m })}>{m === "solo" ? "Individual" : "Teams"}</button>
           ))}
         </div>
-        {!lobby && <span className="text-xs text-white/40">Mode can only change in the lobby.</span>}
+        {!lobby && <span className="text-xs text-white/55">Mode can only change in the lobby.</span>}
       </Field>
       <Field label="Clues">
         <div className="flex gap-2">
@@ -364,7 +374,7 @@ export function SettingsPanel() {
             <button key={String(v)} className={`btn-ghost flex-1 ${s.everyoneAnswers === v ? "!border-gold !text-gold" : ""}`} onClick={() => set({ everyoneAnswers: v })}>{v ? "Everyone answers" : "Buzz in"}</button>
           ))}
         </div>
-        <span className="text-xs text-white/40">
+        <span className="text-xs text-white/55">
           {s.everyoneAnswers ? "Every clue opens for all players to write an answer. Right answers score, wrong answers cost nothing." : "First to buzz answers. You can still open any single clue for everyone."}
         </span>
       </Field>
@@ -383,7 +393,7 @@ export function SettingsPanel() {
       <Toggle label="Watch link: anyone with the link can follow the game on their own screen" checked={s.spectators} onChange={(v) => set({ spectators: v })} />
       <Toggle label="Audience: extra people can join to react and cheer without playing" checked={s.audience} onChange={(v) => set({ audience: v })} />
       {s.audience && <NumField label="Audience limit (0 = up to 5000)" value={s.maxAudience} min={0} max={100000} onSave={(v) => set({ maxAudience: v })} />}
-      <span className="text-xs text-white/40">Links for viewers and streaming software are under Display.</span>
+      <span className="text-xs text-white/55">Links for viewers and streaming software are under Display.</span>
       <h3 className="mt-2 font-semibold">Hands-free</h3>
       <Toggle label="Auto-host: the game runs itself (players pick clues on their phones, buzzers open, it moves on)" checked={s.autoHost} onChange={(v) => set({ autoHost: v })} />
       <Field label="Who judges answers">
@@ -394,7 +404,7 @@ export function SettingsPanel() {
             </button>
           ))}
         </div>
-        <span className="text-xs text-white/40">With votes, the other players see the correct response on their phones and vote. You can still overrule.</span>
+        <span className="text-xs text-white/55">With votes, the other players see the correct response on their phones and vote. You can still overrule.</span>
       </Field>
       <Toggle label="Read clues aloud on the big screen (browser voice)" checked={s.readAloud} onChange={(v) => set({ readAloud: v })} />
       <h3 className="mt-2 font-semibold">Accessibility</h3>
@@ -406,7 +416,7 @@ export function SettingsPanel() {
             </button>
           ))}
         </div>
-        <span className="text-xs text-white/40">Stretches the answer, all-play, reading and Final timers.</span>
+        <span className="text-xs text-white/55">Stretches the answer, all-play, reading and Final timers.</span>
       </Field>
       <Toggle label="Captions on the big screen for sound cues" checked={s.captions} onChange={(v) => set({ captions: v })} />
       <h3 className="mt-2 font-semibold">Buzzers</h3>
@@ -417,6 +427,7 @@ export function SettingsPanel() {
       <Toggle label="Latency-fair buzzing (first press wins, not best Wi-Fi)" checked={s.fairBuzz} onChange={(v) => set({ fairBuzz: v })} />
       {s.fairBuzz && <NumField label="Longest wait for a slow phone before saying who got in (ms)" value={s.buzzMaxWaitMs} min={0} max={300} onSave={(v) => set({ buzzMaxWaitMs: v })} />}
       <Toggle label="Open buzzers automatically after reading time (lights count down on the display)" checked={s.autoUnlock} onChange={(v) => set({ autoUnlock: v })} />
+      <NumField label="Go back to the board by itself after an answer (seconds, 0 = off)" value={s.autoReturnSec ?? 0} min={0} max={60} onSave={(v) => set({ autoReturnSec: v })} />
       <NumField label="All-play writing time (seconds)" value={s.allPlayTimerSec} min={5} max={180} onSave={(v) => set({ allPlayTimerSec: v })} />
       <Toggle label="Emoji reactions from phones on the display" checked={s.reactions} onChange={(v) => set({ reactions: v })} />
       <h3 className="mt-2 font-semibold">Daily Doubles</h3>
@@ -426,7 +437,7 @@ export function SettingsPanel() {
             <button key={m} disabled={!lobby} className={`btn-ghost flex-1 ${s.dailyDoublePlacement === m ? "!border-gold !text-gold" : ""}`} onClick={() => set({ dailyDoublePlacement: m })}>{m === "author" ? "As marked on board" : "Random"}</button>
           ))}
         </div>
-        {!lobby && <span className="text-xs text-white/40">Placement is fixed when the game starts.</span>}
+        {!lobby && <span className="text-xs text-white/55">Placement is fixed when the game starts.</span>}
       </Field>
       {s.dailyDoublePlacement === "random" && (
         <>
@@ -443,11 +454,26 @@ export function SettingsPanel() {
         className="btn-ghost mt-2"
         onClick={async () => {
           const r = await fetch("/api/me/defaults", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(s) });
-          toast(r.ok ? "Saved as your defaults for new games" : "Couldn't save defaults");
+          if (r.ok) toast("Saved as your defaults for new games");
+          else toast("Couldn't save defaults. Check your connection and try again.", "error");
         }}
       >
         💾 Save these as my defaults
       </button>
+      {(view.phase === "board" || (view.phase === "clue" && !view.clue?.practice)) && (
+        <div className="mt-2 flex flex-col gap-2 border-t border-line pt-4">
+          <h3 className="font-semibold">Stop early</h3>
+          <button
+            className="btn-ghost !border-red-500/50"
+            onClick={async () => {
+              if (confirm(`End the game now?${leaderLine(view, false) ? ` ${leaderLine(view, false)}.` : ""}`) && (await act({ type: "game/end" }))) openPanel(null);
+            }}
+          >
+            🏁 End the game now and show the winner
+          </button>
+          <span className="text-xs text-white/50">Skips the rest of the board{view.hasFinal ? " and the Final" : ""}. Undo brings the game back.</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -486,7 +512,7 @@ export function Toggle({ label, checked, onChange }: { label: string; checked: b
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative h-7 w-12 shrink-0 rounded-full transition ${checked ? "bg-green-600" : "bg-white/20"}`}
+        className={`relative h-7 w-12 shrink-0 rounded-full transition ${checked ? "bg-green-700" : "bg-white/20"}`}
       >
         <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
       </button>
@@ -496,9 +522,13 @@ export function Toggle({ label, checked, onChange }: { label: string; checked: b
 
 // ----------------------------------------------------------------- history
 
+type HistoryFilter = "points" | "host" | "all";
+const FIX_WORDS: Record<RulingFix, string> = { right: "Was right", wrong: "Was wrong", none: "No points" };
+
 export function HistoryPanel() {
   const { view, emit, toast, online } = useHost();
-  const [showPlayers, setShowPlayers] = useState(false);
+  // A host who opens this mid-game is nearly always after one wrong ruling.
+  const [filter, setFilter] = useState<HistoryFilter>(view.phase === "lobby" ? "host" : "points");
   // The step history is only sent while this panel is open (it would make every update to the
   // host screen several times bigger). Asked for again after a reconnect.
   const [asked, setAsked] = useState(false);
@@ -511,29 +541,39 @@ export function HistoryPanel() {
       void emit("host:history", { on: false });
     };
   }, [online, emit]);
-  const items = [...(view.host?.history ?? [])].reverse().filter((h) => showPlayers || !h.player);
+  const items = [...(view.host?.history ?? [])].reverse().filter((h) => (filter === "points" ? h.points : filter === "host" ? !h.player : true));
+  const done = (r: { ok: boolean; error?: string }) => {
+    if (!r.ok) toast(r.error ?? "That did not work", "error");
+  };
+  const btn = "min-h-9 rounded-md border border-line px-2 py-1 text-xs hover:bg-white/10 max-md:min-h-11 max-md:px-3";
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-sm text-white/60">Undo any step — the game replays everything else around it. Undone steps can be redone.</p>
-      <Toggle label="Show player actions (joins, buzzes, wagers)" checked={showPlayers} onChange={setShowPlayers} />
+      <div className="grid grid-cols-3 gap-1" role="group" aria-label="Which steps to list">
+        {([["points", "Rulings and scores"], ["host", "All my steps"], ["all", "Players too"]] as const).map(([id, label]) => (
+          <button key={id} aria-pressed={filter === id} className={`btn-ghost min-h-11 !px-1 !py-1.5 text-sm ${filter === id ? "!border-gold !text-gold" : ""}`} onClick={() => setFilter(id)}>{label}</button>
+        ))}
+      </div>
+      <p className="text-sm text-white/60">
+        {filter === "points"
+          ? "Change a ruling from any earlier clue: only that player's score moves, nothing else is played again."
+          : "Undo any step: the game replays everything else around it. Undone steps can be redone."}
+      </p>
       {items.map((h) => (
-        <div key={h.seq} className={`flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm ${h.undone ? "opacity-50" : ""}`}>
-          <span className="w-14 shrink-0 text-xs text-white/40">{new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+        <div key={h.seq} className={`flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm ${h.undone ? "opacity-50" : ""}`}>
+          <span className="w-12 shrink-0 text-xs text-white/55">{new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
           <span className={`min-w-0 flex-1 ${h.undone ? "line-through" : ""}`}>{h.label}</span>
-          {h.by !== "system" && (
-            <button
-              className="rounded-md border border-line px-2 py-1 text-xs hover:bg-white/10"
-              onClick={async () => {
-                const r = await emit("host:undo", { seq: h.seq, undone: !h.undone });
-                if (!r.ok) toast(r.error);
-              }}
-            >
-              {h.undone ? "Redo" : "Undo"}
-            </button>
-          )}
+          <span className="ml-auto flex shrink-0 gap-1">
+            {h.ruling && !h.undone
+              ? h.ruling.can.map((to) => (
+                  <button key={to} className={btn} onClick={async () => done(await emit("host:fixRuling", { seq: h.seq, to }))}>{FIX_WORDS[to]}</button>
+                ))
+              : h.by !== "system" && (
+                  <button className={btn} onClick={async () => done(await emit("host:undo", { seq: h.seq, undone: !h.undone }))}>{h.undone ? "Redo" : "Undo"}</button>
+                )}
+          </span>
         </div>
       ))}
-      {!items.length && <div className="text-white/50">{asked ? "Nothing yet." : "Loading…"}</div>}
+      {!items.length && <div className="text-white/50">{!asked ? "Loading…" : filter === "points" ? "No rulings yet." : "Nothing yet."}</div>}
     </div>
   );
 }
@@ -603,8 +643,8 @@ export function SpeedPanel() {
                 <tr key={i} className="border-t border-line">
                   <td className="max-w-[9rem] truncate py-1 pr-2">
                     {s.role === "player" ? name(s.playerId) : s.role === "host" ? "Host screen" : "Big screen"}
-                    {s.wire < 3 && <span className="ml-1 text-xs text-white/40">(old page)</span>}
-                    {s.away && <span className="ml-1 text-xs text-white/40" title="Its page is hidden: the phone is locked or in another app. Nobody waits for it.">(screen off)</span>}
+                    {s.wire < 3 && <span className="ml-1 text-xs text-white/55">(old page)</span>}
+                    {s.away && <span className="ml-1 text-xs text-white/55" title="Its page is hidden: the phone is locked or in another app. Nobody waits for it.">(screen off)</span>}
                   </td>
                   <td className={`px-2 ${s.rttHigh >= 250 ? "text-yellow-300" : ""}`}>
                     {ms(s.rtt)}–{ms(s.rttHigh)} ms
@@ -654,7 +694,7 @@ function Tile({ label, value, hint }: { label: string; value: string; hint: stri
     <div className="rounded-lg border border-line p-2">
       <div className="text-xs text-white/50">{label}</div>
       <div className="text-lg font-bold tabular-nums">{value}</div>
-      <div className="text-xs text-white/40">{hint}</div>
+      <div className="text-xs text-white/55">{hint}</div>
     </div>
   );
 }
@@ -662,7 +702,7 @@ function Tile({ label, value, hint }: { label: string; value: string; hint: stri
 // ----------------------------------------------------------------- devices
 
 export function DevicesPanel() {
-  const { view, presence, gameId, role, toast } = useHost();
+  const { view, presence, gameId, role, toast, openPanel } = useHost();
   const origin = useOrigin();
   const [pair, setPair] = useState<{ url: string; expiresAt: string; role: string } | null>(null);
   const [pairRole, setPairRole] = useState<"HOST" | "COHOST" | "SCOREKEEPER">("HOST");
@@ -671,7 +711,7 @@ export function DevicesPanel() {
     setPairRole(r);
     const res = await fetch(`/api/games/${gameId}/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: r }) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return toast(data.error ?? "Couldn't create pairing code");
+    if (!res.ok) return toast(data.error ?? "Couldn't create pairing code", "error");
     setPair(data);
   }
 
@@ -686,10 +726,12 @@ export function DevicesPanel() {
           ))}
           {view.players.filter((p) => !p.removed).map((p) => (
             <div key={p.id} className="flex items-center gap-2">
-              <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} word /> {p.name} <span className="text-white/40">{presence?.players[p.id]}{view.settings.mode === "team" && ` · ${contestantName(view, p.teamId)}`}</span>
+              <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} word /> {p.name} <span className="text-white/55">{presence?.players[p.id]}{view.settings.mode === "team" && ` · ${contestantName(view, p.teamId)}`}</span>
             </div>
           ))}
         </div>
+        {role !== "SCOREKEEPER" && <a className="btn-ghost mt-3 mr-2 !py-2" href="/tv" target="_blank" rel="noreferrer">📺 Connect a TV</a>}
+        {role !== "SCOREKEEPER" && <button className="btn-ghost mt-3 !py-2 md:hidden" onClick={() => openPanel("speed")}>⚡ How fast each phone is</button>}
       </section>
 
       <section className="flex flex-col gap-2">

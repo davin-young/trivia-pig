@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sha256 } from "./crypto";
-import { authorizeSocket, type SocketAuthDeps } from "./socketAuth";
+import { MemoryPairingStore, PairingService, GRANT_TTL_MS } from "./pairing";
+import { authorizeSocket, hostIdentity, mayStartNext, type SocketAuthDeps } from "./socketAuth";
 
 const game = { id: "g1", code: "ABCDE", ownerId: "owner" };
 const grants: Record<string, { userId: string; role: "HOST" | "COHOST" | "SCOREKEEPER" }> = {
@@ -75,5 +76,64 @@ describe("socket auth", () => {
   it("a pairing grant stops working when its user loses the role, and is capped to the role they hold now", async () => {
     await expect(authorizeSocket({ role: "host", code: "ABCDE" }, "jp_grant_ABCDE=removed-grant", deps)).rejects.toThrow("Not authorized");
     await expect(authorizeSocket({ role: "host", code: "ABCDE" }, "jp_grant_ABCDE=demoted-grant", deps)).resolves.toMatchObject({ userId: "sk", hostRole: "SCOREKEEPER" });
+  });
+});
+
+describe("starting the next game, and listing boards for it, from a paired device", () => {
+  function setup() {
+    let now = 1_700_000_000_000;
+    const pairing = new PairingService(new MemoryPairingStore(), () => now);
+    const roles: Record<string, "HOST" | "COHOST" | "SCOREKEEPER" | null> = { owner: "HOST", co: "COHOST", sk: "SCOREKEEPER" };
+    const allowed = async (userId: string | null, grant?: string) => {
+      const who = await hostIdentity(game, { userId, grant }, { hostRoleFor: async (id) => roles[id] ?? null, verifyGrant: (t, id) => pairing.verifyGrant(t, id) });
+      return mayStartNext(who) ? who : null;
+    };
+    const scan = async (gameId: string, userId: string, role: "HOST" | "COHOST" | "SCOREKEEPER") => (await pairing.redeem((await pairing.issue(gameId, userId, role)).token))!.grantToken;
+    return { allowed, scan, roles, later: (ms: number) => (now += ms) };
+  }
+
+  it("a host's or co-host's pairing for this game may, acting as the person who made it", async () => {
+    const { allowed, scan } = setup();
+    expect(await allowed(null, await scan("g1", "owner", "HOST"))).toMatchObject({ userId: "owner", hostRole: "HOST", grantUntil: expect.any(Date) });
+    expect(await allowed(null, await scan("g1", "co", "COHOST"))).toMatchObject({ userId: "co", hostRole: "COHOST" });
+  });
+
+  it("a scorekeeper's pairing may not, even one the owner handed out", async () => {
+    const { allowed, scan } = setup();
+    expect(await allowed(null, await scan("g1", "owner", "SCOREKEEPER"))).toBeNull();
+    expect(await allowed(null, await scan("g1", "sk", "SCOREKEEPER"))).toBeNull();
+    // Paired as a co-host by someone who has only been a scorekeeper since.
+    expect(await allowed(null, await scan("g1", "sk", "COHOST"))).toBeNull();
+  });
+
+  it("an expired pairing may not", async () => {
+    const { allowed, scan, later } = setup();
+    const grant = await scan("g1", "owner", "HOST");
+    later(GRANT_TTL_MS - 1000);
+    expect(await allowed(null, grant)).not.toBeNull();
+    later(2000);
+    expect(await allowed(null, grant)).toBeNull();
+  });
+
+  it("a pairing for another game may not", async () => {
+    const { allowed, scan } = setup();
+    expect(await allowed(null, await scan("g2", "owner", "HOST"))).toBeNull();
+  });
+
+  it("nor may one whose person has left the team, a made-up one, or nothing at all", async () => {
+    const { allowed, scan, roles } = setup();
+    const grant = await scan("g1", "co", "COHOST");
+    roles.co = null;
+    expect(await allowed(null, grant)).toBeNull();
+    expect(await allowed(null, "made-up")).toBeNull();
+    expect(await allowed(null, undefined)).toBeNull();
+    expect(await allowed("stranger")).toBeNull();
+  });
+
+  it("a signed-in host does not count as paired, and a stranger's sign-in does not spoil a pairing", async () => {
+    const { allowed, scan } = setup();
+    expect(await allowed("owner")).toEqual({ userId: "owner", hostRole: "HOST" });
+    expect(await allowed("sk")).toBeNull();
+    expect(await allowed("stranger", await scan("g1", "owner", "HOST"))).toMatchObject({ userId: "owner", grantUntil: expect.any(Date) });
   });
 });

@@ -1,13 +1,14 @@
 /** Season leaderboard: aggregate finished games by player (or team) name. Pure, unit tested. */
 
 import type { ReactionStat } from "@/engine/types";
+import { BOT_ID_PREFIX } from "@/shared/lists";
 import type { GameSummary } from "./gameAccess";
 
 export interface FinishedGame {
   id: string;
   mode: "solo" | "team";
   /** Final standings, any order. `reaction` is absent on games saved before buzz times were kept. */
-  standings: { name: string; score: number; reaction?: ReactionStat }[];
+  standings: { id?: string; name: string; score: number; reaction?: ReactionStat }[];
 }
 
 export interface LeaderRow {
@@ -30,15 +31,25 @@ export interface LeaderRow {
 const norm = (name: string) => name.trim().toLowerCase().replace(/\s+/g, " ");
 
 /**
+ * The games that count, with the contestants that count. Practice bots do not play for the
+ * season. A game with fewer than two people or teams was a solo test, and one that ended with
+ * everybody on nothing was never played (a rematch ended before its first clue).
+ */
+export function countedGames(games: FinishedGame[], mode: "solo" | "team"): FinishedGame[] {
+  return games
+    .filter((g) => g.mode === mode)
+    .map((g) => ({ ...g, standings: g.standings.filter((s) => !s.id?.startsWith(BOT_ID_PREFIX)) }))
+    .filter((g) => g.standings.length >= 2 && g.standings.some((s) => s.score !== 0));
+}
+
+/**
  * People are matched by name (case and spacing ignored), since players never
- * make accounts. Ties share the win. Games with fewer than two contestants
- * are ignored so solo test runs do not pad anyone's record.
+ * make accounts. Ties share the win.
  */
 export function buildLeaderboard(games: FinishedGame[], mode: "solo" | "team" = "solo"): LeaderRow[] {
   const rows = new Map<string, LeaderRow>();
   const buzzMs = new Map<string, number>();
-  for (const g of games) {
-    if (g.mode !== mode || g.standings.length < 2) continue;
+  for (const g of countedGames(games, mode)) {
     const sorted = [...g.standings].sort((a, b) => b.score - a.score);
     const top = sorted[0].score;
     const seen = new Set<string>();

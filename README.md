@@ -79,15 +79,19 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
     podiums and winner screen.
   - *Winner gallery and shareable results:* the end screen shows everyone's card with awards and a
     QR code to a public, read-only results page (`/r/<game id>`).
-  - *Play again:* the host picks the next board on the end screen and the whole room moves over.
+  - *Play again:* the host picks the next board on the end screen and the whole room moves over,
+    with the settings as they were at the end. A phone or TV that was asleep follows when it wakes.
   - *Family friendly:* one switch makes the host approve every drawing before it reaches the display.
   - *Take your seat back:* a player whose phone died picks their name on the join screen. Only
     seats with no connected phone can be taken.
   - *Accessibility:* 1.5× or 2× timers, and captions on the display for sound cues.
   - *Streamer mode:* keeps the room code and QR off the display.
 - **Device pairing.** Hand the host controls to an iPad or phone by scanning a QR code. You can
-  hand off as host, co-host, or scorekeeper. Online/reconnecting/offline status shows for every
-  device.
+  hand off as host, co-host, or scorekeeper (who sees only rulings and scores). The device keeps its controls when the room moves to
+  the next game (18 hours from the scan), and a host or co-host can start that game from it.
+  Online/reconnecting/offline status shows for every device.
+- **Connect a TV by scanning it.** `/display` with no code shows a QR and a short TV code. Scan it
+  with the phone you host with, pick the game, and the TV opens it.
 - **Handwriting.** Names and Final answers are drawn with perfect-freehand. Strokes are stored as
   vector data, so they stay crisp on a 4K TV. You get 10 bright swatches plus a custom color, three
   brush sizes, an eraser, undo/redo, and rainbow and neon-glow brushes.
@@ -115,9 +119,13 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
 - **Live controls.** Open, reveal, and close clues. "Nobody got it" auto-returns to the board.
   Daily Double wagers, the full Final Jeopardy reveal flow, manual score edits, and passing control.
   Skip, re-open, or mark clues used. Fix a typo mid-game. Pause, BRB or blank screen, scoreboard
-  overlay, announcements, show/hide the join QR, and switch rounds.
+  overlay, announcements, show/hide the join QR, switch rounds, and take a break with a countdown.
+- **Put a ruling right later.** History names every ruling with its clue, player and points. Change
+  one to right, wrong or no points at any time: only that score moves, nothing is replayed.
 - **All-play clues.** Open any clue as "all-play": everyone types an answer on their phone at once,
-  the host judges each one, right answers score and wrong ones cost nothing.
+  the host judges each one, right answers score and wrong ones cost nothing. Answers that match the
+  written one are gathered under one button ("Mark the 12 that match right"); an answer typed while
+  the phone was offline is sent when it is back.
 - **Ways to play.** Starting a game asks how you want to play: individuals or teams, buzz in or
   "everyone answers" (every clue is all-play, good for big or remote groups), and full board or a
   quick game (first round, three rows, then the final: about 15 minutes).
@@ -138,10 +146,12 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
 - **Sound.** All original audio, synthesized with the Web Audio API (no copyrighted show music),
   plus a host soundboard.
 - **Board builder.** Inline grid editing with keyboard navigation and autosave, images (drag, drop,
-  or paste), video/audio/YouTube links, Daily Doubles, CSV/JSON import, JSON export, drag to
-  reorder, preview, version history, share links, and templates. Two people editing the same board
-  (or a typo fix made mid-game) never silently overwrite each other: the second save gets a
-  conflict prompt.
+  or paste), video/audio/YouTube links, Daily Doubles, JSON export, drag to reorder, undo, preview,
+  version history, share links, and templates. "Paste a board" reads spreadsheet rows or grids,
+  numbered lists, CSV and AI replies, and shows what it understood before anything changes. Work
+  survives a lost connection: it is kept in the browser and saved when the network is back. Two
+  people editing the same board (or a typo fix made mid-game) never silently overwrite each other:
+  changes to different clues are merged, and only the same clue changed twice asks which to keep.
 - **Try it without an account.** `/try` opens the builder with no sign-in. The draft is kept in
   the browser and moves into the account when the person signs in.
 - **Public gallery.** Owners can list a copyable board at `/gallery`, where anyone can search,
@@ -150,9 +160,11 @@ own copy (see [Quick start](#quick-start-docker)). A public instance runs at <ht
   a full editable draft from Claude. Drafts are rate limited per host and always need a human
   fact-check before game night.
 - **Season leaderboard.** Wins, podiums, totals and averages across finished games, by player or
-  team name, for the last 30/90/365 days or all time.
+  team name, for the last 30/90/365 days or all time. Share it as a public page if you want to; it
+  is off until you do.
 - **Dashboard.** Search, tags, folders, archive, trash and restore. Active games with resume, game
-  history, results with CSV export, and rematch.
+  history, results with CSV export, and rematch. *Same as last time* starts a game with the last
+  one's settings and teams, and a room with people waiting can be moved to any board.
 - **Accounts.** **Keycloak/OIDC** single sign-on and/or email + password + magic link. Co-host and
   scorekeeper invites. A super-admin page.
 

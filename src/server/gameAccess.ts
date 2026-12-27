@@ -38,7 +38,7 @@ export interface GameSummary {
   reactions?: Record<string, ReactionStat>;
 }
 
-export function gameSummary(game: Game): GameSummary {
+export function gameSummary(game: Pick<Game, "state">): GameSummary {
   const s = (game.state ?? {}) as Partial<GameSummary>;
   return {
     phase: s.phase ?? "lobby",

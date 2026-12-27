@@ -135,7 +135,7 @@ export function MiniPad({ view, mini, emit, now }: { view: GameView; mini: MiniV
         <button
           type="button"
           disabled={me.out}
-          className={`${tapButton} text-white ${me.out ? "bg-white/10" : round.go ? "bg-green-600" : "bg-red-700"}`}
+          className={`${tapButton} text-white ${me.out ? "bg-white/10" : round.go ? "bg-green-700" : "bg-red-700"}`}
           style={{ touchAction: "manipulation" }}
           onPointerDown={() => !me.out && void send({ n: 1 })}
         >

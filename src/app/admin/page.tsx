@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { AppNav } from "@/components/AppNav";
+import { LocalTime } from "@/components/LocalTime";
 import { ActionButton } from "@/components/dashboard/actions";
 import { prisma } from "@/server/db";
 import { requireUser } from "@/server/session";
@@ -72,7 +73,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       <div className="font-semibold">{u.name || "—"} {u.isAdmin && <span className="rounded bg-gold px-1.5 text-xs text-black">admin</span>}</div>
                       <div className="text-xs text-white/50">{u.email}</div>
                     </td>
-                    <td className="px-3 py-2 text-white/60">{u.createdAt.toLocaleDateString()}</td>
+                    <td className="px-3 py-2 text-white/60"><LocalTime at={u.createdAt} kind="short" /></td>
                     <td className="px-3 py-2 text-right">{u._count.boards ? <a href={`/admin/boards?user=${u.id}`} className="text-gold underline">{u._count.boards}</a> : 0}</td>
                     <td className="px-3 py-2 text-right">{u._count.games}</td>
                     <td className="px-3 py-2 text-right">{use ? `${bytes(use.size)} (${use.count})` : "—"}</td>

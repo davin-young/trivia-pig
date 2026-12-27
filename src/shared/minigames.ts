@@ -91,7 +91,7 @@ export interface MiniX {
   h?: number;
   walls?: number[];
   /** What only the viewer's own phone is told. */
-  mine?: { act?: string; target?: string; canDuck?: boolean; wrote?: boolean; voted?: boolean; own?: number; value?: number; side?: number; at?: number; finished?: boolean };
+  mine?: { act?: string; target?: string; canDuck?: boolean; wrote?: boolean; voted?: boolean; own?: number; pick?: number; value?: number; side?: number; at?: number; finished?: boolean };
 }
 
 /** What a phone sends in a lobby game. */

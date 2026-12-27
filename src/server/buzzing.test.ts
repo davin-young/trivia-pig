@@ -429,7 +429,7 @@ describe("a wrong answer", () => {
     const steps = game.history.log.length;
     const ruled = wrong(game);
     vi.advanceTimersByTime(20);
-    expect(game.undoLast()).toBe(true);
+    expect(game.undoLast()).toBe("Ann wrong");
     expect(await ruled).toBe(true);
     expect(bob.of("arm").at(-1)).toEqual(["arm", { c: game.state.clue!.id, at: null }]);
     vi.advanceTimersByTime(REOPEN_LEAD_MAX_MS);

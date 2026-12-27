@@ -15,6 +15,8 @@ export interface PairingRecord {
   userId: string;
   role: HostRole;
   expiresAt: Date;
+  /** When the grant made from it runs out, if not GRANT_TTL_MS after it is redeemed. */
+  grantUntil?: Date | null;
   usedAt: Date | null;
 }
 export interface GrantRecord {
@@ -40,11 +42,26 @@ export class PairingService {
     private now: () => number = Date.now,
   ) {}
 
-  async issue(gameId: string, userId: string, role: HostRole): Promise<{ token: string; expiresAt: Date }> {
+  async issue(gameId: string, userId: string, role: HostRole, grantUntil: Date | null = null): Promise<{ token: string; expiresAt: Date }> {
     const token = randomToken(24);
     const expiresAt = new Date(this.now() + PAIRING_TTL_MS);
-    await this.store.createPairing({ tokenHash: sha256(token), gameId, userId, role, expiresAt, usedAt: null });
+    await this.store.createPairing({ tokenHash: sha256(token), gameId, userId, role, expiresAt, grantUntil, usedAt: null });
     return { token, expiresAt };
+  }
+
+  /** A grant made directly, for a paired device that has just started the next game itself. */
+  async grant(gameId: string, userId: string, role: HostRole, expiresAt: Date): Promise<string> {
+    const grantToken = randomToken();
+    await this.store.createGrant({ tokenHash: sha256(grantToken), gameId, userId, role, expiresAt });
+    return grantToken;
+  }
+
+  /** What an unused token would open. Looking does not use it up: chat apps fetch links to draw a preview. */
+  async peek(token: string): Promise<{ gameId: string; role: HostRole } | null> {
+    if (!token || token.length > 100) return null;
+    const rec = await this.store.findPairing(sha256(token));
+    if (!rec || rec.usedAt || rec.expiresAt.getTime() < this.now()) return null;
+    return { gameId: rec.gameId, role: rec.role };
   }
 
   /** Exchange a pairing token for a long-lived (per game) grant token. */
@@ -54,9 +71,8 @@ export class PairingService {
     const rec = await this.store.findPairing(hash);
     if (!rec || rec.usedAt || rec.expiresAt.getTime() < this.now()) return null;
     if (!(await this.store.markPairingUsed(hash, new Date(this.now())))) return null;
-    const grantToken = randomToken();
-    const expiresAt = new Date(this.now() + GRANT_TTL_MS);
-    await this.store.createGrant({ tokenHash: sha256(grantToken), gameId: rec.gameId, userId: rec.userId, role: rec.role, expiresAt });
+    const expiresAt = rec.grantUntil ?? new Date(this.now() + GRANT_TTL_MS);
+    const grantToken = await this.grant(rec.gameId, rec.userId, rec.role, expiresAt);
     return { grantToken, gameId: rec.gameId, role: rec.role, expiresAt };
   }
 

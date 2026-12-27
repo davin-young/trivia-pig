@@ -109,7 +109,8 @@ async function main() {
   assert(after.scores[alice] === 100, "Alice scored 100");
 
   // undo any step
-  const seq = (await host.until((v) => !!v.host?.history.find((h) => h.label.startsWith("Marked correct")), "history")).host!.history.find((h) => h.label.startsWith("Marked correct"))!.seq;
+  const ruling = (v: GameView) => v.host?.history.find((h) => /: Alice right, \+\$100$/.test(h.label));
+  const seq = ruling(await host.until((v) => !!ruling(v), "history"))!.seq;
   await host.emit("host:undo", { seq, undone: true });
   await display.until((v) => v.scores[alice] === 0, "undo removes points");
   await host.emit("host:undo", { seq, undone: false });

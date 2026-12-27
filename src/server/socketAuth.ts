@@ -17,7 +17,7 @@ export interface SocketAuthDeps {
   findGameByWatchToken(token: string): Promise<GameRef | null>;
   userIdFromSession(token: string): Promise<string | null>;
   hostRoleFor(userId: string, ownerId: string): Promise<HostRole | null>;
-  verifyGrant(token: string, gameId: string): Promise<{ userId: string; role: HostRole } | null>;
+  verifyGrant(token: string, gameId: string): Promise<{ userId: string; role: HostRole; expiresAt?: Date } | null>;
   playerIdForToken(gameId: string, tokenHash: string): Promise<string | null>;
   /** The game's "spectators" setting: may people follow along through the watch link? */
   spectatorsAllowed(gameId: string): Promise<boolean>;
@@ -25,10 +25,46 @@ export interface SocketAuthDeps {
 
 export type SocketIdentity =
   | { role: "display"; game: GameRef; spectator: boolean; viaWatch: boolean }
-  | { role: "host"; game: GameRef; userId: string; hostRole: HostRole }
+  | ({ role: "host"; game: GameRef } & HostIdentity)
   | { role: "player"; game: GameRef; playerId: string | null; viaWatch: boolean };
 
 export class SocketAuthError extends Error {}
+
+export interface HostIdentity {
+  userId: string;
+  hostRole: HostRole;
+  /** Set when a pairing grant (a scanned code) let them in, not a sign-in: when that grant runs out. */
+  grantUntil?: Date;
+}
+
+export interface HostCredentials {
+  /** The signed-in user, if there is one. */
+  userId: string | null;
+  /** The game's own pairing cookie (grantCookieName), if the device has one. */
+  grant: string | null | undefined;
+}
+
+/**
+ * Who this device is for this game: by its sign-in, else by a pairing grant made for this very
+ * game. The one place that decides it, for sockets and for the routes a paired device may use.
+ */
+export async function hostIdentity(game: GameRef, creds: HostCredentials, deps: Pick<SocketAuthDeps, "hostRoleFor" | "verifyGrant">): Promise<HostIdentity | null> {
+  if (creds.userId) {
+    const hostRole = await deps.hostRoleFor(creds.userId, game.ownerId);
+    if (hostRole) return { userId: creds.userId, hostRole };
+  }
+  if (!creds.grant) return null;
+  const g = await deps.verifyGrant(creds.grant, game.id);
+  if (!g) return null;
+  // A grant outlives the membership it was made from, so check that again every time.
+  const hostRole = capGrantRole(g.role, await deps.hostRoleFor(g.userId, game.ownerId));
+  return hostRole ? { userId: g.userId, hostRole, grantUntil: g.expiresAt } : null;
+}
+
+/** May this device start the next game? Hosts and co-hosts, signed in or paired; never a scorekeeper. */
+export function mayStartNext(who: HostIdentity | null): who is HostIdentity {
+  return who?.hostRole === "HOST" || who?.hostRole === "COHOST";
+}
 
 /**
  * Decide who a connecting socket is. Host identity comes ONLY from the
@@ -60,19 +96,8 @@ export async function authorizeSocket(rawAuth: unknown, cookieHeader: string | u
 
   const cookies = parseCookies(cookieHeader);
   const session = cookies[SESSION_COOKIE];
-  if (session) {
-    const userId = await deps.userIdFromSession(session);
-    if (userId) {
-      const hostRole = await deps.hostRoleFor(userId, game.ownerId);
-      if (hostRole) return { role: "host", game, userId, hostRole };
-    }
-  }
-  const grant = cookies[grantCookieName(game.code)];
-  if (grant) {
-    const g = await deps.verifyGrant(grant, game.id);
-    // A grant outlives the membership it was made from, so check that again on every connect.
-    const hostRole = g && capGrantRole(g.role, await deps.hostRoleFor(g.userId, game.ownerId));
-    if (g && hostRole) return { role: "host", game, userId: g.userId, hostRole };
-  }
+  const userId = session ? await deps.userIdFromSession(session) : null;
+  const who = await hostIdentity(game, { userId, grant: cookies[grantCookieName(game.code)] }, deps);
+  if (who) return { role: "host", game, ...who };
   throw new SocketAuthError("Not authorized to host this game");
 }

@@ -1,13 +1,19 @@
 import Link from "next/link";
 import type { Prisma } from "@prisma/client";
 import { AppNav } from "@/components/AppNav";
+import { LocalTime } from "@/components/LocalTime";
 import { ActionButton, AiDraftButton, NewBoardButton, StartGameButton } from "@/components/dashboard/actions";
+import { BoardFilters } from "@/components/dashboard/BoardFilters";
+import { EndAllButton } from "@/components/dashboard/EndAllButton";
+import { MoreMenu } from "@/components/dashboard/MoreMenu";
 import { prisma } from "@/server/db";
 import { requireUser } from "@/server/session";
 import { visibleOwnerIds } from "@/server/access";
 import { boardSummary } from "@/server/boards";
 import { boardProblems } from "@/shared/boardCheck";
 import { gameSummary } from "@/server/gameAccess";
+import { isRecent, SOMEBODY_JOINED } from "@/server/openGames";
+import { lastPlayedByBoard, type LastPlayed } from "@/server/played";
 
 export const metadata = { title: "Dashboard" };
 export const dynamic = "force-dynamic";
@@ -18,7 +24,18 @@ const SORTS: Record<string, Prisma.BoardOrderByWithRelationInput> = {
   updated: { updatedAt: "desc" },
   created: { createdAt: "desc" },
   title: { title: "asc" },
+  // Sorted below, once the games are known: never played first, then the longest ago.
+  stale: { updatedAt: "desc" },
 };
+const SORT_LABELS = [
+  { id: "updated", label: "Recently edited" },
+  { id: "created", label: "Newest" },
+  { id: "title", label: "Title A–Z" },
+  { id: "stale", label: "Not played lately" },
+];
+const OPEN_GAME = { id: true, code: true, ownerId: true, status: true, boardTitle: true, state: true, createdAt: true, updatedAt: true, owner: { select: { name: true } } } satisfies Prisma.GameSelect;
+/** Fewer boards than this fit on a screen: no need for search and filters. */
+const FILTERS_FROM = 6;
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<Search> }) {
   const user = await requireUser("/dashboard");
@@ -30,8 +47,10 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const visible = await visibleOwnerIds(user.id);
   const boardOwners = visible.filter((o) => o.role !== "SCOREKEEPER").map((o) => o.ownerId);
   const gameOwners = visible.map((o) => o.ownerId);
+  // Scorekeepers can open a game and keep score, but not end it or start a rematch.
+  const canHost = (ownerId: string) => boardOwners.includes(ownerId);
 
-  const [boards, facets, games, rematchGame, gamesEver] = await Promise.all([
+  const [boards, facets, openGames, rematchGame, everJoined, lastPlayed] = await Promise.all([
     prisma.board.findMany({
       where: {
         ownerId: { in: boardOwners },
@@ -58,15 +77,23 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       where: { ownerId: { in: gameOwners }, status: { in: ["LOBBY", "ACTIVE"] } },
       orderBy: { updatedAt: "desc" },
       take: 50,
+      // Not the whole row: setup and actions hold the board and every step of the game.
+      select: OPEN_GAME,
     }),
     sp.rematch ? prisma.game.findUnique({ where: { id: sp.rematch }, select: { id: true, boardTitle: true, ownerId: true } }) : null,
-    prisma.game.count({ where: { ownerId: { in: gameOwners } } }),
+    // Somebody joined a game once: from then on the first-game guide is no longer needed.
+    prisma.game.findFirst({ where: { ownerId: { in: gameOwners }, ...SOMEBODY_JOINED }, select: { id: true } }),
+    lastPlayedByBoard(boardOwners),
   ]);
 
   const tags = [...new Set(facets.flatMap((b) => b.tags))].sort();
   const folders = [...new Set(facets.map((b) => b.folder).filter(Boolean))].sort();
-  const rematch = rematchGame && gameOwners.includes(rematchGame.ownerId) ? rematchGame : null;
+  const rematch = rematchGame && canHost(rematchGame.ownerId) ? rematchGame : null;
   const list = boards.map(boardSummary);
+  if (sort === "stale") list.sort((a, b) => (lastPlayed.get(a.id)?.at.getTime() ?? 0) - (lastPlayed.get(b.id)?.at.getTime() ?? 0));
+  const filtering = !!(q || sp.tag || sp.folder);
+  const games = openGames.filter((g) => isRecent(g));
+  const older = openGames.filter((g) => !isRecent(g));
   const problems = new Map(tab === "ACTIVE" ? boards.map((b) => [b.id, boardProblems(b.content)]) : []);
 
   const href = (patch: Partial<Search>) => {
@@ -85,14 +112,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <span className="text-2xl">🔁</span>
             <div className="flex-1">
               <div className="font-semibold">Pick a board for the rematch</div>
-              <div className="text-sm text-white/60">Same players as “{rematch.boardTitle}”, fresh scores. Phones move over automatically.</div>
+              <div className="text-sm text-white/60">The next game after “{rematch.boardTitle}”, with fresh scores. You choose next who comes along: everyone who played, or just the teams.</div>
             </div>
             <Link href={href({ rematch: undefined })} className="btn-ghost !py-1.5 text-sm">Cancel</Link>
           </div>
         )}
 
         {/* Shown until the first game: the whole flow in three lines. */}
-        {gamesEver === 0 && tab === "ACTIVE" && !rematch && (
+        {!everJoined && tab === "ACTIVE" && !rematch && (
           <section aria-labelledby="first-game" className="rounded-2xl border border-gold/40 bg-gold/10 p-4 sm:p-5">
             <h2 id="first-game" className="text-lg font-bold">Your first game takes about a minute</h2>
             <ol className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
@@ -106,31 +133,35 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           </section>
         )}
 
-        {games.length > 0 && (
-          <section>
-            <h2 className="mb-2 text-lg font-bold">Live games</h2>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {games.map((g) => {
-                const sum = gameSummary(g);
-                return (
-                  <div key={g.id} className="card flex flex-col gap-2 !p-3">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="money text-2xl tracking-widest">{g.code}</span>
-                      <span className={`rounded px-2 text-xs ${g.status === "LOBBY" ? "bg-white/10" : "bg-green-600"}`}>{g.status === "LOBBY" ? "lobby" : "playing"}</span>
+        {openGames.length > 0 && (
+          <section className="flex flex-col gap-3">
+            <h2 className="text-lg font-bold">Live games</h2>
+            {games.length > 0 && (
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {games.map((g) => (
+                  <LiveGameCard key={g.id} game={g} ownerName={g.ownerId === user.id ? null : g.owner.name || "Another host"} canHost={canHost(g.ownerId)} />
+                ))}
+              </div>
+            )}
+            {older.length > 0 && (
+              <details className="flex flex-col gap-2">
+                <summary className="cursor-pointer py-2 text-sm text-white/70 hover:text-white">
+                  {older.length} older game{older.length === 1 ? "" : "s"}, not touched for a day
+                </summary>
+                <div className="mt-1 flex flex-col gap-2">
+                  {older.some((g) => canHost(g.ownerId)) && (
+                    <div className="flex items-center gap-2">
+                      <EndAllButton gameIds={older.filter((g) => canHost(g.ownerId)).map((g) => g.id)} />
                     </div>
-                    <div className="truncate font-semibold">{g.boardTitle}</div>
-                    <div className="text-xs text-white/50">
-                      {sum.players.length} player{sum.players.length === 1 ? "" : "s"} · started {g.createdAt.toLocaleString()}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <Link className="btn-primary !px-3 !py-1.5 text-sm" href={`/host/${g.code}`}>Resume</Link>
-                      <a className="btn-ghost !px-3 !py-1.5 text-sm" href={`/display/${g.code}`} target="_blank" rel="noreferrer">Display ↗</a>
-                      <ActionButton url={`/api/games/${g.id}/end`} confirmText={`End game ${g.code}?`}>End</ActionButton>
-                    </div>
+                  )}
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {older.map((g) => (
+                      <LiveGameCard key={g.id} game={g} ownerName={g.ownerId === user.id ? null : g.owner.name || "Another host"} canHost={canHost(g.ownerId)} />
+                    ))}
                   </div>
-                );
-              })}
-            </div>
+                </div>
+              </details>
+            )}
           </section>
         )}
 
@@ -160,30 +191,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             </div>
           </div>
 
-          <form method="get" action="/dashboard" className="flex flex-wrap gap-2">
-            {sp.tab && <input type="hidden" name="tab" value={sp.tab} />}
-            {sp.rematch && <input type="hidden" name="rematch" value={sp.rematch} />}
-            <input className="input !w-auto flex-1" name="q" defaultValue={q} placeholder="Search boards, tags, folders…" />
-            <select name="sort" defaultValue={sort} className="input !w-auto">
-              <option value="updated">Recently edited</option>
-              <option value="created">Newest</option>
-              <option value="title">Title A–Z</option>
-            </select>
-            <select name="folder" defaultValue={sp.folder ?? ""} className="input !w-auto">
-              <option value="">All folders</option>
-              <option value="-">No folder</option>
-              {folders.map((f) => (
-                <option key={f} value={f}>📁 {f}</option>
-              ))}
-            </select>
-            <select name="tag" defaultValue={sp.tag ?? ""} className="input !w-auto">
-              <option value="">All tags</option>
-              {tags.map((t) => (
-                <option key={t} value={t}>#{t}</option>
-              ))}
-            </select>
-            <button className="btn-ghost">Filter</button>
-          </form>
+          {(filtering || list.length >= FILTERS_FROM) && (
+            <BoardFilters values={{ q, sort, folder: sp.folder ?? "", tag: sp.tag ?? "" }} sorts={SORT_LABELS} folders={folders} tags={tags} keep={{ tab: sp.tab, rematch: rematch?.id }} />
+          )}
 
           {tab === "TRASHED" && list.length > 0 && <p className="text-sm text-white/50">Boards in the trash can be restored. “Delete forever” can&apos;t be undone.</p>}
 
@@ -200,9 +210,10 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                         <Link href={`/boards/${b.id}/edit`} className="block truncate text-lg font-semibold hover:text-gold">{b.title}</Link>
                       )}
                       <div className="text-xs text-white/50">
-                        {b.rounds.join(" + ")}{b.hasFinal ? " + Final" : ""} · edited {b.updatedAt.toLocaleDateString()}
+                        {b.rounds.join(" + ")}{b.hasFinal ? " + Final" : ""} · edited <LocalTime at={b.updatedAt} kind="short" />
                         {!mine && b.ownerName ? ` · ${b.ownerName}’s board` : ""}
                       </div>
+                      {tab !== "TRASHED" && <PlayedLine played={lastPlayed.get(b.id)} />}
                     </div>
                   </div>
                   {b.description && <p className="line-clamp-2 text-sm text-white/60">{b.description}</p>}
@@ -214,16 +225,18 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                       ))}
                     </div>
                   )}
-                  <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
+                  <div className="relative mt-auto flex flex-wrap gap-1 pt-1 sm:gap-1.5 [&>*]:max-sm:min-h-11">
                     {tab === "ACTIVE" && (
                       <>
                         <StartGameButton boardId={b.id} problems={problems.get(b.id)} rematchOf={rematch?.id} label={rematch ? "🔁 Rematch with this" : "▶ Start game"} />
                         <Link className="btn-ghost !px-3 !py-1.5 text-sm" href={`/boards/${b.id}/edit`}>Edit</Link>
                         <Link className="btn-ghost !px-3 !py-1.5 text-sm" href={`/boards/${b.id}/practice`} title="Play this board alone against the clock">Practice</Link>
-                        <ActionButton url={`/api/boards/${b.id}/duplicate`}>Duplicate</ActionButton>
-                        <a className="btn-ghost !px-3 !py-1.5 text-sm" href={`/api/boards/${b.id}/export`}>Export</a>
-                        <ActionButton url={`/api/boards/${b.id}`} method="PATCH" body={{ action: "archive" }}>Archive</ActionButton>
-                        <ActionButton url={`/api/boards/${b.id}`} method="PATCH" body={{ action: "trash" }} confirmText={`Move “${b.title}” to the trash?`}>Trash</ActionButton>
+                        <MoreMenu label={`More for ${b.title}`}>
+                          <ActionButton url={`/api/boards/${b.id}/duplicate`}>Duplicate</ActionButton>
+                          <a className="btn-ghost !px-3 !py-1.5 text-sm" href={`/api/boards/${b.id}/export`}>Export</a>
+                          <ActionButton url={`/api/boards/${b.id}`} method="PATCH" body={{ action: "archive" }}>Archive</ActionButton>
+                          <ActionButton url={`/api/boards/${b.id}`} method="PATCH" body={{ action: "trash" }} confirmText={`Move “${b.title}” to the trash?`}>Trash</ActionButton>
+                        </MoreMenu>
                       </>
                     )}
                     {tab === "ARCHIVED" && (
@@ -255,7 +268,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           </div>
           {!list.length && (
             <div className="card flex flex-col items-center gap-3 text-center text-white/60">
-              {q || sp.tag || sp.folder ? (
+              {filtering ? (
                 <>
                   <span>No boards match those filters.</span>
                   <Link href="/dashboard" className="btn-ghost !py-1.5 text-sm">Clear filters</Link>
@@ -278,5 +291,45 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         </section>
       </main>
     </>
+  );
+}
+
+/** One running game: open it, show it on a screen, or end it. */
+function LiveGameCard({ game: g, ownerName, canHost }: { game: Prisma.GameGetPayload<{ select: typeof OPEN_GAME }>; ownerName: string | null; canHost: boolean }) {
+  const joined = gameSummary(g).players.length;
+  // Nothing is lost by ending a lobby nobody is in, so that takes one tap.
+  const nobody = g.status === "LOBBY" && joined === 0;
+  return (
+    <div className="card flex flex-col gap-2 !p-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="money text-2xl tracking-widest">{g.code}</span>
+        <span className={`rounded px-2 text-xs ${g.status === "LOBBY" ? "bg-white/10" : "bg-green-700"}`}>{g.status === "LOBBY" ? "lobby" : "playing"}</span>
+      </div>
+      <div className="truncate font-semibold">{g.boardTitle}</div>
+      <div className="text-xs text-white/50">
+        {joined} player{joined === 1 ? "" : "s"} · started <LocalTime at={g.createdAt} />
+        {ownerName && ` · ${ownerName}’s game`}
+      </div>
+      <div className="flex flex-wrap gap-1.5 [&>*]:max-sm:min-h-11">
+        <Link className="btn-primary !px-3 !py-1.5 text-sm" href={`/host/${g.code}`}>{canHost ? "Resume" : "Keep score"}</Link>
+        <a className="btn-ghost !px-3 !py-1.5 text-sm" href={`/display/${g.code}`} target="_blank" rel="noreferrer">Display ↗</a>
+        {canHost && <ActionButton url={`/api/games/${g.id}/end`} confirmText={nobody ? undefined : `End game ${g.code}?`}>End</ActionButton>}
+      </div>
+    </div>
+  );
+}
+
+/** "Have we done this one?" */
+function PlayedLine({ played }: { played?: LastPlayed }) {
+  return (
+    <div className="text-xs text-white/50">
+      {played ? (
+        <>
+          Played {played.times === 1 ? "once" : `${played.times}×`}, last <LocalTime at={played.at} kind="short" />
+        </>
+      ) : (
+        "Not played yet"
+      )}
+    </div>
   );
 }

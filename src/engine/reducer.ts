@@ -1,11 +1,15 @@
 import { findClue, isPlayable } from "@/shared/board";
 import type { BoardContent } from "@/shared/board";
+import type { Drawing } from "@/shared/strokes";
+import { BREAK_TIMER } from "@/shared/lists";
 import {
   DEFAULT_SETTINGS,
   PRACTICE_CLUE_ID,
   HARD_MAX_AUDIENCE,
   HARD_MAX_PLAYERS,
   type ActiveClue,
+  type FinalState,
+  type GameAction,
   type GameState,
   type LogEntry,
   type ScoreEvent,
@@ -14,6 +18,7 @@ import {
   type Vote,
 } from "./types";
 import { readingTimeMs } from "./reading";
+import { pickDailyDoubles } from "@/shared/dailyDoubles";
 
 // Kept importable from here; it lives in reading.ts so the big screen can use it without the engine.
 export { readingTimeMs };
@@ -196,6 +201,14 @@ function closeClue(s: GameState) {
   s.phase = practice ? "lobby" : "board";
 }
 
+/** A break is over: its countdown goes with it. */
+function clearBreakTimer(s: GameState) {
+  if (s.timer?.label === BREAK_TIMER) s.timer = null;
+}
+
+/** Auto-host: an announcement younger than this is not cleared by the next clue. */
+const AUTO_ANNOUNCE_MS = 12_000;
+
 /** Seconds the other players get to vote, on top of the answer timer. */
 export const VOTE_MS = 10_000;
 
@@ -225,6 +238,15 @@ export function voteOutcome(v: Vote): boolean | null {
 /** Contestants who could still buzz on this clue. */
 function canStillBuzz(s: GameState, c: ActiveClue): string[] {
   return contestantIds(s).filter((id) => s.settings.allowRebuzz || !c.attempted.includes(id));
+}
+
+/** Keep a written answer. A `whole` one also takes away what it leaves out: the player erased it. */
+function writeAnswer(s: GameState, to: Pick<FinalState, "answers" | "typed" | "writers">, contestant: string, a: { playerId: string; drawing: Drawing | null; typed?: string; whole?: boolean }) {
+  if (a.drawing) to.answers[contestant] = a.drawing;
+  else if (a.whole) delete to.answers[contestant];
+  if (a.whole && !a.typed) delete to.typed[contestant];
+  else if (a.typed !== undefined) to.typed[contestant] = a.typed;
+  if (s.settings.mode === "team") (to.writers ??= {})[contestant] = a.playerId;
 }
 
 function mergeSettings(cur: Settings, patch: Partial<Settings>): Settings {
@@ -259,11 +281,15 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         if ((a.signature || a.avatar) && s.settings.familyMode) existing.signatureHidden = true;
         return true;
       }
-      if (s.bannedNames.includes(normName(a.name))) return false;
+      // Banned in the game before: the seat comes along only so that the ban does (its phone's
+      // token still finds it, and the host can let them back in).
+      const stillBanned = !!a.carried?.banned;
+      if (stillBanned && !s.bannedNames.includes(normName(a.name))) s.bannedNames.push(normName(a.name));
+      if (!a.carried && s.bannedNames.includes(normName(a.name))) return false;
       if (a.audience) {
         // The audience can always get in, even when the room is locked or full.
-        if (!s.settings.audience) return false;
-        if (audienceMembers(s).length >= (s.settings.maxAudience || HARD_MAX_AUDIENCE)) return false;
+        if (!a.carried && !s.settings.audience) return false;
+        if (!a.carried && audienceMembers(s).length >= (s.settings.maxAudience || HARD_MAX_AUDIENCE)) return false;
         s.players[a.playerId] = {
           id: a.playerId,
           name: a.name,
@@ -272,34 +298,42 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
           teamId: null,
           joinedAt: at,
           index: s.playerOrder.length,
-          removed: false,
-          banned: false,
+          removed: stillBanned,
+          banned: stillBanned,
           audience: true,
         };
         s.playerOrder.push(a.playerId);
         return true;
       }
-      if (s.lobbyLocked) return false;
-      if (!beforeStart(s) && !s.settings.allowLateJoin) return false;
-      if (activePlayers(s).length >= (s.settings.maxPlayers || HARD_MAX_PLAYERS)) return false;
+      if (!a.carried) {
+        if (s.lobbyLocked) return false;
+        if (!beforeStart(s) && !s.settings.allowLateJoin) return false;
+        if (activePlayers(s).length >= (s.settings.maxPlayers || HARD_MAX_PLAYERS)) return false;
+      }
       const teamId = a.teamId && s.teams.some((t) => t.id === a.teamId) ? a.teamId : null;
       s.players[a.playerId] = {
         id: a.playerId,
         name: a.name,
         signature: a.signature,
         // Family mode: nothing hand-drawn reaches the big screen until the host has seen it.
-        signatureHidden: s.settings.familyMode && !a.bot && (!!a.signature || !!a.avatar),
+        signatureHidden: a.carried ? a.carried.hidden : s.settings.familyMode && !a.bot && (!!a.signature || !!a.avatar),
         avatar: a.avatar ?? null,
         teamId,
         joinedAt: at,
         index: s.playerOrder.length,
-        removed: false,
-        banned: false,
+        removed: stillBanned,
+        banned: stillBanned,
         ...(a.bot ? { bot: true } : {}),
       };
       s.playerOrder.push(a.playerId);
+      // Someone who was watching and now plays: their audience seat goes with the move.
+      const watched = a.from ? own(s.players, a.from) : undefined;
+      if (watched?.audience) {
+        watched.removed = true;
+        delete s.audiencePicks[watched.id];
+      }
       if (own(s.scores, a.playerId) === undefined) s.scores[a.playerId] = 0;
-      fx.push({ cue: "join", playerId: a.playerId });
+      if (!stillBanned) fx.push({ cue: "join", playerId: a.playerId });
       return true;
     }
     case "player/signature": {
@@ -388,6 +422,10 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!contestant || !f.eligible.includes(contestant)) return false;
       if (!Number.isInteger(a.amount) || a.amount < 0 || a.amount > maxFinalWager(s, contestant)) return false;
       f.wagers[contestant] = a.amount;
+      if (s.settings.mode === "team") {
+        if (a.type === "player/finalWager") (f.wagerers ??= {})[contestant] = a.playerId;
+        else if (f.wagerers) delete f.wagerers[contestant];
+      }
       return true;
     }
     case "player/finalAnswer": {
@@ -398,8 +436,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (f.stage === "writing" && f.endsAt !== null && at > f.endsAt + 1500) return false;
       const contestant = contestantOf(s, a.playerId);
       if (!contestant || !f.eligible.includes(contestant)) return false;
-      if (a.drawing) f.answers[contestant] = a.drawing;
-      if (a.typed !== undefined) f.typed[contestant] = a.typed;
+      writeAnswer(s, f, contestant, a);
       return true;
     }
 
@@ -409,8 +446,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (at > ap.endsAt + 1500) return false;
       const contestant = contestantOf(s, a.playerId);
       if (!contestant) return false;
-      if (a.drawing) ap.answers[contestant] = a.drawing;
-      if (a.typed !== undefined) ap.typed[contestant] = a.typed;
+      writeAnswer(s, ap, contestant, a);
       return true;
     }
 
@@ -491,7 +527,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
     }
     case "team/create": {
       if (UNSAFE_IDS.has(a.teamId) || s.teams.some((t) => t.id === a.teamId)) return false;
-      if (s.settings.maxTeams > 0 && s.teams.length >= s.settings.maxTeams) return false;
+      if (!a.carried && s.settings.maxTeams > 0 && s.teams.length >= s.settings.maxTeams) return false;
       s.teams.push({ id: a.teamId, name: a.name, color: a.color });
       if (own(s.scores, a.teamId) === undefined) s.scores[a.teamId] = 0;
       return true;
@@ -598,6 +634,9 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       s.used[a.clueId] = true;
       s.phase = "clue";
       s.timer = null;
+      // The room has seen an announcement by the time the next clue comes up. When the game runs
+      // itself that can be a moment later, so there a new one stays for one clue more.
+      if (s.announcement && !(s.settings.autoHost && at - s.announcement.at < AUTO_ANNOUNCE_MS)) s.announcement = null;
       if ((a.allPlay || s.settings.everyoneAnswers) && !isDD) {
         const endsAt = at + scaled(s, s.settings.allPlayTimerSec * 1000);
         clue.allPlay = { stage: "writing", endsAt, answers: {}, typed: {}, judged: {} };
@@ -645,6 +684,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       // Right answers earn the clue value; wrong answers cost nothing on an all-play.
       if (a.correct) addScore(s, entry, a.contestantId, c.value, "correct", c.id);
       else if (prev === true) addScore(s, entry, a.contestantId, -c.value, "adjust", c.id);
+      if (!a.correct) (s.allPlayWrong ??= {})[entry.seq] = a.contestantId;
       ap.judged[a.contestantId] = a.correct;
       fx.push({ cue: a.correct ? "correct" : "incorrect" });
       return true;
@@ -671,6 +711,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         addScore(s, entry, contestantId, a.correct ? wager : -wager, a.correct ? "dd-correct" : "dd-incorrect", c.id);
         s.vote = null;
         c.stage = "revealed";
+        c.result = { contestantId, correct: a.correct, points: wager };
         s.controlId = contestantId;
         s.timer = null;
         fx.push({ cue: a.correct ? "correct" : "incorrect" });
@@ -685,6 +726,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (a.correct) {
         addScore(s, entry, contestant, c.value, "correct", c.id);
         c.stage = "revealed";
+        c.result = { contestantId: contestant, correct: true, points: c.value };
         c.answering = null;
         s.controlId = contestant;
         s.timer = null;
@@ -697,6 +739,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         // Voters have seen the answer, so with vote judging a wrong answer ends the clue.
         if (voted) {
           c.stage = "revealed";
+          c.result = { contestantId: contestant, correct: false, points: c.value };
           s.timer = null;
           fx.push({ cue: "reveal" });
           return true;
@@ -792,11 +835,16 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       return true;
     }
 
+    case "ruling/fix":
+      return fixRuling(s, a, at);
+
     // ---------------------------------------------------------- presentation
     case "game/pause":
       s.paused = a.paused;
       return true;
     case "screen/set":
+      // "Be right back" shows the break countdown too; taking it down ends that countdown.
+      if (s.screen === "brb" && a.screen === "none" && !s.onBreak) clearBreakTimer(s);
       s.screen = a.screen;
       return true;
     case "announce":
@@ -917,6 +965,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       // Only between clues: a clue, the Final and the winner screen are never interrupted.
       if (a.on && s.phase !== "board") return false;
       s.onBreak = a.on;
+      if (!a.on) clearBreakTimer(s);
       return true;
     }
     case "game/end": {
@@ -936,6 +985,35 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       return true;
   }
   return false;
+}
+
+/**
+ * Change an earlier ruling where it stands: the score event of that step gets its new points and
+ * its new right or wrong, so the streaks, the awards and the results all agree with the score.
+ */
+function fixRuling(s: GameState, a: Extract<GameAction, { type: "ruling/fix" }>, at: number): boolean {
+  if (!Number.isInteger(a.amount) || a.amount < 0) return false;
+  // A Final ruling is right or wrong: there is always a wager on it.
+  if (a.kind === "final" && a.to === "none") return false;
+  const free = a.to === "none" || (a.to === "wrong" && a.kind === "allplay");
+  const delta = free ? 0 : a.to === "right" ? a.amount : -a.amount;
+  const word = a.to === "right" ? "correct" : "incorrect";
+  const kind: ScoreEvent["kind"] = free ? "adjust" : a.kind === "dd" ? `dd-${word}` : a.kind === "final" ? `final-${word}` : word;
+  let e = s.scoreEvents.find((x) => x.seq === a.seq);
+  if (!e) {
+    // Only a wrong all-play answer has no event. Anything else missing was undone: nothing to change.
+    if (free || a.kind !== "allplay" || !a.clueId || s.allPlayWrong?.[a.seq] !== a.contestantId) return false;
+    e = { seq: a.seq, contestantId: a.contestantId, delta: 0, clueId: a.clueId, round: findClue(s.board, a.clueId)?.round ?? null, kind: "adjust", at };
+    const later = s.scoreEvents.findIndex((x) => x.seq > a.seq);
+    s.scoreEvents.splice(later < 0 ? s.scoreEvents.length : later, 0, e);
+  }
+  if (e.contestantId !== a.contestantId || (e.delta === delta && e.kind === kind)) return false;
+  s.scores[a.contestantId] = scoreOf(s, a.contestantId) + delta - e.delta;
+  e.delta = delta;
+  e.kind = kind;
+  const r = a.kind === "final" && s.final ? own(s.final.revealed, a.contestantId) : undefined;
+  if (r) r.judged = a.to === "right";
+  return true;
 }
 
 function startFinal(s: GameState, fx: Cue[]): boolean {
@@ -987,30 +1065,7 @@ export function resolveDailyDoubles(board: BoardContent, settings: Settings, ran
       return;
     }
     const count = round.kind === "double" ? settings.dailyDoublesDouble : settings.dailyDoublesSingle;
-    // Weight lower rows higher (like the show) and avoid two in one category.
-    const candidates = round.categories.flatMap((c, ci) =>
-      c.clues.map((q, row) => ({ id: q.id, ci, w: isPlayable(q) ? 1 + row : 0 })),
-    );
-    const picked: string[] = [];
-    const usedCats = new Set<number>();
-    for (let i = 0; i < count; i++) {
-      let pool = candidates.filter((c) => c.w > 0 && !picked.includes(c.id) && !usedCats.has(c.ci));
-      if (!pool.length) pool = candidates.filter((c) => c.w > 0 && !picked.includes(c.id));
-      if (!pool.length) break;
-      const total = pool.reduce((n, c) => n + c.w, 0);
-      let x = rand() * total;
-      let choice = pool[pool.length - 1];
-      for (const c of pool) {
-        x -= c.w;
-        if (x <= 0) {
-          choice = c;
-          break;
-        }
-      }
-      picked.push(choice.id);
-      usedCats.add(choice.ci);
-    }
-    out[r] = picked;
+    out[r] = pickDailyDoubles(round, count, rand);
   });
   return out;
 }

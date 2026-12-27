@@ -23,7 +23,7 @@ export function ClaimDraft() {
       const res = await fetch("/api/boards", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: draft.title, content: draft.content, tags: draft.tags }),
+        body: JSON.stringify({ title: draft.title, description: draft.description, content: draft.content, tags: draft.tags }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.id) {

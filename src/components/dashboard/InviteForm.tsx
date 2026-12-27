@@ -43,7 +43,7 @@ export function InviteForm() {
             <code className="min-w-0 flex-1 break-all text-xs text-white/70">{result.url}</code>
             <CopyButton text={result.url} />
           </div>
-          <div className="text-xs text-white/40">The link works once and expires in 7 days. They&apos;ll need to sign in (or create an account) to accept.</div>
+          <div className="text-xs text-white/55">The link works once and expires in 7 days. They&apos;ll need to sign in (or create an account) to accept.</div>
         </div>
       )}
     </div>

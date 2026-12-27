@@ -2,8 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { BoardContent, Category, Round } from "@/shared/board";
-import { roundFromBulkPaste } from "@/shared/importBoard";
+import type { BoardContent, Category } from "@/shared/board";
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   useEffect(() => {
@@ -12,7 +11,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 grid grid-cols-[minmax(0,1fr)] place-items-center bg-black/60 p-4 max-sm:p-2" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-label={title}
@@ -21,65 +20,13 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
       >
         <div className="mb-3 flex items-center justify-between gap-2">
           <h2 className="text-lg font-bold">{title}</h2>
-          <button className="btn-ghost !px-3 !py-1" onClick={onClose}>
+          <button className="btn-ghost !px-3 !py-1 pointer-coarse:min-h-11" onClick={onClose}>
             Close
           </button>
         </div>
         <div className="min-h-0 overflow-y-auto">{children}</div>
       </div>
     </div>
-  );
-}
-
-// ------------------------------------------------------------- bulk paste
-
-export function BulkPasteDialog({ round, onApply, onClose }: { round: Round; onApply: (r: Round) => void; onClose: () => void }) {
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  let preview: Round | null = null;
-  try {
-    preview = text.trim() ? roundFromBulkPaste(text, round) : null;
-  } catch {
-    preview = null;
-  }
-  return (
-    <Modal title={`Bulk paste into ${round.name}`} onClose={onClose} wide>
-      <p className="mb-2 text-sm text-white/60">
-        Paste rows from a spreadsheet (tab-separated) or CSV: <code>category, value, clue, answer</code> (optional 5th column: <code>dd</code> for a Daily Double). A header row is skipped. This replaces the current round.
-      </p>
-      <textarea
-        className="input min-h-56 font-mono text-sm"
-        autoFocus
-        placeholder={"Science\t100\tH2O is this\tWhat is water?\nScience\t200\t…\t…"}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-      />
-      {preview && (
-        <p className="mt-2 text-sm text-green-300">
-          {preview.categories.length} categor{preview.categories.length === 1 ? "y" : "ies"} × {preview.values.length} rows ({preview.values.map((v) => `$${v}`).join(", ")})
-        </p>
-      )}
-      {error && <p className="mt-2 text-sm text-red-300">{error}</p>}
-      <div className="mt-3 flex justify-end gap-2">
-        <button className="btn-ghost" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          className="btn-primary"
-          disabled={!text.trim()}
-          onClick={() => {
-            try {
-              onApply(roundFromBulkPaste(text, round));
-              onClose();
-            } catch (e) {
-              setError((e as Error).message);
-            }
-          }}
-        >
-          Replace round
-        </button>
-      </div>
-    </Modal>
   );
 }
 
@@ -203,7 +150,7 @@ export function ShareDialog({
             </span>
           </label>
         )}
-        <p className="text-xs text-white/40">Sharing a board shows its answers. Don&apos;t share a board you&apos;re about to play with the same people.</p>
+        <p className="text-xs text-white/55">Sharing a board shows its answers. Don&apos;t share a board you&apos;re about to play with the same people.</p>
         {error && <p className="text-sm text-red-300">{error}</p>}
       </div>
     </Modal>
@@ -274,7 +221,7 @@ export function VersionsDialog({ boardId, onClose, beforeRestore }: { boardId: s
           Save version now
         </button>
       </form>
-      <p className="mb-2 text-xs text-white/40">Versions are also saved automatically while you edit (at most every 10 minutes).</p>
+      <p className="mb-2 text-xs text-white/55">Versions are also saved automatically while you edit (at most every 10 minutes).</p>
       {error && <p className="text-sm text-red-300">{error}</p>}
       {!versions && <p className="text-white/50">Loading…</p>}
       {versions?.length === 0 && <p className="text-white/50">No versions yet.</p>}
@@ -326,6 +273,65 @@ function VersionSummary({ content }: { content: BoardContent }) {
 
 // ----------------------------------------------------------------- import
 
+interface ImportNotes {
+  id: string;
+  guessed: string[];
+  skipped: string[];
+  skippedCount: number;
+}
+const IMPORT_NOTES_KEY = "tp:import-notes";
+
+/** After an import: hand what was guessed or left out to the editor page that opens next. */
+export function rememberImportNotes(data: Partial<ImportNotes>) {
+  if (!data.id || (!data.guessed?.length && !data.skipped?.length)) return;
+  try {
+    sessionStorage.setItem(IMPORT_NOTES_KEY, JSON.stringify(data));
+  } catch {}
+}
+
+/** "This is how your file was read", once, on the first look at an imported board. */
+export function ImportNotice({ boardId }: { boardId: string }) {
+  const [notes, setNotes] = useState<ImportNotes | null>(null);
+  useEffect(() => {
+    try {
+      const n = JSON.parse(sessionStorage.getItem(IMPORT_NOTES_KEY) ?? "null") as ImportNotes | null;
+      if (n?.id === boardId) setNotes(n);
+    } catch {}
+  }, [boardId]);
+  if (!notes) return null;
+  return (
+    <div className="flex flex-wrap items-start gap-2 rounded-xl border border-amber-400/50 bg-amber-500/10 p-3 text-sm" role="status">
+      <div className="min-w-0 flex-1 basis-72">
+        <b>Check how your file was read.</b>
+        <ul className="mt-1 list-disc pl-5 text-white/85">
+          {notes.guessed.map((g) => (
+            <li key={g}>{g}</li>
+          ))}
+          {notes.skippedCount > 0 && (
+            <li>
+              {notes.skippedCount} piece{notes.skippedCount === 1 ? "" : "s"} of text had no place on the board:
+              <ul className="max-h-32 overflow-y-auto pl-3 text-white/70">
+                {notes.skipped.map((s, i) => (
+                  <li key={i} className="break-words">{s}</li>
+                ))}
+              </ul>
+            </li>
+          )}
+        </ul>
+      </div>
+      <button
+        className="btn-ghost !py-1.5 pointer-coarse:min-h-11"
+        onClick={() => {
+          sessionStorage.removeItem(IMPORT_NOTES_KEY);
+          setNotes(null);
+        }}
+      >
+        OK
+      </button>
+    </div>
+  );
+}
+
 /** "Import CSV/JSON as a new board" button; navigates to the new board's editor. */
 export function ImportBoardButton({ className, label = "Import CSV / JSON" }: { className?: string; label?: string }) {
   const router = useRouter();
@@ -352,6 +358,7 @@ export function ImportBoardButton({ className, label = "Import CSV / JSON" }: { 
           const data = await res.json().catch(() => ({}));
           setBusy(false);
           if (!res.ok) return alert(data.error ?? "Import failed");
+          rememberImportNotes(data);
           router.push(`/boards/${data.id}/edit`);
         }}
       />
@@ -436,7 +443,7 @@ export function ImportCategoryDialog({ rows, onApply, onClose }: { rows: number;
               <div className="flex flex-wrap gap-1.5">
                 {s.categories.map((c) => (
                   <button key={c.id} className="btn-ghost !px-3 !py-1.5 text-sm" onClick={() => void open(s.boardId, c.id)} title={`${c.round} · ${c.clues} clues`}>
-                    {c.name || "untitled"} <span className="text-white/40">({c.clues})</span>
+                    {c.name || "untitled"} <span className="text-white/55">({c.clues})</span>
                   </button>
                 ))}
               </div>

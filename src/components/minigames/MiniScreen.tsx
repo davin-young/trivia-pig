@@ -142,7 +142,7 @@ export function MiniScreen({ view, round, now }: { view: GameView; round: MiniRo
         <div className="flex items-center gap-[2vmin]">
           <div
             className={`cat-text grid h-[14vmin] flex-1 place-items-center rounded-[2vmin] text-[7vmin] text-white transition-colors duration-75 ${
-              done ? "bg-white/10" : round.phase === "running" && round.go ? "bg-green-600" : "bg-red-700"
+              done ? "bg-white/10" : round.phase === "running" && round.go ? "bg-green-700" : "bg-red-700"
             }`}
           >
             {done ? (round.winnerId ? "⚡" : "🙈") : round.phase === "countdown" ? "Get ready…" : round.go ? "GO! TAP!" : "Wait for it…"}

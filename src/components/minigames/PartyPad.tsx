@@ -224,6 +224,13 @@ function TextBox({ placeholder, button, max, onSend, keep }: { placeholder: stri
 
 function Doodle({ view, x, myId, send, now }: PadProps) {
   const name = useNames(view);
+  // Your newest guess the server has: while the round runs, it was wrong. The list holds only
+  // the room's last few, so keep it once seen.
+  const latest = [...(x.guesses ?? [])].reverse().find((g) => g.by === myId)?.text;
+  const [wrong, setWrong] = useState<string | null>(null);
+  useEffect(() => {
+    if (latest) setWrong(latest);
+  }, [latest]);
   if (x.drawer === myId) {
     return (
       <>
@@ -244,6 +251,7 @@ function Doodle({ view, x, myId, send, now }: PadProps) {
         <Ink drawing={x.ink ?? { v: 1, ...DOODLE_CANVAS, strokes: [] }} className="h-full w-full" title="The drawing so far" />
       </div>
       <TextBox placeholder="Your guess" button="Guess" max={30} onSend={(text) => void send({ text })} />
+      <div className="mt-2 min-h-5 break-words text-sm text-amber-300" role="status">{wrong && `Not “${wrong}”. Keep guessing!`}</div>
       <TimeLeft endsAt={x.endsAt} now={now} />
     </>
   );
@@ -266,8 +274,9 @@ function WriteVotePad({ x, send, now }: PadProps) {
       <div className="mb-2 text-sm text-white/70">{x.prompt}: vote for your favourite</div>
       <div className="flex flex-col gap-2">
         {(x.options ?? []).map((o, i) => (
-          <button key={i} type="button" disabled={i === x.mine?.own} className={choice} onClick={() => void send({ pick: i })}>
+          <button key={i} type="button" disabled={i === x.mine?.own} aria-pressed={i === x.mine?.pick} className={`${choice} ${i === x.mine?.pick ? picked : ""}`} onClick={() => void send({ pick: i })}>
             {o.text} {i === x.mine?.own && <span className="text-xs font-normal text-white/50">(yours)</span>}
+            {i === x.mine?.pick && <span className="text-xs font-semibold text-gold">✓ your vote</span>}
           </button>
         ))}
       </div>

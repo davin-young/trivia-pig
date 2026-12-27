@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { getPlayerToken, setPlayerToken, clearPlayerToken, useGame } from "@/client/useGame";
 import { sound } from "@/client/sound";
@@ -10,10 +10,12 @@ import { useWakeLock } from "@/client/useWakeLock";
 import { Ink } from "@/components/Ink";
 import { ConnBanner, StatusDot, contestantName, formatDelta, formatScore, useAnimatedNumber, useBoardTheme, useDelta } from "@/components/game";
 import { PushAlerts, useRememberGame } from "@/components/PushAlerts";
+import { rememberSeat } from "@/client/pushAlerts";
 import { Center } from "./shared";
 import { phoneSound, usePhoneSounds } from "./phoneSounds";
 import { JoinForm } from "./Join";
 import { PlayerStage } from "./Buzzer";
+import { Announcer } from "./Announcer";
 import { AudienceStage, warmLazyParts } from "./lazyParts";
 
 export default function PlayerClient({ code }: { code: string }) {
@@ -42,6 +44,15 @@ export default function PlayerClient({ code }: { code: string }) {
   useBoardTheme(view?.theme);
   usePhoneSounds(view);
   useRememberGame(code, view?.me && !view.me.audience ? view.phase : null);
+  // Let in with the secret of the last game (a rematch this phone slept through, see
+  // getPlayerToken): keep it under this game's code too.
+  const seated = !!view?.me;
+  useEffect(() => {
+    const token = seated && code.length <= 6 ? getPlayerToken(code) : undefined;
+    if (!token) return;
+    setPlayerToken(code, token);
+    rememberSeat(code);
+  }, [seated, code]);
 
   // Wanted when an answer is first shown, which is a while off: let the page get going first.
   useClueFont(2500);
@@ -49,10 +60,14 @@ export default function PlayerClient({ code }: { code: string }) {
   // The screens kept out of the first download (Final, the end of the game, all-play clues,
   // watching only) are fetched here, after the page has had time to get going, so each is there
   // before the game reaches it. A phone that needs one sooner fetches it when it is drawn.
+  // Only over a connection that is up: a script that fails to load makes the page reload itself
+  // (app/layout.tsx), and with no network that leaves a blank page in place of a working one.
+  const online = status === "online";
   useEffect(() => {
+    if (!online) return;
     const t = setTimeout(warmLazyParts, 4000);
     return () => clearTimeout(t);
-  }, []);
+  }, [online]);
 
   // Browsers only allow sound after a tap, so switch audio on with the player's touches (joining,
   // drawing their name…). Then the "buzzers are open" alert can play before they ever buzz.
@@ -63,8 +78,10 @@ export default function PlayerClient({ code }: { code: string }) {
   // inside the same touch, which is what browsers ask for. Safari counts a tap only when the
   // finger lifts, and iOS stops the audio again when the page goes to the background, so every
   // tap tries until it runs: once it does, a tap costs nothing.
+  const triedSound = useRef(false);
   useEffect(() => {
     const unlock = () => {
+      triedSound.current = true;
       if (!sound().unlocked) void sound().unlock();
     };
     const events = ["pointerdown", "pointerup", "click", "keydown"] as const;
@@ -77,8 +94,14 @@ export default function PlayerClient({ code }: { code: string }) {
     };
   }, []);
   const [soundReady, setSoundReady] = useState(false);
+  /** The page has been tapped and there is still no sound: asking again during a clue only takes room from the buzzer. */
+  const [soundTried, setSoundTried] = useState(false);
   useEffect(() => {
-    const t = setInterval(() => setSoundReady(sound().unlocked), 1000);
+    // Read once a second and not in the tap itself, which may be a buzz.
+    const t = setInterval(() => {
+      setSoundReady(sound().unlocked);
+      setSoundTried(triedSound.current);
+    }, 1000);
     return () => clearInterval(t);
   }, []);
 
@@ -87,6 +110,16 @@ export default function PlayerClient({ code }: { code: string }) {
     const t = setTimeout(() => setFlash(null), 1800);
     return () => clearTimeout(t);
   }, [flash]);
+
+  /** Out of the audience and into the game, under the same name. Answers with what went wrong, if anything. */
+  const watcherName = view?.me?.name ?? "";
+  const playInstead = useCallback(async () => {
+    const r = await emit("player:join", { name: watcherName, signature: null });
+    if (!r.ok) return r.error;
+    const token = (r.data as { playerToken?: string } | undefined)?.playerToken;
+    if (token) setPlayerToken(code, token);
+    return null;
+  }, [emit, watcherName, code]);
 
   if (kicked) {
     return (
@@ -106,12 +139,13 @@ export default function PlayerClient({ code }: { code: string }) {
   if (!view) {
     return (
       <Center>
-        <ConnBanner status={status} error={error} onRetry={reconnect} />
+        {/* A game that cannot be opened is said below, in the page: not twice. */}
+        {status !== "error" && <ConnBanner status={status} error={error} onRetry={reconnect} />}
         {status === "error" ? (
           <>
             <div className="text-5xl">🤔</div>
             <h1 className="text-xl font-bold">{error !== "Game not found" ? error : code.length > 6 ? "This link no longer works" : `No game with code ${code}`}</h1>
-            <Link href="/join" className="btn-primary">Try another code</Link>
+            <Link href={error === "Game not found" && /^[A-Z0-9]{4,6}$/.test(code) ? `/join?retry=${code}` : "/join"} className="btn-primary">Try another code</Link>
           </>
         ) : (
           <div className="text-white/60">Connecting…</div>
@@ -128,7 +162,7 @@ export default function PlayerClient({ code }: { code: string }) {
       <main className="flex min-h-dvh flex-col bg-[var(--board-edge)] pb-[env(safe-area-inset-bottom)]">
         <ConnBanner status={status} error={error} onRetry={reconnect} />
         <Suspense fallback={null}>
-          <AudienceStage view={view} emit={emit} />
+          <AudienceStage view={view} emit={emit} onPlay={code.length > 6 ? undefined : playInstead} />
         </Suspense>
       </main>
     );
@@ -159,13 +193,14 @@ export default function PlayerClient({ code }: { code: string }) {
           {view.settings.mode === "team" && me.contestantId ? contestantName(view, me.contestantId) : view.title}
         </div>
         {view.phase === "lobby" ? <span className="money text-sm tracking-widest">{view.code}</span> : <MyScore score={view.scores[me.contestantId ?? ""] ?? 0} />}
-        <PushAlerts emit={emit} online={status === "online"} variant="bell" />
+        <PushAlerts emit={emit} online={online} variant="bell" />
         <Signal status={status} link={link} />
       </header>
-      {view.phase === "lobby" && <PushAlerts emit={emit} online={status === "online"} variant="bar" />}
+      {view.phase === "lobby" && <PushAlerts emit={emit} online={online} variant="bar" />}
       <ScoreToast score={view.scores[me.contestantId ?? ""] ?? 0} streak={view.streaks[me.contestantId ?? ""] ?? 0} />
-      {flash && <div className="bg-red-600 py-2 text-center font-semibold">{flash}</div>}
-      {!soundReady && view.settings.sound.playerBuzzSound && view.phase !== "finished" && (
+      <Announcer view={view} />
+      {flash && <div role="alert" className="bg-red-600 py-2 text-center font-semibold">{flash}</div>}
+      {!soundReady && view.settings.sound.playerBuzzSound && view.phase !== "finished" && !(soundTried && view.phase === "clue") && (
         <div className="bg-[var(--board)] py-2 text-center text-sm font-semibold text-white/90">🔇 Tap anywhere to turn on buzzer sounds</div>
       )}
       <div className="flex flex-1 flex-col p-4">
@@ -187,7 +222,7 @@ function Signal({ status, link }: { status: ReturnType<typeof useGame>["status"]
     return () => clearInterval(t);
   }, [link]);
   if (status !== "online" || rtt === null) return <StatusDot status={status} />;
-  const tone = rtt < 150 ? "text-white/40" : rtt < 350 ? "text-yellow-300" : "text-red-400";
+  const tone = rtt < 150 ? "text-white/55" : rtt < 350 ? "text-yellow-300" : "text-red-400";
   return (
     <span className={`flex shrink-0 items-center gap-1 text-[10px] tabular-nums ${tone}`} title={`Round trip to the game: ${rtt} ms`}>
       <StatusDot status={status} className={rtt < 150 ? "" : rtt < 350 ? "!bg-yellow-400" : "!bg-red-500"} />
@@ -202,7 +237,7 @@ function MyScore({ score }: { score: number }) {
   return <div className={`money text-2xl tabular-nums ${shown < 0 ? "!text-red-400" : ""}`}>{formatScore(shown)}</div>;
 }
 
-/** The moment your score changes: a banner with the points, a streak callout, and a buzz in the hand. */
+/** The moment your score changes: a banner with the points, a streak callout, and a buzz in the hand. (Announcer says it to a screen reader.) */
 function ScoreToast({ score, streak }: { score: number; streak: number }) {
   const delta = useDelta(score, 2600);
   const key = delta?.key;
@@ -214,7 +249,7 @@ function ScoreToast({ score, streak }: { score: number; streak: number }) {
   }, [key, up]);
   if (!delta) return null;
   return (
-    <div key={delta.key} role="status" aria-live="polite" className={`anim-pop flex items-center justify-center gap-3 py-2.5 text-center font-bold ${up ? "bg-green-600" : "bg-red-600"}`}>
+    <div key={delta.key} aria-hidden className={`anim-pop flex items-center justify-center gap-3 py-2.5 text-center font-bold ${up ? "bg-green-600" : "bg-red-600"}`}>
       <span className="text-2xl">{up ? "🎉" : "😬"}</span>
       <span className="text-2xl tabular-nums">{formatDelta(delta.amount)}</span>
       {up && streak >= 2 && <span className="rounded-full bg-black/25 px-2 py-0.5 text-sm">🔥 {streak} in a row</span>}

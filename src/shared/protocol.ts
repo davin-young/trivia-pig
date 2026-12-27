@@ -16,6 +16,8 @@ const id = z
   .min(1)
   .max(64)
   .refine((v) => v !== "__proto__" && v !== "constructor" && v !== "prototype", "Invalid id");
+/** One press for many people. A room holds at most 500 players. */
+const ids = z.array(id).min(1).max(500);
 const shortText = z.string().max(2000);
 const int = z.number().int().min(-10_000_000).max(10_000_000);
 
@@ -29,6 +31,8 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("player/rename"), playerId: id, name: z.string().min(1).max(40) }),
   z.object({ type: z.literal("player/resetSignature"), playerId: id }),
   z.object({ type: z.literal("player/hideSignature"), playerId: id, hidden: z.boolean() }),
+  /** Approve the drawings the host can see waiting (their ids: one that arrives meanwhile is not approved unseen). */
+  z.object({ type: z.literal("player/approveAll"), playerIds: ids }),
   z.object({ type: z.literal("player/kick"), playerId: id }),
   z.object({ type: z.literal("player/ban"), playerId: id }),
   z.object({ type: z.literal("player/restore"), playerId: id }),
@@ -44,6 +48,8 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("clue/open"), clueId: id, allPlay: z.boolean().optional() }),
   z.object({ type: z.literal("allPlay/close") }),
   z.object({ type: z.literal("allPlay/judge"), contestantId: id, correct: z.boolean() }),
+  /** The same ruling for several answers at once ("mark the 12 that match right"). */
+  z.object({ type: z.literal("allPlay/judgeMany"), contestantIds: ids, correct: z.boolean() }),
   z.object({ type: z.literal("bots/add"), count: z.number().int().min(1).max(8) }),
   z.object({ type: z.literal("bots/remove") }),
   z.object({ type: z.literal("buzzers/unlock") }),
@@ -64,7 +70,8 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("screen/set"), screen: z.enum(["none", "blank", "brb", "scores"]) }),
   z.object({ type: z.literal("announce"), text: z.string().max(280).nullable() }),
   z.object({ type: z.literal("qr/show"), show: z.boolean() }),
-  z.object({ type: z.literal("timer/start"), seconds: z.number().int().min(1).max(600), label: z.string().max(40).optional() }),
+  /** Up to half an hour: the label "break" counts down a break on the big screen. */
+  z.object({ type: z.literal("timer/start"), seconds: z.number().int().min(1).max(1800), label: z.string().max(40).optional() }),
   z.object({ type: z.literal("timer/stop") }),
   z.object({ type: z.literal("round/set"), index: z.number().int().min(0).max(10) }),
   z.object({ type: z.literal("final/start") }),
@@ -73,6 +80,7 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("final/close") }),
   z.object({ type: z.literal("final/reveal"), contestantId: id }),
   z.object({ type: z.literal("final/judge"), contestantId: id, correct: z.boolean() }),
+  z.object({ type: z.literal("final/judgeMany"), contestantIds: ids, correct: z.boolean() }),
   z.object({ type: z.literal("final/showWager"), contestantId: id }),
   z.object({ type: z.literal("final/hostWager"), contestantId: id, amount: int }),
   z.object({ type: z.literal("final/revealAll") }),
@@ -89,10 +97,12 @@ export type HostIntent = z.infer<typeof hostIntentSchema>;
 export const SCOREKEEPER_INTENTS: ReadonlySet<HostIntent["type"]> = new Set([
   "clue/judge",
   "allPlay/judge",
+  "allPlay/judgeMany",
   "score/adjust",
   "score/set",
   "dd/wager",
   "final/judge",
+  "final/judgeMany",
   "final/showWager",
   "final/showWagerAll",
   "final/hostWager",
@@ -116,6 +126,10 @@ export const clientEvents = {
   "host:undo": z.object({ seq: z.number().int().positive(), undone: z.boolean().default(true) }),
   "host:undoLast": z.object({}),
   "host:backToLobby": z.object({}),
+  /** Change a ruling from an earlier clue (its step in the history) without replaying the rest. */
+  "host:fixRuling": z.object({ seq: z.number().int().positive(), to: z.enum(["right", "wrong", "none"]) }),
+  /** Do not go back to the board by itself: the host is still talking about this answer. */
+  "host:stay": z.object({}),
   /** Take back a Final ruling (and the points, if the wager was already shown) for one contestant. */
   "host:undoFinal": z.object({ contestantId: id }),
   /** Lobby games: pick one, switch shuffling, start a fresh round, or stop the round. */
@@ -129,7 +143,15 @@ export const clientEvents = {
     /** Join to watch instead of play. */
     audience: z.boolean().optional(),
   }),
-  "player:signature": z.object({ signature: drawingSchema.nullable(), avatar: drawingSchema.nullable().optional() }),
+  "player:signature": z.object({
+    /** Left out: that part stays as it is. */
+    signature: drawingSchema.nullable().optional(),
+    avatar: drawingSchema.nullable().optional(),
+    /** The typed name, when the player corrects it from the lobby. */
+    name: z.string().trim().min(1).max(24).optional(),
+  }),
+  /** Team games: put yourself on a team (in the lobby, or at any time with no team). */
+  "player:team": z.object({ teamId: id }),
   /** The VIP (first player in) starts the game from their phone. */
   "player:start": z.object({ cancel: z.boolean().optional() }),
   /** Audience: cheer for a contestant (null clears it). */
@@ -157,12 +179,16 @@ export const clientEvents = {
   "player:finalWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
   /** Auto-host: the player in control picks a clue. */
   "player:pick": z.object({ clueId: id }),
-  /** Auto-host: the Daily Double wager, from the player who found it. */
+  /** The Daily Double wager, from the player who found it. */
   "player:ddWager": z.object({ amount: z.number().int().min(0).max(10_000_000) }),
   /** Vote judging: was the answer right? */
   "player:vote": z.object({ correct: z.boolean() }),
-  "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
-  "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional() }),
+  /**
+   * A written answer. `whole`: this is all of it, so a drawing or words left out were erased.
+   * Without it (tabs from before an update) what is left out stays as it was.
+   */
+  "player:finalAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional(), whole: z.boolean().optional() }),
+  "player:allPlayAnswer": z.object({ drawing: drawingSchema.nullable(), typed: z.string().max(200).optional(), whole: z.boolean().optional() }),
   "player:react": z.object({ emoji: z.enum(REACTIONS) }),
   /** Lock-screen alerts: this phone's Web Push subscription (null turns them off). */
   "player:push": z.object({

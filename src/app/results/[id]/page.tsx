@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AppNav } from "@/components/AppNav";
+import { LocalTime } from "@/components/LocalTime";
+import { ShareButton } from "@/components/ShareButton";
+import { CsvLink } from "@/components/ViewerTime";
 import { RematchSameButton } from "@/components/dashboard/RematchSameButton";
 import { requireUser } from "@/server/session";
 import { gameForUser, gameLog, gameSetup } from "@/server/gameAccess";
@@ -10,6 +13,8 @@ import { buildHighlights } from "@/server/highlights";
 import { buzzSummaryFor } from "@/server/buzzSummaryStore";
 import { computeAwards } from "@/engine/awards";
 import { replay } from "@/engine/reducer";
+import { APP_NAME } from "@/shared/app";
+import { recapImageName, winLine } from "@/shared/recapText";
 
 export const metadata = { title: "Results" };
 export const dynamic = "force-dynamic";
@@ -33,6 +38,8 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
   const { standings, contestants, clueRows } = res;
   const top = standings[0]?.score;
   const canRematch = role === "HOST" || role === "COHOST";
+  // The public recap exists once the game is over; before anybody played there is nothing to show off.
+  const shareable = game.status === "FINISHED" && standings.length > 0;
   const adjusted = contestants.some((c) => res.adjustments[c.id]);
   // How the buzzer did, for the people who ran the game: saved with the game when it ends.
   const buzzer = canRematch ? await buzzSummaryFor(game) : null;
@@ -42,18 +49,35 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
     <>
       <AppNav user={user} active="games" />
       <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex-1">
-            <h1 className="text-2xl font-bold">{game.boardTitle}</h1>
-            <div className="text-sm text-white/50">
-              {(game.finishedAt ?? game.createdAt).toLocaleString()} · code <span className="tracking-widest">{game.code}</span>
-              {game.status !== "FINISHED" && " · still in progress"}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-2xl font-bold">{game.boardTitle}</h1>
+              <div className="text-sm text-white/50">
+                <LocalTime at={game.finishedAt ?? game.createdAt} /> · code <span className="tracking-widest">{game.code}</span>
+                {game.status !== "FINISHED" && " · still in progress"}
+              </div>
             </div>
+            <Link className="btn-ghost" href="/dashboard/games">← History</Link>
           </div>
-          <a className="btn-ghost" href={`/api/games/${game.id}/export`}>⬇ CSV</a>
-          {canRematch && <RematchSameButton gameId={game.id} />}
-          {canRematch && <Link className="btn-ghost" href={`/dashboard?rematch=${game.id}`}>🔁 Rematch, new board</Link>}
-          <Link className="btn-ghost" href="/dashboard/games">← History</Link>
+          <div className="flex flex-wrap gap-2">
+            {shareable && (
+              <>
+                <ShareButton
+                  className="btn-primary"
+                  label="🔗 Share results"
+                  url={`/r/${game.id}`}
+                  title={`${game.boardTitle}: results`}
+                  text={winLine(standings, game.boardTitle, APP_NAME)}
+                />
+                <a className="btn-ghost" href={`/r/${game.id}/opengraph-image`} download={recapImageName(game.boardTitle)}>🖼 Save picture</a>
+                <a className="btn-ghost" href={`/r/${game.id}`} target="_blank" rel="noreferrer">See the public page ↗</a>
+              </>
+            )}
+            <CsvLink className="btn-ghost" gameId={game.id} iso={(game.finishedAt ?? game.createdAt).toISOString()}>⬇ CSV</CsvLink>
+            {canRematch && <RematchSameButton gameId={game.id} className="btn-ghost" />}
+            {canRematch && <Link className="btn-ghost" href={`/dashboard?rematch=${game.id}`}>🔁 Rematch, new board</Link>}
+          </div>
         </div>
 
         <section className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -174,14 +198,14 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                             <div className="font-semibold">{p.name}</div>
                             <div className="text-xs text-white/50">{p.device}</div>
                           </td>
-                          <td className={`px-3 py-2 font-semibold ${p.grade === "poor" ? "text-red-300" : p.grade === "fair" ? "text-yellow-300" : p.grade === "good" ? "text-green-400" : "text-white/40"}`}>
+                          <td className={`px-3 py-2 font-semibold ${p.grade === "poor" ? "text-red-300" : p.grade === "fair" ? "text-yellow-300" : p.grade === "good" ? "text-green-400" : "text-white/55"}`}>
                             {p.grade === "poor" ? "Weak" : p.grade === "fair" ? "Slow" : p.grade === "good" ? "Good" : "Not measured"}
                           </td>
                           <td className="px-3 py-2 text-right tabular-nums">{ms(p.rttMid)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{ms(p.rttHigh)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{p.presses}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{ms(p.datedBackMid === null ? null : Math.round(p.datedBackMid))}</td>
-                          <td className="px-3 py-2 text-white/70">{trouble.length ? trouble.join(", ") : <span className="text-white/40">none</span>}</td>
+                          <td className="px-3 py-2 text-white/70">{trouble.length ? trouble.join(", ") : <span className="text-white/55">none</span>}</td>
                         </tr>
                       );
                     })}
@@ -189,7 +213,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                 </table>
               </div>
             )}
-            <p className="mt-2 text-xs text-white/40">
+            <p className="mt-2 text-xs text-white/55">
               Round trip is phone to server and back. Credited back is how far a press was dated before it arrived, to make up for the time it spent on the way. A weak connection is slower than the buzzer can fully make up for.
             </p>
           </section>
@@ -228,7 +252,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                 </tbody>
               </table>
             </div>
-            <p className="mt-1 text-xs text-white/40">Time from the buzzers opening to the press, corrected for each phone&apos;s connection lag.</p>
+            <p className="mt-1 text-xs text-white/55">Time from the buzzers opening to the press, corrected for each phone&apos;s connection lag.</p>
           </section>
         )}
 
@@ -291,7 +315,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                       if (!row) return <td key={c.id} className="px-3 py-2 text-right text-white/20">sat out</td>;
                       const d = row.correct === null || row.wager === null ? null : row.correct ? row.wager : -row.wager;
                       return (
-                        <td key={c.id} className={`px-3 py-2 text-right font-semibold ${d === null ? "text-white/40" : d >= 0 ? "text-green-400" : "text-red-400"}`}>
+                        <td key={c.id} className={`px-3 py-2 text-right font-semibold ${d === null ? "text-white/55" : d >= 0 ? "text-green-400" : "text-red-400"}`}>
                           {d === null ? (row.wager === null ? "no wager" : "not revealed") : `${d >= 0 ? "+" : ""}${d.toLocaleString()}`}
                         </td>
                       );
@@ -319,7 +343,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                   <span>wager {r.wager === null ? "—" : `$${r.wager.toLocaleString()}`}</span>
                   <span>{r.correct === null ? "not judged" : r.correct ? "✓ correct" : "✗ wrong"}</span>
                   {r.typed && <span className="text-white/60">typed: “{r.typed}”</span>}
-                  {r.hasDrawing && <span className="text-white/40">(handwritten)</span>}
+                  {r.hasDrawing && <span className="text-white/55">(handwritten)</span>}
                 </div>
               ))}
             </div>

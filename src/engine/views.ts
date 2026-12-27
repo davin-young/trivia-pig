@@ -2,10 +2,10 @@ import { gameNow } from "@/shared/clock";
 import { findClue, isPlayable, type Media } from "@/shared/board";
 import type { Drawing } from "@/shared/strokes";
 import type { BoardTheme } from "@/shared/theme";
-import { describeAction } from "./history";
+import { historyItems } from "./history";
 import { computeAwards, currentStreaks, type Award } from "./awards";
 import { audienceMembers, beforeStart, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf, voters } from "./reducer";
-import { PLAYER_ACTIONS, type FinalStage, type GameState, type LogEntry, type Settings, type Team, type Timer, type Screen, type ClueStage } from "./types";
+import { type FinalStage, type GameState, type LogEntry, type RulingFix, type Settings, type Team, type Timer, type Screen, type ClueStage } from "./types";
 
 /**
  * What each audience is allowed to see. Display and player views never
@@ -81,6 +81,10 @@ export interface ClueView {
   steal: boolean;
   /** A practice buzz from the lobby: no clue, no points (absent on a real clue). */
   practice?: boolean;
+  /** Hosts only: when the server goes back to the board by itself (absent: it will not). */
+  returnAt?: number;
+  /** The ruling that ended the clue: who, and the points won or lost (absent when it was only shown). */
+  result?: { contestantId: string; correct: boolean; points: number };
 }
 
 /** What every screen shows where a clue would be during a practice buzz. */
@@ -135,6 +139,10 @@ export interface HistoryItemView {
   by: string;
   undone: boolean;
   player: boolean;
+  /** A ruling or a change of score. */
+  points?: boolean;
+  /** A ruling whose clue is over: how it stands, and what it can be changed to. */
+  ruling?: { now: RulingFix; can: RulingFix[] };
 }
 
 export interface GameView {
@@ -192,6 +200,9 @@ export interface GameView {
     finalTyped: string | null;
     allPlayAnswer: Drawing | null;
     allPlayTyped: string | null;
+    /** Team games: which teammate last wrote the team's answer or set its wager (their id; may be this player). */
+    answerBy?: string | null;
+    wagerBy?: string | null;
   };
   /** Set once the game is finished. */
   awards: Award[] | null;
@@ -201,7 +212,7 @@ export interface GameView {
   vote: VoteView | null;
   /** host audience only */
   host?: {
-    /** The last 300 steps. Empty unless the host screen has the history open (it is only sent then). */
+    /** The last 300 steps and every ruling before them. Empty unless the host screen has the history open (it is only sent then). */
     history: HistoryItemView[];
     dailyDoubles: Record<number, string[]>;
     bannedNames: string[];
@@ -210,7 +221,7 @@ export interface GameView {
 
 export function buildView(
   s: GameState,
-  ctx: { audience: Audience; code: string; title: string; playerId?: string; log?: LogEntry[]; now?: number; gameId?: string; watchToken?: string },
+  ctx: { audience: Audience; code: string; title: string; playerId?: string; log?: LogEntry[]; now?: number; gameId?: string; watchToken?: string; returnAt?: number },
 ): GameView {
   const isHost = ctx.audience === "host";
   const round = s.board.rounds[s.roundIndex];
@@ -274,6 +285,8 @@ export function buildView(
       allPlay: null,
       steal: !!c.steal && c.stage === "open" && s.timer?.label === "steal",
       ...(c.practice ? { practice: true } : {}),
+      ...(isHost && ctx.returnAt ? { returnAt: ctx.returnAt } : {}),
+      ...(c.result ? { result: c.result } : {}),
     };
     if (c.allPlay) {
       const ap = c.allPlay;
@@ -448,19 +461,15 @@ export function buildView(
       finalTyped: f && contestantId ? (f.typed[contestantId] ?? null) : null,
       allPlayAnswer: c?.allPlay && contestantId ? (c.allPlay.answers[contestantId] ?? null) : null,
       allPlayTyped: c?.allPlay && contestantId ? (c.allPlay.typed[contestantId] ?? null) : null,
+      ...(s.settings.mode === "team" && contestantId && (f || c?.allPlay)
+        ? { answerBy: (f ?? c?.allPlay)?.writers?.[contestantId] ?? null, wagerBy: f?.wagerers?.[contestantId] ?? null }
+        : {}),
     };
   }
 
   if (isHost) {
     view.host = {
-      history: (ctx.log ?? []).slice(-300).map((e) => ({
-        seq: e.seq,
-        at: e.at,
-        label: describeAction(e.action, s),
-        by: e.by,
-        undone: !!e.undone,
-        player: PLAYER_ACTIONS.has(e.action.type),
-      })),
+      history: ctx.log ? historyItems(ctx.log, s) : [],
       dailyDoubles: s.dailyDoubles,
       bannedNames: s.bannedNames,
     };

@@ -31,6 +31,8 @@ export const settingsSchema = z.object({
   buzzMaxWaitMs: z.number().int().min(0).max(300).default(150),
   /** Open the buzzers automatically once the clue has had time to be read aloud. */
   autoUnlock: z.boolean().default(false),
+  /** Go back to the board by itself this many seconds after an answer is shown (0 = the host does it). */
+  autoReturnSec: z.number().int().min(0).max(60).default(0),
   /** Everyone answers: every clue opens for all players to write an answer, with no buzzer race. */
   everyoneAnswers: z.boolean().default(false),
   /** Seconds everyone gets to write on an all-play clue. */
@@ -121,6 +123,8 @@ export function storedSettings(raw: unknown): Settings {
 export interface Setup {
   board: BoardContent;
   settings: Settings;
+  /** Started as a quick game, so the next game in the same room is cut the same way. The engine does not look at it. */
+  quick?: boolean;
 }
 
 export interface Player {
@@ -157,6 +161,11 @@ export interface ScoreEvent {
   kind: "correct" | "incorrect" | "dd-correct" | "dd-incorrect" | "final-correct" | "final-incorrect" | "adjust";
   at: number;
 }
+
+/** What a ruling can be changed to later in the game. "none": no points either way. */
+export type RulingFix = "right" | "wrong" | "none";
+/** What kind of ruling it was: a wrong all-play answer costs nothing, the others cost what they are worth. */
+export type RulingKind = "clue" | "dd" | "allplay" | "final";
 
 export interface Timer {
   startedAt: number;
@@ -195,6 +204,11 @@ export interface ActiveClue {
    * no points and nothing kept for the results. Closing it goes back to the lobby.
    */
   practice?: boolean;
+  /**
+   * The ruling that ended the clue: who it was about and the points it won or lost them.
+   * Not there when the answer was shown without one.
+   */
+  result?: { contestantId: string; correct: boolean; points: number };
 }
 
 /** The id a practice buzz goes by where a clue id is expected (the buzzer's messages, the event log). */
@@ -217,6 +231,8 @@ export interface AllPlayState {
   endsAt: number;
   answers: Record<string, Drawing>;
   typed: Record<string, string>;
+  /** Team games: teamId -> the player who last wrote the team's answer (optional: older saved states lack it). */
+  writers?: Record<string, string>;
   /** contestantId -> marked correct? (absent = not judged yet) */
   judged: Record<string, boolean>;
 }
@@ -245,6 +261,9 @@ export interface FinalState {
   answers: Record<string, Drawing>;
   /** Typed fallback answers (players without a drawing surface). */
   typed: Record<string, string>;
+  /** Team games: teamId -> the player who last wrote the team's answer, or set its wager (optional: older saved states lack them). */
+  writers?: Record<string, string>;
+  wagerers?: Record<string, string>;
   endsAt: number | null;
   /** Reveal order (lowest score first, like the show). */
   order: string[];
@@ -287,6 +306,8 @@ export interface GameState {
   lobbyLocked: boolean;
   bannedNames: string[];
   scoreEvents: ScoreEvent[];
+  /** Step number -> contestant, for the all-play answers ruled wrong: those move no points, so no score event says they happened. */
+  allPlayWrong?: Record<number, string>;
   buzzStats: Record<string, BuzzStat>;
   /** Optional: games saved before it existed have none until their log is replayed. */
   reactions?: Record<string, ReactionStat>;
@@ -309,14 +330,20 @@ export interface GameState {
 
 export type GameAction =
   // players
-  | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean }
+  /**
+   * `carried`: a seat brought over from the game before. It was let in there, so no limit turns it
+   * away here, and what the host decided about it still stands (drawing hidden or approved, banned).
+   * `from`: the audience seat this player leaves to play (it goes in the same step).
+   */
+  | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean; carried?: { hidden: boolean; banned?: boolean }; from?: string }
   | { type: "player/signature"; playerId: string; signature: Drawing | null; avatar?: Drawing | null }
   | { type: "player/cheer"; playerId: string; contestantId: string | null }
   /** `early`: the press was made before the buzzers opened and only arrived after (the phone stamps its presses). */
   | { type: "player/buzz"; playerId: string; early?: boolean }
   | { type: "player/finalWager"; playerId: string; amount: number }
-  | { type: "player/finalAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
-  | { type: "player/allPlayAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
+  /** `whole`: this is all of the answer, so a drawing or words left out were erased. */
+  | { type: "player/finalAnswer"; playerId: string; drawing: Drawing | null; typed?: string; whole?: boolean }
+  | { type: "player/allPlayAnswer"; playerId: string; drawing: Drawing | null; typed?: string; whole?: boolean }
   /** Auto-host: the player in control picks the next clue on their phone. */
   | { type: "player/pick"; playerId: string; clueId: string }
   /** Auto-host: the Daily Double player wagers on their phone. */
@@ -332,7 +359,7 @@ export type GameAction =
   | { type: "player/kick"; playerId: string }
   | { type: "player/ban"; playerId: string }
   | { type: "player/restore"; playerId: string }
-  | { type: "team/create"; teamId: string; name: string; color: string }
+  | { type: "team/create"; teamId: string; name: string; color: string; carried?: boolean }
   | { type: "team/rename"; teamId: string; name: string }
   | { type: "team/delete"; teamId: string }
   | { type: "team/assign"; playerId: string; teamId: string | null }
@@ -360,6 +387,8 @@ export type GameAction =
   | { type: "control/set"; contestantId: string | null }
   | { type: "score/adjust"; contestantId: string; delta: number }
   | { type: "score/set"; contestantId: string; score: number }
+  /** An earlier ruling (step `seq`) was not right after all: its points are changed, and no other step is replayed differently. */
+  | { type: "ruling/fix"; seq: number; to: RulingFix; contestantId: string; clueId: string | null; kind: RulingKind; amount: number }
   // presentation
   | { type: "game/pause"; paused: boolean }
   | { type: "screen/set"; screen: Screen }

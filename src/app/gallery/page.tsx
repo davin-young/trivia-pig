@@ -92,7 +92,7 @@ export default async function GalleryPage({ searchParams }: { searchParams: Prom
           })}
         </div>
       )}
-      <p className="text-center text-xs text-white/40">Opening a board shows its answers. Copy it to your own boards to edit and host it.</p>
+      <p className="text-center text-xs text-white/55">Opening a board shows its answers. Copy it to your own boards to edit and host it.</p>
     </main>
   );
 }

@@ -10,9 +10,13 @@ import { PhoneBoard, usePhoneTab } from "./Between";
 import { CluePhoto } from "./Buzzer";
 
 /** Watching only: follow along, send reactions, and cheer for a contestant. */
-export function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
+/** `onPlay`: leave the audience and play (absent where that is not possible, as through a watch link). */
+export function AudienceStage({ view, emit, onPlay }: { view: GameView; emit: Emit; onPlay?: () => Promise<string | null> }) {
   const me = view.me!;
   const [msg, setMsg] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [stuck, setStuck] = useState<string | null>(null);
+  const canPlay = !!onPlay && !view.lobbyLocked && (view.phase === "lobby" || (view.phase !== "finished" && view.settings.allowLateJoin));
   const ranked = [...contestants(view)].sort((a, b) => (view.scores[b.id] ?? 0) - (view.scores[a.id] ?? 0));
   const c = view.clue;
   const f = view.final;
@@ -27,8 +31,24 @@ export function AudienceStage({ view, emit }: { view: GameView; emit: Emit }) {
       <header className="flex items-center gap-3 border-b border-white/10 bg-[var(--board-deep)] px-4 py-2">
         <span className="rounded-full bg-white/15 px-2 py-0.5 text-xs font-semibold">👀 AUDIENCE</span>
         <span className="min-w-0 flex-1 truncate font-semibold">{me.name}</span>
-        <span className="truncate text-sm text-white/60">{view.title}</span>
+        {canPlay ? (
+          <button
+            type="button"
+            className="btn-ghost min-h-11 shrink-0 !px-3 !py-1.5 text-sm"
+            disabled={moving}
+            onClick={async () => {
+              setMoving(true);
+              setStuck(await onPlay!());
+              setMoving(false);
+            }}
+          >
+            I want to play
+          </button>
+        ) : (
+          <span className="truncate text-sm text-white/60">{view.title}</span>
+        )}
       </header>
+      {stuck && <div className="bg-red-600/20 px-4 py-2 text-center text-sm text-red-300" role="alert">{stuck}</div>}
       <div className="flex flex-1 flex-col gap-4 p-4">
         <div className="card text-center">
           {view.phase === "lobby" && <p>You&apos;re in the audience. Watch the big screen: the game starts soon.</p>}

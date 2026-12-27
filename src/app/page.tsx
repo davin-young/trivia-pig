@@ -5,8 +5,9 @@ import { APP_NAME } from "@/shared/app";
 import { DESCRIPTION, SITE_TITLE, siteUrl } from "@/shared/site";
 import { GITHUB_URL, GitHubLink } from "@/components/site/GitHubLink";
 import { ScreensMock } from "@/components/site/ScreensMock";
-import { ResumeGame } from "@/components/ResumeGame";
+import { BackToGame, ResumeGame } from "@/components/ResumeGame";
 import { currentUser } from "@/server/session";
+import { openGamesFor } from "@/server/openGames";
 
 export const dynamic = "force-dynamic";
 
@@ -68,6 +69,7 @@ export default async function Home() {
   const user = await currentUser();
   const hostHref = user ? "/dashboard" : "/login";
   const base = siteUrl();
+  const running = user ? await openGamesFor(user.id) : [];
 
   const steps = [
     { title: "Start a game", body: "Pick a board (a demo is waiting in your account) and press Start.", href: hostHref, cta: user ? "Go to your boards" : "Sign in to host" },
@@ -99,6 +101,23 @@ export default async function Home() {
         </header>
 
         <main id="main">
+          {/* The installed app opens here, also in the middle of a game night. */}
+          {running.length > 0 && (
+            <section aria-label="Your running games" className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 pt-2">
+              {running.map((g) => (
+                <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-2xl border border-gold/50 bg-gold/10 p-3 sm:px-4">
+                  <div className="mr-auto min-w-0 max-sm:basis-full">
+                    <div className="text-sm text-white/75">{g.ownerName ? `${g.ownerName}’s game is on` : "Your game is on"}</div>
+                    <div className="truncate font-semibold">
+                      {g.boardTitle} <span className="tracking-widest text-gold">{g.code}</span>
+                    </div>
+                  </div>
+                  <a href={`/host/${g.code}`} className="btn-primary min-h-11 max-sm:flex-1">{g.role === "SCOREKEEPER" ? "Keep score" : "Host controls"}</a>
+                  <a href={`/display/${g.code}`} className="btn-ghost min-h-11 max-sm:flex-1">Display</a>
+                </div>
+              ))}
+            </section>
+          )}
           {/* Two doors, side by side: host a game, or join one. On phones the join card comes second. */}
           <section className="mx-auto grid w-full max-w-6xl gap-6 px-4 pt-6 pb-12 sm:pt-12 lg:grid-cols-[1fr_22rem] lg:gap-x-12 lg:pb-16">
             <div>
@@ -119,6 +138,7 @@ export default async function Home() {
             <div className="card self-start !p-5 shadow-xl shadow-black/40">
               <h2 className="text-lg font-bold">Got a code? Join the game</h2>
               <p className="mt-0.5 mb-3 text-sm text-white/70">Type the code shown on the big screen.</p>
+              <BackToGame />
               <CodeEntry target="/play" cta="Join" focus={false} />
             </div>
           </section>

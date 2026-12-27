@@ -2,7 +2,7 @@ import Link from "next/link";
 import { APP_NAME } from "./game";
 
 /** Top navigation for signed-in host pages (dashboard, builder, results, admin). Server component. */
-export function AppNav({ user, active }: { user: { name: string; email: string; isAdmin: boolean }; active?: "boards" | "games" | "leaderboard" | "team" | "admin" | "ai" }) {
+export function AppNav({ user, active }: { user: { name: string; email: string; isAdmin: boolean }; active?: "boards" | "games" | "leaderboard" | "team" | "admin" | "ai" | "account" }) {
   const link = (href: string, label: string, key: typeof active) => (
     <Link href={href} className={`rounded-lg px-3 py-1.5 text-sm ${active === key ? "bg-white/10 text-white" : "text-white/60 hover:text-white"}`}>
       {label}
@@ -27,9 +27,11 @@ export function AppNav({ user, active }: { user: { name: string; email: string; 
           {user.isAdmin && link("/admin", "Admin", "admin")}
         </nav>
         <div className="ml-auto flex items-center gap-3 text-sm">
-          <span className="hidden text-white/50 sm:inline">{user.name || user.email}</span>
+          <Link href="/dashboard/account" title="Your account" className={`flex min-h-11 max-w-28 items-center sm:max-w-56 ${active === "account" ? "text-white" : "text-white/60 hover:text-white"}`}>
+            <span className="truncate">{user.name || user.email}</span>
+          </Link>
           <form action="/api/auth/logout" method="post">
-            <button className="text-white/60 hover:text-white">Sign out</button>
+            <button className="min-h-11 whitespace-nowrap text-white/60 hover:text-white">Sign out</button>
           </form>
         </div>
       </div>

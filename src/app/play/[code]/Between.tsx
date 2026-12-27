@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { contestantName, contestants, formatScore, ordinal } from "@/components/game";
 import type { GameView } from "@/engine/views";
 import type { Emit } from "./shared";
+import { standingOf } from "./standing";
 
 /**
  * Between clues there is nothing to press, so show the things players ask out loud:
@@ -17,8 +18,7 @@ export function BetweenClues({ view, emit }: { view: GameView; emit?: Emit }) {
   const ranked = [...contestants(view)].sort((a, b) => (view.scores[b.id] ?? 0) - (view.scores[a.id] ?? 0));
   const scoreOf = (id: string) => view.scores[id] ?? 0;
   const mine = scoreOf(me.contestantId ?? "");
-  const place = 1 + ranked.filter((c) => scoreOf(c.id) > mine).length;
-  const tied = ranked.filter((c) => scoreOf(c.id) === mine).length > 1;
+  const { place, tied } = standingOf(me.contestantId, ranked.map((c) => c.id), view.scores);
   const ahead = [...ranked].reverse().find((c) => scoreOf(c.id) > mine);
   const runnerUp = ranked.find((c) => c.id !== me.contestantId);
   let standing = "";
@@ -27,11 +27,17 @@ export function BetweenClues({ view, emit }: { view: GameView; emit?: Emit }) {
     else standing = `${tied ? "Tied for " : ""}${ordinal(place)} · ${formatScore(scoreOf(ahead!.id) - mine)} behind ${ahead!.name}`;
   }
   const myPick = !!view.controlId && view.controlId === me.contestantId;
-  const top = ranked.slice(0, 5);
-  const rows = top.some((c) => c.id === me.contestantId) || !me.contestantId ? top : [...top.slice(0, 4), ranked.find((c) => c.id === me.contestantId)!];
-  const [tab, setTab] = usePhoneTab();
+  const [kept, keep] = usePhoneTab();
   const canPick = myPick && view.settings.autoHost && !!emit && !view.paused && !view.roundComplete;
   const pick = canPick ? (clueId: string) => void emit!("player:pick", { clueId }) : undefined;
+  // On your turn to pick, the board comes up by itself, for that turn only: the tab you chose for
+  // yourself is still there after it.
+  const [turnTab, setTurnTab] = useState<PhoneTab>("board");
+  useEffect(() => {
+    if (!canPick) setTurnTab("board");
+  }, [canPick]);
+  const tab = canPick ? turnTab : kept;
+  const setTab = canPick ? setTurnTab : keep;
   return (
     <div className="flex flex-1 flex-col gap-3">
       {view.paused ? (
@@ -42,7 +48,11 @@ export function BetweenClues({ view, emit }: { view: GameView; emit?: Emit }) {
         <div className="anim-pop rounded-2xl bg-gold p-4 text-center text-black">
           <div className="text-3xl">🎯</div>
           <div className="text-2xl font-black">Your pick!</div>
-          <div className="text-sm font-medium">{canPick ? "Tap a clue below." : "Call out a category and an amount."}</div>
+          {canPick && tab !== "board" ? (
+            <button type="button" className="mt-2 min-h-11 rounded-xl bg-black/85 px-5 font-semibold text-white" onClick={() => setTab("board")}>Show the board</button>
+          ) : (
+            <div className="text-sm font-medium">{canPick ? "Tap a clue below." : "Call out a category and an amount."}</div>
+          )}
         </div>
       ) : (
         <div className="card text-center text-white/70">{view.controlId ? `${contestantName(view, view.controlId)} picks the next clue.` : view.clue ? "Next clue coming up…" : "Waiting for the next clue…"}</div>
@@ -50,13 +60,13 @@ export function BetweenClues({ view, emit }: { view: GameView; emit?: Emit }) {
       {view.board && (
         <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/5 p-1" role="tablist" aria-label="What to show between clues">
           {(["scores", "board"] as const).map((t) => (
-            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`rounded-lg py-2 text-sm font-semibold ${tab === t ? "bg-gold text-black" : "text-white/70"}`} onClick={() => setTab(t)}>
+            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`min-h-11 rounded-lg py-2 text-sm font-semibold ${tab === t ? "bg-gold text-black" : "text-white/70"}`} onClick={() => setTab(t)}>
               {t === "scores" ? "🏆 Scores" : "▦ Board"}
             </button>
           ))}
         </div>
       )}
-      {view.board && (tab === "board" || canPick) ? <PhoneBoard view={view} onPick={pick} /> : (
+      {view.board && tab === "board" ? <PhoneBoard view={view} onPick={pick} /> : (
       <>
       {standing && (
         <div className="text-center">
@@ -64,6 +74,23 @@ export function BetweenClues({ view, emit }: { view: GameView; emit?: Emit }) {
           <div className="text-xl font-bold">{place === 1 ? "🥇 " : ""}{standing}</div>
         </div>
       )}
+      <Standings view={view} />
+      </>
+      )}
+    </div>
+  );
+}
+
+/** The top five scores, with your own among them wherever you are. */
+export function Standings({ view }: { view: GameView }) {
+  const me = view.me!;
+  const scoreOf = (id: string) => view.scores[id] ?? 0;
+  const ranked = [...contestants(view)].sort((a, b) => scoreOf(b.id) - scoreOf(a.id));
+  const top = ranked.slice(0, 5);
+  const own = ranked.find((c) => c.id === me.contestantId);
+  const rows = !own || top.includes(own) ? top : [...top.slice(0, 4), own];
+  return (
+    <>
       <ol className="flex flex-col gap-1.5">
         {rows.map((c) => {
           const isMe = c.id === me.contestantId;
@@ -81,10 +108,8 @@ export function BetweenClues({ view, emit }: { view: GameView; emit?: Emit }) {
           );
         })}
       </ol>
-      {ranked.length > rows.length && <div className="text-center text-xs text-white/40">+{ranked.length - rows.length} more playing</div>}
-      </>
-      )}
-    </div>
+      {ranked.length > rows.length && <div className="text-center text-xs text-white/55">+{ranked.length - rows.length} more playing</div>}
+    </>
   );
 }
 
@@ -129,7 +154,8 @@ export function PhoneBoard({ view, onPick }: { view: GameView; onPick?: (clueId:
         <span className="min-w-0 truncate uppercase tracking-wide">{view.rounds[view.roundIndex]?.name}</span>
         <span className="shrink-0">{left} of {playable.length} clues left</span>
       </div>
-      <div className="overflow-x-auto rounded-lg bg-black p-[3px]">
+      {/* A board with one or two categories keeps cells of a normal size, in the middle. */}
+      <div className="mx-auto w-full overflow-x-auto rounded-lg bg-black p-[3px]" style={{ maxWidth: `${cols * 6}rem` }}>
         <div className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${cols}, minmax(${PHONE_COL_MIN}, 1fr))` }}>
           {board.categories.map((cat) => (
             <div key={cat.id} className="@container board-cell grid min-h-[3.25rem] place-items-center overflow-hidden px-0.5 py-1 text-center">

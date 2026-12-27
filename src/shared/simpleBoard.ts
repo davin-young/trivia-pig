@@ -179,3 +179,26 @@ export function aiPrompt(topic = "[YOUR TOPIC]"): string {
     "- Text only: no pictures, links or markdown.",
   ].join("\n");
 }
+
+/** The other prompt on the guide page: turn the host's own questions into a board, adding nothing. */
+export function notesPrompt(notes = ""): string {
+  return [
+    "Turn my notes into a trivia board for a quiz game played on a TV. Use only the questions and answers in my notes.",
+    "",
+    "Reply with one JSON object only (no commentary, no code fence) in exactly this shape:",
+    "",
+    JSON.stringify(EXAMPLE_BOARD, null, 2),
+    "",
+    "Rules:",
+    "- Do not invent, add or replace any question, answer or fact. If an answer is missing from my notes, leave \"answer\" empty.",
+    "- Use every question in my notes. Fix only spelling, and split a question from its answer where they run together.",
+    "- Group the questions into categories of up to 5. Keep my categories if there are any; otherwise make up short names (under 25 characters).",
+    "- At most 6 categories in a round and 4 rounds. Order each category from easiest to hardest. Leave out \"values\" to get the usual point values.",
+    "- If my notes name a final question, put it in \"final\". Otherwise leave \"final\" out.",
+    "- Text only: no pictures, links or markdown.",
+    "",
+    "My notes:",
+    "",
+    notes.trim() || "[PASTE YOUR NOTES HERE]",
+  ].join("\n");
+}

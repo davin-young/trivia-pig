@@ -1,3 +1,4 @@
+import { own } from "@/engine/reducer";
 import type { GameState } from "@/engine/types";
 import { prisma } from "./db";
 import { buildRecap } from "./recap";
@@ -15,12 +16,18 @@ export interface SeatResult {
 
 /**
  * What each seat takes away from a finished game. In a team game a player gets their team's
- * score, place and answer counts. Audience members, bots and removed players get nothing.
+ * score, place and answer counts. Audience members, bots and removed players get nothing, and
+ * nobody gets anything from a game that was never played (closed in the lobby, or ended with
+ * everyone on nothing) or one played alone against practice bots.
  */
 export function seatResults(s: GameState): SeatResult[] {
-  if (s.phase !== "finished") return [];
+  if (s.phase !== "finished" || s.startedAt === null) return [];
   const team = s.settings.mode === "team";
-  const standings = rankStandings(contestantsOf(s), s.scores);
+  const everyone = contestantsOf(s);
+  const people = everyone.filter((c) => !own(s.players, c.id)?.bot);
+  if (people.length < 2 && people.length < everyone.length) return [];
+  const standings = rankStandings(people, s.scores);
+  if (standings.every((c) => c.score === 0)) return [];
   const lines = new Map(buildRecap(s).lines.map((l) => [l.id, l]));
   const out: SeatResult[] = [];
   for (const id of s.playerOrder) {

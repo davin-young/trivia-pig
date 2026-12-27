@@ -47,6 +47,46 @@ describe("seatResults", () => {
   });
 });
 
+describe("games that do not count on a player's card", () => {
+  const join = (act: ReturnType<typeof play>["act"], id: string, bot = false) => act({ type: "player/join", playerId: id, name: id, signature: null, ...(bot ? { bot } : {}) });
+
+  it("one closed in the lobby, and one that ended with everyone on nothing", () => {
+    const { g, act } = play();
+    join(act, "a");
+    join(act, "b");
+    act({ type: "game/end" });
+    expect(seatResults(g.state)).toEqual([]);
+
+    const started = play();
+    join(started.act, "a");
+    join(started.act, "b");
+    started.act({ type: "game/start", dailyDoubles: {} });
+    started.act({ type: "game/end" });
+    expect(started.g.state.phase).toBe("finished");
+    expect(seatResults(started.g.state)).toEqual([]);
+  });
+
+  it("bots take no place from people, and a rehearsal alone with bots is no game", () => {
+    const { g, act } = play();
+    join(act, "a");
+    join(act, "b");
+    join(act, "bot_1", true);
+    act({ type: "game/start", dailyDoubles: {} });
+    act({ type: "score/adjust", contestantId: "bot_1", delta: 900 });
+    act({ type: "score/adjust", contestantId: "a", delta: 200 });
+    act({ type: "game/end" });
+    expect(seatResults(g.state).map((r) => [r.playerId, r.place, r.contestants])).toEqual([["a", 1, 2], ["b", 2, 2]]);
+
+    const alone = play();
+    join(alone.act, "a");
+    join(alone.act, "bot_1", true);
+    alone.act({ type: "game/start", dailyDoubles: {} });
+    alone.act({ type: "score/adjust", contestantId: "a", delta: 200 });
+    alone.act({ type: "game/end" });
+    expect(seatResults(alone.g.state)).toEqual([]);
+  });
+});
+
 describe("totals", () => {
   it("adds up games and leaves team answer counts out", () => {
     const t = totals([

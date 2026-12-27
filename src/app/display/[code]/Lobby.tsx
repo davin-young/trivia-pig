@@ -3,7 +3,7 @@
 // The room screen shown while people join and during a break: the name cards, the way in,
 // the lobby games and the sizing that makes them fit.
 
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { sound } from "@/client/sound";
 import type { GameView } from "@/engine/views";
 import { TEAM_COLORS } from "@/shared/lists";
@@ -12,6 +12,7 @@ import { LOBBY_GAME_INFO, PARTY_KINDS } from "@/shared/minigames";
 import { Ink } from "@/components/Ink";
 import { APP_NAME, Signature, formatScore, useCountdown, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
+import { BreakCountdown, WatchingContext } from "./extras";
 
 /** Deterministic little tilt per card so the wall of names looks hand-pinned, not gridded. */
 const TILTS = [-2.2, 1.6, -1.1, 2.4, -1.8, 0.9, 2, -2.6, 1.2, -0.7];
@@ -43,26 +44,28 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
   const open = view.lobbyLocked || !canJoin ? 0 : n === 0 ? 3 : 1;
   // Nobody in yet and nothing being played: the way in has the screen to itself.
   const alone = n === 0 && !round;
+  const watching = useContext(WatchingContext);
   const wall = useRef<HTMLDivElement>(null);
-  const fit = useCardFit(wall, n + open, onBreak ? CARD_RATIO_SCORED : CARD_RATIO);
+  const fit = useCardFit(wall, n + open, (onBreak ? CARD_RATIO_SCORED : CARD_RATIO) * (watching ? WATCH_CARD : 1));
   const teamOf = (id: string | null) => view.teams.find((t) => t.id === id);
 
   return (
     <div className="lobby-bg flex h-full flex-col gap-[2vmin] p-[3vmin]">
-      <header className="flex items-center gap-[3vmin]">
-        <div className="min-w-0 flex-1">
-          <div className="cat-text text-[2.6vmin] text-white/60">
+      <header className="flex items-center gap-[3vmin] watch:max-sm:flex-wrap">
+        <div className="min-w-0 flex-1 watch:max-sm:basis-full">
+          <div className="cat-text text-[2.6vmin] watch:text-[max(12px,2.6vmin)] text-white/60">
             🐷 {APP_NAME}
-            {onBreak && <span className="ml-[1.6vmin] rounded-full bg-gold px-[1.4vmin] py-[0.2vmin] text-[2.2vmin] text-black">☕ Break · scores so far</span>}
+            {onBreak && <span className="ml-[1.6vmin] rounded-full whitespace-nowrap bg-gold px-[1.4vmin] py-[0.2vmin] text-[2.2vmin] watch:text-[max(12px,2.2vmin)] text-black ![text-shadow:none]">☕ Break · scores so far</span>}
           </div>
           <h1 className="cat-text truncate text-[5.5vmin] leading-tight text-white">{view.title}</h1>
         </div>
+        {onBreak && <BreakCountdown view={view} now={now} className="text-[8vmin] leading-none" />}
         {!canJoin ? null : view.settings.hideCode ? (
           <div className="flex shrink-0 items-center gap-[2vmin] rounded-[2vmin] bg-black/35 px-[2.6vmin] py-[1.8vmin] shadow-xl ring-1 ring-white/10">
             <span className="text-[5vmin]">🤫</span>
             <div>
               <div className="cat-text text-[3vmin] text-gold">Room code hidden</div>
-              <div className="text-[2.1vmin] text-white/70">The host will send you the link to join.</div>
+              <div className="text-[2.1vmin] watch:text-[max(12px,2.1vmin)] text-white/70">The host will send you the link to join.</div>
             </div>
           </div>
         ) : null}
@@ -80,12 +83,12 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
               className={`${alone ? "w-[50vmin]" : "w-[38vmin]"} shrink-0 rounded-[2vmin] bg-white p-[1.6vmin] shadow-2xl transition-[width] duration-500 [&>svg]:h-auto [&>svg]:w-full`}
             />
           )}
-          <div className="text-center text-[2.2vmin] text-white/70">
+          <div className="text-center text-[2.2vmin] watch:text-[max(12px,2.2vmin)] text-white/70">
             or go to <span className="cat-text text-[2.8vmin] text-gold">{host}/join</span> and enter
           </div>
           <div className="flex gap-[0.8vmin]" aria-label={`Room code ${view.code}`}>
             {view.code.split("").map((ch, i) => (
-              <span key={i} className="money grid h-[8vmin] w-[6vmin] place-items-center rounded-[1.2vmin] bg-white text-[6.4vmin] leading-none text-[var(--board-edge)] shadow-lg">
+              <span key={i} className="money grid h-[8vmin] w-[6vmin] place-items-center rounded-[1.2vmin] bg-white text-[6.4vmin] leading-none !text-[var(--board-edge)] shadow-lg ![text-shadow:none]">
                 {ch}
               </span>
             ))}
@@ -101,7 +104,7 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
           </Suspense>
         </GameFit>
       )}
-      <div ref={wall} className={`grid min-h-0 min-w-0 flex-1 place-content-center overflow-hidden ${stage ? "hidden" : ""}`} style={{ gridTemplateColumns: `repeat(${fit.cols}, ${fit.w}px)`, gap: fit.gap, fontSize: fit.w * 0.075 }}>
+      <div ref={wall} className={`grid min-h-0 min-w-0 flex-1 place-content-center overflow-hidden watch:[align-content:safe_center] watch:overflow-y-auto ${stage ? "hidden" : ""}`} style={{ gridTemplateColumns: `repeat(${fit.cols}, ${fit.w}px)`, gap: fit.gap, fontSize: Math.max(fit.w * 0.075, watching ? MIN_CARD_EM_WATCH : 0) }}>
         {list.map((p) => {
           const color = (view.settings.mode === "team" && teamOf(p.teamId)?.color) || TEAM_COLORS[p.index % TEAM_COLORS.length];
           const away = !p.bot && presence?.players[p.id] !== undefined && presence.players[p.id] !== "online";
@@ -138,7 +141,7 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
         })}
         {Array.from({ length: open }, (_, i) => (
           <div key={`open${i}`} className="flex flex-col rounded-[0.7em] border-[0.15em] border-dashed border-white/15 p-[0.4em]">
-            <div className="grid aspect-[5/2] w-full place-items-center text-[0.9em] text-white/30">{i === 0 ? "Your name here" : ""}</div>
+            <div className="grid aspect-[5/2] w-full place-items-center text-[0.9em] text-white/50">{i === 0 ? "Your name here" : ""}</div>
             <div className="mt-[0.3em] h-[1.19em]" />
           </div>
         ))}
@@ -154,7 +157,7 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
 
       </div>
 
-      <footer className="flex h-[7.4vmin] shrink-0 items-center justify-between gap-[3vmin] text-[2.6vmin] leading-tight [&>div:last-child]:line-clamp-2 [&>div:last-child]:min-w-0 [&>div:last-child]:text-right">
+      <footer className="flex h-[7.4vmin] shrink-0 items-center justify-between gap-[3vmin] text-[2.6vmin] watch:h-[max(34px,7.4vmin)] watch:text-[max(12px,2.6vmin)] leading-tight [&>div:last-child]:line-clamp-2 [&>div:last-child]:min-w-0 [&>div:last-child]:text-right">
         <div className="shrink-0 whitespace-nowrap text-white/80">
           <span className="money text-[3.6vmin] text-gold">{n}</span> {n === 1 ? "player is" : "players are"} in
           {view.crowd.count + (presence?.spectators ?? 0) > 0 && <span className="text-white/60"> · {view.crowd.count + (presence?.spectators ?? 0)} watching</span>}
@@ -194,6 +197,10 @@ function StartCountdown({ at, now }: { at: number; now: () => number }) {
     </div>
   );
 }
+
+/** On a watcher's phone the text of a card is no smaller than this, and the card is taller for it. */
+const MIN_CARD_EM_WATCH = 12;
+const WATCH_CARD = 0.8;
 
 /** Width / height of one name card, including its label (kept a little generous so tilted cards never clip). */
 const CARD_RATIO = 1.62;

@@ -1,7 +1,7 @@
 import { gameNow } from "@/shared/clock";
 import type { Server, Socket } from "socket.io";
 import { nanoid } from "nanoid";
-import { clientEvents, handshakeSchema, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent } from "@/shared/protocol";
+import { clientEvents, handshakeSchema, hostIntentSchema, SCOREKEEPER_INTENTS, type Ack, type ClientEvent, type HostIntent } from "@/shared/protocol";
 import { containsProfanity, cleanName } from "./profanity";
 import { TokenBucket, hit } from "./rateLimit";
 import { NetStats } from "./buzzQueue";
@@ -14,8 +14,10 @@ import { gameIdFromWatchToken } from "./watchToken";
 import { userFromSessionToken } from "./auth";
 import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
+import { catchUp } from "./nextGame";
 import { compactDrawing } from "@/shared/strokes";
-import { beforeStart, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
+import type { RulingFix } from "@/engine/types";
+import { beforeStart, contestantOf, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
 import { env } from "./env";
 import { isPushEndpoint, type PushSubscriptionJson } from "./push";
@@ -36,7 +38,7 @@ export const prismaSocketAuthDeps: SocketAuthDeps = {
   hostRoleFor,
   async verifyGrant(token, gameId) {
     const g = await pairing.verifyGrant(token, gameId);
-    return g ? { userId: g.userId, role: g.role } : null;
+    return g ? { userId: g.userId, role: g.role, expiresAt: g.expiresAt } : null;
   },
   async playerIdForToken(gameId, tokenHash) {
     const p = await prisma.gamePlayer.findFirst({ where: { gameId, tokenHash } });
@@ -103,6 +105,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
         code: id.game.code,
         userId: id.role === "host" ? id.userId : undefined,
         hostRole: id.role === "host" ? id.hostRole : undefined,
+        grantUntil: id.role === "host" ? id.grantUntil : undefined,
         playerId: id.role === "player" ? id.playerId : undefined,
         spectator: id.role === "display" ? id.spectator : undefined,
         viaWatch: id.role !== "host" && id.viaWatch ? true : undefined,
@@ -156,6 +159,8 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
       }
       manager.cancelEvict(game.id);
       if (raw.connected) game.attach(socket);
+      // It may have been asleep when the room moved to the next game.
+      if (raw.connected && game.state.phase === "finished") void catchUp(game, socket);
       logEvent("socket.connect", { ...who(), name: playerNameOf(game), recovered: raw.recovered || undefined, phase: game.state.phase, sockets: game.sockets.size });
       return game;
     });
@@ -247,7 +252,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
           reply(res);
         } catch (err) {
           console.error("[socket %s]", event, err);
-          reply({ ok: false, error: "Server error" });
+          reply({ ok: false, error: "The server had a problem with that. Try once more." });
         }
       });
     }
@@ -300,7 +305,18 @@ function handlersFor(role: "display" | "host" | "player"): Partial<Record<Client
   };
 }
 
-const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
+const KEEPER_ONLY = "Scorekeepers can only rule and change scores. Ask the host.";
+
+/** Why the engine turned a host's step down, in words that say what to do about it. */
+export function refusal(type: HostIntent["type"]): string {
+  if (type === "clue/open") return "A clue is already open, or the game is on a break. Go back to the board first.";
+  if (type === "clue/judge") return "Nobody is answering right now.";
+  if (type.startsWith("buzzers/")) return "The buzzers cannot do that now: the clue is closed or answered.";
+  if (type === "clue/close" || type === "clue/reveal" || type === "clue/nobody") return "That clue is already closed or answered.";
+  return "That has already been done, or the game has moved on.";
+}
+
+export const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
   "host:action": (game, socket, payload: { action: unknown }) => {
     const intent = hostIntentSchema.parse(payload.action);
     if (socket.data.hostRole === "SCOREKEEPER" && !SCOREKEEPER_INTENTS.has(intent.type)) {
@@ -322,27 +338,45 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (intent.type === "final/showWagerAll") {
       return game.showAllFinalWagers(`host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Rule on an answer first: there is no wager to reveal yet" };
     }
+    if (intent.type === "allPlay/judgeMany") {
+      return game.judgeAllPlay(intent.contestantIds, intent.correct, `host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Those answers have been ruled on already" };
+    }
+    if (intent.type === "final/judgeMany") {
+      return game.judgeFinal(intent.contestantIds, intent.correct, `host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "Those answers have been ruled on already" };
+    }
+    if (intent.type === "player/approveAll") {
+      return game.approveDrawings(intent.playerIds, `host:${socket.data.userId}`) > 0 ? { ok: true } : { ok: false, error: "No drawings are waiting" };
+    }
     if (intent.type === "buzzers/unlock") {
-      return game.openBuzzers(`host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+      return game.openBuzzers(`host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: refusal(intent.type) }));
     }
     const action = game.resolveIntent(intent);
     if (!action) return { ok: false, error: "Nothing to do" };
     if (action.type === "clue/judge" && !action.correct) {
-      return game.ruleWrong(action, `host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" }));
+      return game.ruleWrong(action, `host:${socket.data.userId}`).then((ok) => (ok ? { ok: true } : { ok: false, error: refusal(intent.type) }));
     }
     const res = game.dispatch(action, `host:${socket.data.userId}`);
-    return res.ok ? { ok: true } : { ok: false, error: "That action isn't valid right now" };
+    return res.ok ? { ok: true } : { ok: false, error: refusal(intent.type) };
   },
   "host:undo": (game, socket, payload: { seq: number; undone: boolean }) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     return game.setUndone(payload.seq, payload.undone) ? { ok: true } : { ok: false, error: "Can't change that step" };
   },
   "host:undoLast": (game, socket) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
-    return game.undoLast() ? { ok: true } : { ok: false, error: "Nothing to undo" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
+    const undid = game.undoLast();
+    return undid !== null ? { ok: true, data: { undid } } : { ok: false, error: "Nothing to undo" };
+  },
+  "host:fixRuling": (game, socket, payload: { seq: number; to: RulingFix }) => {
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
+    return game.fixRuling(payload.seq, payload.to, `host:${socket.data.userId}`) ? { ok: true } : { ok: false, error: "That ruling can't be changed any more" };
+  },
+  "host:stay": (game, socket) => {
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
+    return game.stayOnClue() ? { ok: true } : { ok: false, error: "The board is already back" };
   },
   "host:backToLobby": (game, socket) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     return game.backToLobby() ? { ok: true } : { ok: false, error: "The game is already under way. Use History to undo steps." };
   },
   // A scorekeeper may do this too: it only takes back a ruling they are allowed to make.
@@ -361,7 +395,7 @@ const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
     return game.miniControl(payload) ? { ok: true } : { ok: false, error: "Lobby games are off, or the game is being played" };
   },
   "host:sound": (game, socket, payload: { id: string }) => {
-    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: "Not allowed" };
+    if (socket.data.hostRole === "SCOREKEEPER") return { ok: false, error: KEEPER_ONLY };
     game.emitSound(payload.id);
     return { ok: true };
   },
@@ -413,7 +447,10 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (seat?.banned) return { ok: false, error: "You can't rejoin this game" };
     // A removed player's old token does not undo the removal: they come back as a new player
     // (below), if the lobby still lets people in. The host can restore the old seat.
-    if (existing && seat && !seat.removed) {
+    // Someone in the audience who asks to play gets a player's seat instead (below). Never through
+    // a watch link: its holder may only watch.
+    const promote = !!seat?.audience && !seat.removed && !payload.audience && !socket.data.viaWatch;
+    if (existing && seat && !seat.removed && !promote) {
       // Only a real change goes in the log, and it is rationed like any other redraw.
       if (name !== seat.name || signature || avatar) {
         if (!game.canChangeProfile(existing)) return { ok: false, error: TOO_MANY_CHANGES };
@@ -429,7 +466,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const audience = !!payload.audience || !!socket.data.viaWatch;
     const playerId = `${audience ? "a" : "p"}_${nanoid(10)}`;
     const res = game.dispatch(
-      audience ? { type: "player/join", playerId, name, signature: null, audience: true } : { type: "player/join", playerId, name, signature, avatar, teamId: payload.teamId ?? null },
+      audience ? { type: "player/join", playerId, name, signature: null, audience: true } : { type: "player/join", playerId, name, signature, avatar, teamId: payload.teamId ?? null, ...(promote ? { from: existing! } : {}) },
       `player:${playerId}`,
     );
     if (!res.ok) {
@@ -446,20 +483,46 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const token = randomToken();
     await prisma.gamePlayer.create({ data: { gameId: game.id, playerId, tokenHash: sha256(token) } });
     game.bindPlayer(socket, playerId);
-    logEvent("player.seat", { game: game.code, player: playerId, name, how: audience ? "audience" : "new", phase: game.state.phase });
+    logEvent("player.seat", { game: game.code, player: playerId, name, how: audience ? "audience" : promote ? "from audience" : "new", phase: game.state.phase });
     return { ok: true, data: { playerId, playerToken: token } };
   },
-  "player:signature": (game, socket, payload: { signature: import("@/shared/strokes").Drawing | null; avatar?: import("@/shared/strokes").Drawing | null }) => {
+  "player:signature": (
+    game,
+    socket,
+    payload: { signature?: import("@/shared/strokes").Drawing | null; avatar?: import("@/shared/strokes").Drawing | null; name?: string },
+  ) => {
     const pid = socket.data.playerId;
-    if (!pid) return { ok: false, error: "Join first" };
+    const p = pid ? own(game.state.players, pid) : undefined;
+    if (!pid || !p) return { ok: false, error: "Join first" };
+    const name = payload.name === undefined ? undefined : cleanName(payload.name);
+    if (name !== undefined && !name) return { ok: false, error: "Enter a name" };
+    if (name && containsProfanity(name)) return { ok: false, error: "Please choose a different name" };
     if (!game.canChangeProfile(pid)) return { ok: false, error: TOO_MANY_CHANGES };
     if (!drawingThrottle(socket)) return { ok: false, error: "Slow down" };
     const avatar = payload.avatar === undefined || !game.state.settings.avatars ? undefined : payload.avatar ? compactDrawing(payload.avatar) : null;
-    const res = game.dispatch(
-      { type: "player/signature", playerId: pid, signature: payload.signature ? compactDrawing(payload.signature) : null, ...(avatar !== undefined ? { avatar } : {}) },
-      `player:${pid}`,
-    );
-    return res.ok ? { ok: true } : { ok: false, error: "Couldn't update" };
+    // Only a name: the drawings, and the host's approval of them, stay as they are.
+    if (payload.signature !== undefined || avatar !== undefined) {
+      const signature = payload.signature === undefined ? p.signature : payload.signature ? compactDrawing(payload.signature) : null;
+      const res = game.dispatch({ type: "player/signature", playerId: pid, signature, ...(avatar !== undefined ? { avatar } : {}) }, `player:${pid}`);
+      if (!res.ok) return { ok: false, error: "Couldn't update" };
+    }
+    if (name && name !== p.name && !p.removed && !p.audience) game.dispatch({ type: "player/rename", playerId: pid, name }, `player:${pid}`);
+    return { ok: true };
+  },
+  "player:team": (game, socket, payload: { teamId: string }) => {
+    const pid = socket.data.playerId;
+    const s = game.state;
+    const p = pid ? own(s.players, pid) : undefined;
+    if (!pid || !p || p.removed || p.audience) return { ok: false, error: "Join first" };
+    if (s.settings.mode !== "team") return { ok: false, error: "This game has no teams" };
+    if (!s.teams.some((t) => t.id === payload.teamId)) return { ok: false, error: "That team is gone. Pick another." };
+    if (p.teamId === payload.teamId) return { ok: true };
+    // Once the game is on, a team is for good: nobody hops to whoever is ahead. The host still can move anyone.
+    if (!beforeStart(s) && contestantOf(s, pid)) return { ok: false, error: "The game has started. Ask the host to move you." };
+    const now = gameNow();
+    if (now - (lastTeamAt.get(socket) ?? 0) < 800) return { ok: false, error: "Slow down" };
+    lastTeamAt.set(socket, now);
+    return game.dispatch({ type: "team/assign", playerId: pid, teamId: payload.teamId }, `player:${pid}`).ok ? { ok: true } : { ok: false, error: "Couldn't change your team" };
   },
   "player:start": (game, socket, payload: { cancel?: boolean }) => {
     const pid = socket.data.playerId;
@@ -548,24 +611,24 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const res = game.dispatch({ type: "player/vote", playerId: pid, correct: payload.correct }, `player:${pid}`);
     return res.ok ? { ok: true } : { ok: false, error: "Voting has closed" };
   },
-  "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
+  "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string; whole?: boolean }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
     if (!answerThrottle(socket)) return { ok: false, error: "Slow down" };
     if (!game.canSubmitAnswer(pid)) return { ok: false, error: "Too many answers" };
     const res = game.dispatch(
-      { type: "player/finalAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed },
+      { type: "player/finalAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed, ...(payload.whole ? { whole: true } : {}) },
       `player:${pid}`,
     );
     return res.ok ? { ok: true } : { ok: false, error: "Answers are closed" };
   },
-  "player:allPlayAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
+  "player:allPlayAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string; whole?: boolean }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
     if (!answerThrottle(socket)) return { ok: false, error: "Slow down" };
     if (!game.canSubmitAnswer(pid)) return { ok: false, error: "Too many answers" };
     const res = game.dispatch(
-      { type: "player/allPlayAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed },
+      { type: "player/allPlayAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed, ...(payload.whole ? { whole: true } : {}) },
       `player:${pid}`,
     );
     return res.ok ? { ok: true } : { ok: false, error: "Answers are closed" };
@@ -600,3 +663,4 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
 
 const lastReactAt = new WeakMap<object, number>();
 const lastCheerAt = new WeakMap<object, number>();
+const lastTeamAt = new WeakMap<object, number>();

@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* The big screen opened from a /watch link, mostly on a phone: `watch:` raises the smallest text there. */
+@custom-variant watch (&:where([data-watching] *));
+
 :root {
   --board: #0a1a9e;
   --board-deep: #050c5c;
@@ -83,13 +86,13 @@ button:disabled {
   @apply btn border border-line bg-panel-2 text-white hover:bg-[#262e5c];
 }
 @utility btn-ok {
-  @apply btn bg-green-600 text-white hover:bg-green-500;
+  @apply btn bg-green-700 text-white hover:bg-green-600;
 }
 @utility btn-bad {
   @apply btn bg-red-600 text-white hover:bg-red-500;
 }
 @utility input {
-  @apply w-full rounded-lg border border-line bg-[#0e1330] px-3 py-2 text-white outline-none placeholder:text-white/30 focus:border-gold;
+  @apply w-full rounded-lg border border-line bg-[#0e1330] px-3 py-2 text-white outline-none placeholder:text-white/50 focus:border-gold;
 }
 @utility card {
   @apply rounded-2xl border border-line bg-panel p-4;
@@ -431,8 +434,17 @@ button:disabled {
   .anim-name-in,
   .anim-chip,
   .anim-card-flip,
-  .anim-suspense {
+  .anim-suspense,
+  .anim-clue,
+  .anim-dd,
+  .anim-jump,
+  .podium-buzzed,
+  .podium-glow::after {
     animation: none;
+  }
+  /* No pulse, but the glow itself stays: it says who is answering. */
+  .podium-buzzed {
+    box-shadow: 0 0 0 0.3vmin var(--gold), 0 0 3vmin 0.6vmin color-mix(in srgb, var(--gold) 75%, transparent);
   }
 }
 @keyframes react-float {

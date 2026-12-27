@@ -22,6 +22,8 @@ const putBody = z.object({
   content: z.unknown().optional(),
   /** Revision the editor last loaded or saved. Omit to overwrite regardless. */
   baseRev: z.number().int().min(0).optional(),
+  /** Keep the stored board as a version with this label before saving over it, however recent the last one is. */
+  snapshot: z.string().max(80).optional(),
 });
 
 /** Autosave target. Snapshots a version at most every 10 minutes. */
@@ -39,7 +41,7 @@ export async function PUT(req: Request, ctx: Ctx) {
     return err("Invalid JSON");
   }
   const parsed = putBody.safeParse(raw);
-  if (!parsed.success) return err("Invalid update");
+  if (!parsed.success) return err("That could not be saved. Reload the page and try again.");
   let content;
   if (parsed.data.content !== undefined) {
     try {
@@ -48,10 +50,12 @@ export async function PUT(req: Request, ctx: Ctx) {
       return err(`Board content is invalid: ${(e as Error).message.slice(0, 200)}`);
     }
   }
-  await maybeSnapshot(board);
+  const base = parsed.data.baseRev;
+  // A save that is about to be refused must not leave a version behind on every retry.
+  const label = parsed.data.snapshot;
+  if (base === undefined || base === board.rev) await maybeSnapshot(board, label !== undefined, label);
   // Compare-and-swap on the revision so two editors (or a typo fix made during
   // a live game) can never silently overwrite each other.
-  const base = parsed.data.baseRev;
   const res = await prisma.board.updateMany({
     where: { id: board.id, ...(base !== undefined ? { rev: base } : {}) },
     data: {

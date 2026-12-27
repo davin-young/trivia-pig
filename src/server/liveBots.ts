@@ -1,7 +1,7 @@
 import { gameNow } from "@/shared/clock";
 import { nanoid } from "nanoid";
 import { activePlayers } from "@/engine/reducer";
-import { BOT_NAMES } from "@/shared/protocol";
+import { BOT_ID_PREFIX, BOT_NAMES } from "@/shared/lists";
 import type { LiveGame } from "./live";
 
 const BOT_GUESSES = ["What is... 42?", "Who is Beep Boop?", "What is electricity?", "I was told there would be no math", "What is a toaster?", "Who is my creator?"];
@@ -25,7 +25,7 @@ export class Bots {
     for (let i = 0; i < count; i++) {
       const name = BOT_NAMES.find((n) => !taken.has(n)) ?? `Bot ${nanoid(3)}`;
       taken.add(name);
-      const playerId = `bot_${nanoid(8)}`;
+      const playerId = `${BOT_ID_PREFIX}${nanoid(8)}`;
       if (this.game.dispatch({ type: "player/join", playerId, name, signature: null, bot: true }, by).ok) added++;
     }
     return added;

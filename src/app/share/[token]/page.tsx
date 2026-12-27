@@ -1,29 +1,45 @@
+import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/server/db";
 import { parseContent } from "@/server/boards";
+import { countClues, sharedBoardLine } from "@/shared/boardLine";
 import { currentUser } from "@/server/session";
 import { BoardPreview } from "@/components/builder/BoardPreview";
 import { APP_NAME } from "@/shared/app";
+import { linkPreview } from "@/shared/site";
 import { CopyBoardButton } from "./CopyBoardButton";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Shared board", robots: { index: false } };
+
+/** The board behind a share link, or null. One query for the page and its preview text. */
+const sharedBoard = cache(async (token: string) => {
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return null;
+  const board = await prisma.board.findUnique({ where: { shareToken: token }, include: { owner: { select: { name: true } } } });
+  if (!board || board.status === "TRASHED") return null;
+  try {
+    return { ...board, content: parseContent(board.content) };
+  } catch {
+    return null;
+  }
+});
+
+/** Which board it is, for the link's preview. Category names appear; clues and answers never do. */
+export async function generateMetadata({ params }: { params: Promise<{ token: string }> }): Promise<Metadata> {
+  const board = await sharedBoard((await params).token);
+  const base: Metadata = { title: "Shared board", robots: { index: false } };
+  if (!board) return base;
+  return { ...base, title: board.title, ...linkPreview(board.title, sharedBoardLine(board.content, board.owner.name)) };
+}
 
 export default async function SharedBoardPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) notFound();
-  const board = await prisma.board.findUnique({ where: { shareToken: token }, include: { owner: { select: { name: true } } } });
-  if (!board || board.status === "TRASHED") notFound();
+  const board = await sharedBoard(token);
+  if (!board) notFound();
   const user = await currentUser();
-  let content;
-  try {
-    content = parseContent(board.content);
-  } catch {
-    notFound();
-  }
-  const clueCount = content.rounds.reduce((n, r) => n + r.categories.reduce((m, c) => m + c.clues.filter((q) => q.text.trim()).length, 0), 0);
+  const { content } = board;
+  const clueCount = countClues(content);
   return (
     <div className="min-h-dvh">
       <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3 px-4 py-4">
@@ -44,7 +60,7 @@ export default async function SharedBoardPage({ params }: { params: Promise<{ to
       <div className="h-[80dvh] overflow-hidden border-y border-line">
         <BoardPreview content={content} title={board.title} />
       </div>
-      <p className="px-4 py-3 text-center text-xs text-white/40">Click a clue to see it, click again for the answer. Spoiler warning: this shows every answer.</p>
+      <p className="px-4 py-3 text-center text-xs text-white/55">Click a clue to see it, click again for the answer. Spoiler warning: this shows every answer.</p>
     </div>
   );
 }

@@ -357,6 +357,10 @@ async function main() {
   await tv.shot("tv-all-play-teams");
   await tact({ type: "game/end" });
 
+  // ---- "Record audio" in the editor: our own header must leave the microphone to the person's choice
+  const mic = await fetch(`${BASE}/try`);
+  check("the site's own header does not block the microphone", /microphone=\(self\)/.test(mic.headers.get("permissions-policy") ?? ""), mic.headers.get("permissions-policy") ?? "");
+
   // ---- when a page's code breaks, and an address with nothing at it
   const crash = await tab("", false);
   await crash.go(`${BASE}/display/crash-check`);

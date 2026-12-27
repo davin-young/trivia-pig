@@ -34,14 +34,15 @@ export function useOrigin() {
 
 const DOT: Record<string, string> = {
   online: "bg-green-500",
-  connecting: "bg-yellow-400 animate-pulse",
-  reconnecting: "bg-yellow-400 animate-pulse",
-  offline: "bg-neutral-500",
+  // Shape as well as colour: green and yellow look alike to about one man in twelve.
+  connecting: "border-2 border-yellow-400 bg-[linear-gradient(90deg,var(--color-yellow-400)_50%,transparent_50%)] motion-safe:animate-pulse",
+  reconnecting: "border-2 border-yellow-400 bg-[linear-gradient(90deg,var(--color-yellow-400)_50%,transparent_50%)] motion-safe:animate-pulse",
+  offline: "border-2 border-neutral-400",
   error: "bg-red-500",
 };
 
 export function StatusDot({ status, className }: { status: ConnStatus | PresenceStatus; className?: string }) {
-  return <span title={status} className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[status] ?? "bg-neutral-500"} ${className ?? ""}`} />;
+  return <span title={status} role="img" aria-label={status} className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[status] ?? "bg-neutral-500"} ${className ?? ""}`} />;
 }
 
 const LINK_WORD = { fair: "slow link", poor: "weak link" } as const;
@@ -169,11 +170,21 @@ export function useDelta(value: number, holdMs = 2000): { amount: number; key: n
 
 // ------------------------------------------------------------------ podium
 
+/** The letters in the longest word of a name: a line of text cannot be narrower than that. */
+export function longestWord(text: string): number {
+  return Math.max(1, ...text.trim().split(/\s+/).map((w) => w.length));
+}
+
 export function Signature({ player, className }: { player: PlayerView; className?: string }) {
   if (player.signature && player.signature.strokes.length) return <Ink drawing={player.signature} className={className} title={player.name} />;
+  // A typed name is set as big as the text around it, or smaller when its longest word would not
+  // fit across the box (cqw: a hundredth of the box's width) or it runs to three lines.
+  const lines = player.name.trim().split(/\s+/).length >= 3 ? 0.75 : 1;
   return (
-    <div className={`grid place-items-center ${className ?? ""}`}>
-      <span className="font-[family-name:var(--f-display)] text-[1em] uppercase">{player.name}</span>
+    <div className={`@container grid place-items-center ${className ?? ""}`}>
+      <span className="text-center text-balance font-[family-name:var(--f-display)] leading-none uppercase" style={{ fontSize: `min(${lines}em, ${Math.round((185 * lines) / longestWord(player.name))}cqw)` }}>
+        {player.name}
+      </span>
     </div>
   );
 }

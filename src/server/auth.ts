@@ -5,6 +5,7 @@ import { demoBoard, DEMO_TITLE } from "@/shared/demoBoard";
 import { prisma } from "./db";
 import { randomToken, sha256 } from "./crypto";
 import { env } from "./env";
+import { safeNext } from "@/shared/safeNext";
 
 export const SESSION_COOKIE = "jp_session";
 export const SESSION_DAYS = 30;
@@ -25,10 +26,10 @@ export async function checkPassword(pw: string, hash: string | null | undefined)
   return false;
 }
 
-export async function createSession(userId: string): Promise<{ token: string; expiresAt: Date }> {
+export async function createSession(userId: string, viaEmail = false): Promise<{ token: string; expiresAt: Date }> {
   const token = randomToken();
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000);
-  await prisma.session.create({ data: { tokenHash: sha256(token), userId, expiresAt } });
+  await prisma.session.create({ data: { tokenHash: sha256(token), userId, expiresAt, viaEmail } });
   return { token, expiresAt };
 }
 
@@ -73,12 +74,14 @@ export async function createUser(email: string, password: string | null, name = 
   return user;
 }
 
-export async function createMagicLink(email: string): Promise<string> {
+/** `next`: where on this site the person was going. It is checked here and again when the link is followed. */
+export async function createMagicLink(email: string, next?: string): Promise<string> {
   const token = randomToken();
   await prisma.magicLink.create({
     data: { tokenHash: sha256(token), email: normaliseEmail(email), expiresAt: new Date(Date.now() + 15 * 60_000) },
   });
-  return `${env.appUrl}/api/auth/magic?token=${encodeURIComponent(token)}`;
+  const dest = next ? safeNext(next, "") : "";
+  return `${env.appUrl}/api/auth/magic?token=${encodeURIComponent(token)}${dest ? `&next=${encodeURIComponent(dest)}` : ""}`;
 }
 
 /** Returns the user for a valid, unused magic link (creating the account if signups are allowed). */

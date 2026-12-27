@@ -99,9 +99,9 @@ export function ClueEditor({
               <span className="block text-xs text-white/50">Used when the game&apos;s Daily Double placement is “as marked on board”.</span>
             </span>
           </label>
-          <MediaPicker label="Clue media (shown with the clue)" value={clue.media} onChange={(m) => onChange({ media: m })} />
-          <MediaPicker label="Answer media (shown when the answer is revealed)" value={clue.answerMedia} onChange={(m) => onChange({ answerMedia: m })} />
-          <p className="text-xs text-white/40">Enter in the answer field (or Ctrl+Enter) saves and moves to the next clue. Esc closes. Changes save automatically.</p>
+          <MediaPicker key={`m-${clue.id}`} label="Clue media (shown with the clue)" value={clue.media} onChange={(m) => onChange({ media: m })} />
+          <MediaPicker key={`a-${clue.id}`} label="Answer media (shown when the answer is revealed)" value={clue.answerMedia} onChange={(m) => onChange({ answerMedia: m })} />
+          <p className="text-xs text-white/55">Enter in the answer field (or Ctrl+Enter) saves and moves to the next clue. Esc closes. Changes save automatically.</p>
         </div>
       </div>
     </div>

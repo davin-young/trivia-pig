@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useGame } from "@/client/useGame";
 import { useWakeLock } from "@/client/useWakeLock";
@@ -9,6 +10,7 @@ import { useClueFont } from "@/client/warmFont";
 import type { GameView } from "@/engine/views";
 import type { FxEvent, HostIntent, PresenceView } from "@/shared/protocol";
 import { ConnBanner, LinkDot, StatusDot, contestants, formatScore, useBoardTheme } from "@/components/game";
+import { Dialog, useTopDialog } from "@/components/Dialog";
 import { BoardCheckNotice } from "@/components/builder/BoardCheckNotice";
 import { MainPane } from "./main";
 import { usePrivacyMode } from "./Peek";
@@ -29,10 +31,15 @@ export interface HostCtx {
   emit: ReturnType<typeof useGame>["emit"];
   now: () => number;
   gameId: string;
+  /** The board this game was started from (null when it is gone). */
+  boardId: string | null;
   role: string;
-  toast: (msg: string) => void;
-  /** Open one of the side sheets (Devices, Settings…). */
-  openPanel: (p: Exclude<Panel, null>) => void;
+  /** Take back the host's last step, and say what it was. */
+  undo: () => Promise<void>;
+  /** A short message. Plain news unless it says "error": only something that failed is red. */
+  toast: (msg: string, kind?: ToastKind) => void;
+  /** Open one of the side sheets (Devices, Settings…), or close it. */
+  openPanel: (p: Panel) => void;
   /** Answers stay hidden on this device until the host holds to peek. */
   privacy: boolean;
   setPrivacy: (on: boolean) => void;
@@ -41,6 +48,10 @@ export interface HostCtx {
   /** The server's timing figures, while the Speed panel is open. */
   diag: import("@/shared/protocol").DiagView | null;
 }
+type ToastKind = "info" | "error";
+/** The same step sent again this soon is a double tap: it is answered with what the first one got. */
+const DOUBLE_TAP_MS = 600;
+
 const Ctx = createContext<HostCtx | null>(null);
 
 /** Where this device's "play game sounds here" choice is kept: "auto" | "on" | "off". */
@@ -91,7 +102,8 @@ export default function HostClient({
     role: "host",
     code,
     onFx,
-    onRedirect: (next) => window.location.replace(`/host/${next}`),
+    // A device let in by a scanned code gets a code of its own for the next game (server/nextGame.ts).
+    onRedirect: (next, pair) => window.location.replace(pair?.startsWith("/pair/") ? pair : `/host/${next}`),
   });
   useBoardTheme(view?.theme);
   useClueFont();
@@ -117,21 +129,50 @@ export default function HostClient({
   const [privacy, setPrivacy] = usePrivacyMode();
   useWakeLock();
   const [mobileTab, setMobileTab] = useState<"game" | "scores">("game");
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [note, setNote] = useState<{ msg: string; kind: ToastKind } | null>(null);
+  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => void (noteTimer.current && clearTimeout(noteTimer.current)), []);
 
-  const toast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg((m) => (m === msg ? null : m)), 2500);
+  const toast = useCallback((msg: string, kind: ToastKind = "info") => {
+    setNote({ msg, kind });
+    if (noteTimer.current) clearTimeout(noteTimer.current);
+    noteTimer.current = setTimeout(() => setNote(null), msg.length > 60 ? 5000 : 2500);
   }, []);
+  const failed = useCallback((error: string) => toast(error === "Slow down" ? "Too fast: wait a second and try again." : error, "error"), [toast]);
 
+  const lastAct = useRef<{ key: string; at: number; done: Promise<boolean> } | null>(null);
   const act = useCallback(
-    async (intent: HostIntent) => {
-      const r = await emit("host:action", { action: intent });
-      if (!r.ok) toast(r.error);
-      return r.ok;
+    (intent: HostIntent) => {
+      const key = JSON.stringify(intent);
+      const last = lastAct.current;
+      const at = performance.now();
+      // Tapping "+100" twice means two hundred; tapping "Reveal" twice means once.
+      if (last && last.key === key && at - last.at < DOUBLE_TAP_MS && intent.type !== "score/adjust") return last.done;
+      // Opening the buzzers waits a random moment on purpose; anything else answers at once.
+      const slow = setTimeout(() => toast("Still sending…"), intent.type === "buzzers/unlock" ? 2_500 : 1_000);
+      const done = emit("host:action", { action: intent }).then((r) => {
+        clearTimeout(slow);
+        if (!r.ok) failed(r.error);
+        return r.ok;
+      });
+      lastAct.current = { key, at, done };
+      return done;
     },
-    [emit, toast],
+    [emit, failed, toast],
   );
+  const undo = useCallback(async () => {
+    const r = await emit("host:undoLast", {});
+    if (!r.ok) return failed(r.error);
+    const undid = (r.data as { undid?: string } | undefined)?.undid;
+    toast(undid ? `Undid: ${undid}` : "Undone");
+  }, [emit, failed, toast]);
+
+  // A new part of the game starts at the top, not where the last one had been scrolled to.
+  const paneRef = useRef<HTMLElement>(null);
+  const phase = view?.phase;
+  useEffect(() => {
+    if (paneRef.current) paneRef.current.scrollTop = 0;
+  }, [phase]);
 
   if (!view) {
     return (
@@ -153,7 +194,7 @@ export default function HostClient({
     );
   }
 
-  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, role, toast, openPanel: setPanel, privacy, setPrivacy, online: status === "online", diag };
+  const ctx: HostCtx = { view, presence, mini, act, emit, now, gameId, boardId: boardCheck?.boardId ?? null, role, undo, toast, openPanel: setPanel, privacy, setPrivacy, online: status === "online", diag };
   const scorekeeper = role === "SCOREKEEPER";
   const manyScores = contestants(view).length > SCORES_ONE_COLUMN;
 
@@ -165,7 +206,8 @@ export default function HostClient({
           ⚠ This game is not being saved right now (database problem). Keep playing: it retries automatically, but a server restart before it recovers would lose recent steps.
         </div>
       )}
-      <main className="flex h-dvh flex-col overflow-hidden bg-ui-bg pb-[env(safe-area-inset-bottom)]">
+      {/* On a very low screen (a phone on its side, or very large text) the page scrolls as a whole: the bars would leave no room. */}
+      <main className="flex h-dvh flex-col overflow-hidden bg-ui-bg pb-[env(safe-area-inset-bottom)] [@media(max-height:31em)]:h-auto [@media(max-height:31em)]:min-h-dvh [@media(max-height:31em)]:overflow-visible">
         <TopBar onPanel={setPanel} status={status} />
         {/* Phones: toggle between game controls and scores. Tablets/laptops: side by side. */}
         <div className="flex shrink-0 border-b border-line bg-panel md:hidden">
@@ -176,12 +218,13 @@ export default function HostClient({
               className={`flex-1 py-2 text-sm font-semibold capitalize ${mobileTab === t ? "border-b-2 border-gold text-gold" : "text-white/60"}`}
             >
               {t}
+              {t === "scores" && teamless(view).length > 0 && <span className="ml-1 rounded-full bg-yellow-400 px-1.5 text-xs text-black">{teamless(view).length} no team</span>}
             </button>
           ))}
         </div>
         {mobileTab === "game" && <ScoreStrip onOpen={() => setMobileTab("scores")} />}
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <section className={`min-h-0 flex-1 overflow-y-auto p-3 ${mobileTab === "game" ? "" : "max-md:hidden"}`}>
+          <section ref={paneRef} className={`min-h-0 flex-1 overflow-y-auto p-3 ${mobileTab === "game" ? "" : "max-md:hidden"}`}>
             {view.phase === "lobby" && boardCheck && (
               <BoardCheckNotice
                 className="mb-3"
@@ -196,10 +239,11 @@ export default function HostClient({
           <aside
             className={`shrink-0 overflow-y-auto bg-panel p-3 md:w-[280px] md:border-l md:border-line lg:w-[320px] ${manyScores ? "xl:w-[600px]" : ""} ${mobileTab === "scores" ? "max-md:flex-1" : "max-md:hidden"}`}
           >
+            {!scorekeeper && <TeamlessCard />}
             <Scoreboard wide={manyScores} />
           </aside>
         </div>
-        <nav className="flex shrink-0 gap-1 overflow-x-auto border-t border-line bg-panel px-2 py-2">
+        <nav className="flex shrink-0 gap-1 overflow-x-auto border-t border-line bg-panel px-1 py-2 md:px-2 [@media(max-height:31em)]:sticky [@media(max-height:31em)]:bottom-0 [@media(max-height:31em)]:z-10">
           {!scorekeeper && (
             <>
               <TabBtn onClick={() => setPanel("players")} label="Players" icon="👥" badge={view.players.filter((p) => !p.removed).length} />
@@ -207,7 +251,8 @@ export default function HostClient({
               <TabBtn onClick={() => setPanel("sound")} label="Sound" icon="🔊" />
               <TabBtn onClick={() => setPanel("settings")} label="Settings" icon="⚙️" />
               <TabBtn onClick={() => setPanel("history")} label="History" icon="🕘" />
-              <TabBtn onClick={() => setPanel("speed")} label="Speed" icon="⚡" />
+              {/* On a phone it is under Devices, so that the tabs fit. */}
+              <TabBtn onClick={() => setPanel("speed")} label="Speed" icon="⚡" className="max-md:hidden" />
             </>
           )}
           <TabBtn onClick={() => setPanel("devices")} label="Devices" icon="📱" />
@@ -220,9 +265,7 @@ export default function HostClient({
           </Suspense>
         </Sheet>
       )}
-      {toastMsg && (
-        <div className="fixed bottom-20 left-1/2 z-[70] -translate-x-1/2 rounded-xl bg-red-600 px-4 py-2 font-semibold shadow-xl">{toastMsg}</div>
-      )}
+      {note && <Toast msg={note.msg} kind={note.kind} />}
     </Ctx.Provider>
   );
 }
@@ -237,78 +280,95 @@ const PANEL_TITLES: Record<Exclude<Panel, null>, string> = {
   devices: "Devices & pairing",
 };
 
+/** Shown above an open panel too: an open dialog covers everything that is not inside it. */
+function Toast({ msg, kind }: { msg: string; kind: ToastKind }) {
+  const top = useTopDialog();
+  return createPortal(
+    <div
+      role={kind === "error" ? "alert" : "status"}
+      className={`pointer-events-none fixed bottom-24 left-1/2 z-[70] w-max max-w-[min(92vw,32rem)] -translate-x-1/2 rounded-xl px-4 py-2 text-center font-semibold text-white shadow-xl ${kind === "error" ? "bg-red-700" : "border border-white/25 bg-panel-2"}`}
+    >
+      {msg}
+    </div>,
+    top ?? document.body,
+  );
+}
+
 function TopBar({ onPanel, status }: { onPanel: (p: Panel) => void; status: ReturnType<typeof useGame>["status"] }) {
-  const { view, presence, act, emit, toast, role, privacy, setPrivacy } = useHost();
+  const { view, presence, act, undo, role, privacy, setPrivacy } = useHost();
   const scorekeeper = role === "SCOREKEEPER";
   const players = view.players.filter((p) => !p.removed);
   const online = players.filter((p) => presence?.players[p.id] === "online").length;
+  const display = presence?.display ?? "offline";
+  const inRounds = view.phase !== "final" && view.phase !== "finished";
+  const goRound = (i: number) => {
+    if (view.roundIndex === i && inRounds) return;
+    if (confirm(`Switch to ${view.rounds[i].name}?`)) void act({ type: "round/set", index: i });
+  };
+  const goFinal = () => void (view.phase !== "final" && confirm("Go to Final Jeopardy?") && act({ type: "final/start" }));
+  // On a phone the words go and the icon stays, so everything fits in one row.
+  const btn = "btn-ghost !px-3 !py-1.5 text-sm max-md:min-h-11 max-md:min-w-11 max-md:!px-2";
   return (
-    <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-2">
-      <Link href="/dashboard" className="text-white/50 hover:text-white" title="Dashboard">←</Link>
-      <div className="min-w-0">
-        <div className="truncate text-sm font-semibold">{view.title}</div>
-        <div className="flex items-center gap-2 text-xs text-white/60">
+    <header className="flex shrink-0 items-center gap-x-2 gap-y-1 border-b border-line bg-panel px-3 py-2 max-md:flex-wrap max-md:py-1.5">
+      <Link href="/dashboard" className="relative text-white/60 after:absolute after:-inset-3 after:content-[''] hover:text-white" title="Dashboard" aria-label="Back to the dashboard">←</Link>
+      <div className="min-w-0 max-md:contents md:max-w-[45%] md:shrink-0">
+        <div className="truncate text-sm font-semibold max-md:min-w-0 max-md:flex-1">{view.title}</div>
+        <div className="flex items-center gap-2 text-xs text-white/60 max-md:order-last max-md:w-full">
           <span className="money tracking-widest">{view.code}</span>
           <span className="flex items-center gap-1"><StatusDot status={status} />you</span>
-          <button className="flex items-center gap-1" onClick={() => onPanel("devices")}>
-            <StatusDot status={presence?.display ?? "offline"} />display
+          <button className="flex items-center gap-1 max-md:py-1" onClick={() => onPanel("devices")}>
+            <StatusDot status={display} />{display === "online" ? "display" : display === "reconnecting" ? "display reconnecting" : "display off"}
           </button>
-          <button className="flex items-center gap-1" onClick={() => onPanel("players")}>
+          <button className="flex items-center gap-1 max-md:py-1" onClick={() => onPanel("players")}>
             <StatusDot status={online === players.length && players.length ? "online" : online ? "reconnecting" : "offline"} />
             {online}/{players.length} players
           </button>
           {role !== "HOST" && <span className="rounded bg-white/10 px-1.5">{role.toLowerCase()}</span>}
         </div>
       </div>
-      <div className="ml-auto flex flex-wrap items-center gap-1.5">
+      <div className="ml-auto flex items-center gap-1.5 max-md:shrink-0 md:flex-wrap md:justify-end">
         {!scorekeeper && (
           <button
-            className={`btn-ghost !px-3 !py-1.5 text-sm ${privacy ? "!border-gold !text-gold" : ""}`}
+            className={`${btn} ${privacy ? "!border-gold !text-gold" : ""}`}
             aria-pressed={privacy}
+            aria-label="Hide answers on this device"
             title="Hide answers and Daily Doubles on this device until you press and hold to peek"
             onClick={() => setPrivacy(!privacy)}
           >
-            {privacy ? "🙈 Answers hidden" : "👁 Hide answers"}
+            {privacy ? "🙈" : "👁"} <span className="max-md:hidden">{privacy ? "Answers hidden" : "Hide answers"}</span>
           </button>
         )}
         {!scorekeeper && view.phase !== "lobby" && !view.clue?.practice && (
           <>
+            {/* Used about twice a night: one small menu on a phone, a button each where there is room. */}
+            <select
+              className="min-h-11 rounded-xl border border-line bg-panel-2 px-2 text-sm font-semibold md:hidden"
+              aria-label="Round"
+              value={view.phase === "final" ? "final" : view.phase === "finished" ? "" : String(view.roundIndex)}
+              onChange={(e) => (e.target.value === "final" ? goFinal() : goRound(Number(e.target.value)))}
+            >
+              {view.phase === "finished" && <option value="" disabled>Ended</option>}
+              {view.rounds.map((r, i) => <option key={i} value={i}>R{i + 1}</option>)}
+              {view.hasFinal && <option value="final">Final</option>}
+            </select>
             {view.rounds.map((r, i) => (
-              <button
-                key={i}
-                className={`btn-ghost !px-3 !py-1.5 text-sm ${view.phase !== "final" && view.phase !== "finished" && view.roundIndex === i ? "!border-gold !text-gold" : ""}`}
-                onClick={() => {
-                  if (view.roundIndex !== i || view.phase === "final" || view.phase === "finished") {
-                    if (confirm(`Switch to ${r.name}?`)) void act({ type: "round/set", index: i });
-                  }
-                }}
-              >
+              <button key={i} title={r.name} className={`${btn} max-md:hidden ${inRounds && view.roundIndex === i ? "!border-gold !text-gold" : ""}`} onClick={() => goRound(i)}>
                 R{i + 1}
               </button>
             ))}
             {view.hasFinal && (
-              <button
-                className={`btn-ghost !px-3 !py-1.5 text-sm ${view.phase === "final" ? "!border-gold !text-gold" : ""}`}
-                onClick={() => view.phase !== "final" && confirm("Go to Final Jeopardy?") && void act({ type: "final/start" })}
-              >
+              <button className={`${btn} max-md:hidden ${view.phase === "final" ? "!border-gold !text-gold" : ""}`} onClick={goFinal}>
                 Final
               </button>
             )}
-            <button className={`btn-ghost !px-3 !py-1.5 text-sm ${view.paused ? "!bg-yellow-500 !text-black" : ""}`} onClick={() => act({ type: "game/pause", paused: !view.paused })}>
-              {view.paused ? "▶ Resume" : "⏸ Pause"}
+            <button className={`${btn} ${view.paused ? "!bg-yellow-500 !text-black" : ""}`} aria-label={view.paused ? "Resume the game" : "Pause the game"} onClick={() => act({ type: "game/pause", paused: !view.paused })}>
+              {view.paused ? "▶" : "⏸"} <span className="max-md:hidden">{view.paused ? "Resume" : "Pause"}</span>
             </button>
           </>
         )}
         {!scorekeeper && (
-          <button
-            className="btn-ghost !px-3 !py-1.5 text-sm"
-            title="Undo last host action"
-            onClick={async () => {
-              const r = await emit("host:undoLast", {});
-              if (!r.ok) toast(r.error);
-            }}
-          >
-            ↶ Undo
+          <button className={btn} title="Undo last host action" aria-label="Undo the last step" onClick={() => void undo()}>
+            ↩ <span className="max-md:hidden">Undo</span>
           </button>
         )}
       </div>
@@ -316,33 +376,61 @@ function TopBar({ onPanel, status }: { onPanel: (p: Panel) => void; status: Retu
   );
 }
 
-function TabBtn({ onClick, label, icon, badge }: { onClick: () => void; label: string; icon: string; badge?: number }) {
+function TabBtn({ onClick, label, icon, badge, className = "" }: { onClick: () => void; label: string; icon: string; badge?: number; className?: string }) {
   return (
-    <button onClick={onClick} className="flex min-w-[60px] flex-1 flex-col items-center gap-0.5 rounded-lg px-2 py-1 text-xs text-white/80 hover:bg-white/5 active:bg-white/10">
-      <span className="text-xl">{icon}</span>
-      <span>
-        {label}
-        {badge !== undefined && <span className="ml-1 rounded-full bg-white/15 px-1.5">{badge}</span>}
+    <button onClick={onClick} className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-xs text-white/80 hover:bg-white/5 active:bg-white/10 md:px-2 ${className}`}>
+      <span className="relative text-xl">
+        {icon}
+        {/* Beside the icon, so the word keeps the whole width of the tab on a phone. */}
+        {badge !== undefined && <span className="absolute left-full top-0 ml-0.5 rounded-full bg-white/20 px-1.5 text-xs">{badge}</span>}
       </span>
+      <span className="max-w-full truncate">{label}</span>
     </button>
   );
 }
 
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <div className="fixed inset-0 z-[60] flex justify-end bg-black/50" onClick={onClose}>
-      <div
-        className="flex h-full w-full max-w-xl flex-col bg-panel shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-label={title}
-      >
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <h2 className="text-lg font-bold">{title}</h2>
-          <button onClick={onClose} className="btn-ghost !px-3 !py-1">Done</button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+    <Dialog label={title} onClose={onClose} className="ml-auto h-dvh w-full max-w-xl flex-col bg-panel shadow-2xl open:flex">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
+        <h2 className="text-lg font-bold">{title}</h2>
+        <button onClick={onClose} className="btn-ghost !px-3 !py-1 max-md:min-h-11">Done</button>
       </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">{children}</div>
+    </Dialog>
+  );
+}
+
+/** Players who cannot buzz or score because they are on no team (somebody who came in late, usually). */
+function teamless(view: GameView) {
+  return view.settings.mode === "team" && view.phase !== "lobby" && view.phase !== "finished" ? view.players.filter((p) => !p.removed && !p.teamId) : [];
+}
+
+function TeamlessCard() {
+  const { view, act } = useHost();
+  const list = teamless(view);
+  if (!list.length || !view.teams.length) return null;
+  return (
+    <div className="mb-3 flex flex-col gap-3 rounded-xl border border-yellow-400/60 bg-yellow-400/10 p-3 text-sm">
+      {list.map((p) => (
+        <div key={p.id}>
+          <div className="mb-1.5"><b>{p.name}</b> has no team and cannot buzz yet. Put them on:</div>
+          {view.teams.length <= 4 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {view.teams.map((t) => (
+                <button key={t.id} className="btn-ghost min-h-11 !px-3 !py-1.5 text-sm" style={{ borderColor: t.color }} onClick={() => act({ type: "team/assign", playerId: p.id, teamId: t.id })}>
+                  {t.name}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <select className="input min-h-11" aria-label={`Team for ${p.name}`} value="" onChange={(e) => e.target.value && act({ type: "team/assign", playerId: p.id, teamId: e.target.value })}>
+              <option value="">Choose a team…</option>
+              {view.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
@@ -424,7 +512,13 @@ function Scoreboard({ wide }: { wide: boolean }) {
   };
   const [editing, setEditing] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
-  const step = view.clue?.value || view.board?.values[0] || 100;
+  // The value of the last clue, kept after it closes: that is when a wrong score is noticed.
+  const lastValue = useRef(0);
+  useEffect(() => {
+    if (view.clue?.value) lastValue.current = view.clue.value;
+  }, [view.clue?.value]);
+  const step = view.clue?.value || lastValue.current || view.board?.values[0] || 100;
+  const small = step === 100 ? 50 : 100;
   const sortBtn = (value: ScoreSort, label: string) => (
     <button
       type="button"
@@ -457,8 +551,10 @@ function Scoreboard({ wide }: { wide: boolean }) {
           <div key={c.id} className={`min-w-0 rounded-xl border p-2 ${control ? "border-gold" : "border-line"} bg-panel-2`}>
             <div className="flex items-center gap-2">
               <button
-                className={`h-6 w-6 shrink-0 rounded-full border-2 ${control ? "border-gold bg-gold" : "border-white/30"}`}
+                className={`relative h-6 w-6 shrink-0 rounded-full border-2 after:absolute after:-inset-2.5 after:content-[''] ${control ? "border-gold bg-gold" : "border-white/30"}`}
                 title="Give control of the board"
+                aria-label={`Give ${c.name} control of the board`}
+                aria-pressed={control}
                 onClick={() => act({ type: "control/set", contestantId: control ? null : c.id })}
               />
               <div className="min-w-0 flex-1">
@@ -468,33 +564,63 @@ function Scoreboard({ wide }: { wide: boolean }) {
                 </div>
                 {view.settings.mode === "team" && <div className="truncate text-xs text-white/50">{c.players.map((p) => p.name).join(", ") || "no players"}</div>}
               </div>
-              <button className={`money text-xl ${score < 0 ? "!text-red-400" : ""}`} onClick={() => { setEditing(editing === c.id ? null : c.id); setAmount(String(score)); }}>
+              <button
+                className={`money relative text-xl after:absolute after:-inset-x-2 after:-inset-y-1.5 after:content-[''] ${score < 0 ? "!text-red-400" : ""}`}
+                aria-label={`Edit ${c.name}'s score, now ${formatScore(score)}`}
+                aria-expanded={editing === c.id}
+                onClick={() => {
+                  setEditing(editing === c.id ? null : c.id);
+                  setAmount("");
+                }}
+              >
                 {formatScore(score)}
               </button>
             </div>
             <div className="mt-2 grid grid-cols-4 gap-1">
               <button className="btn-bad !px-1 !py-1.5 text-sm" onClick={() => act({ type: "score/adjust", contestantId: c.id, delta: -step })}>−{step}</button>
-              <button className="btn-ghost !px-1 !py-1.5 text-sm" onClick={() => act({ type: "score/adjust", contestantId: c.id, delta: -100 })}>−100</button>
-              <button className="btn-ghost !px-1 !py-1.5 text-sm" onClick={() => act({ type: "score/adjust", contestantId: c.id, delta: 100 })}>+100</button>
+              <button className="btn-ghost !px-1 !py-1.5 text-sm" onClick={() => act({ type: "score/adjust", contestantId: c.id, delta: -small })}>−{small}</button>
+              <button className="btn-ghost !px-1 !py-1.5 text-sm" onClick={() => act({ type: "score/adjust", contestantId: c.id, delta: small })}>+{small}</button>
               <button className="btn-ok !px-1 !py-1.5 text-sm" onClick={() => act({ type: "score/adjust", contestantId: c.id, delta: step })}>+{step}</button>
             </div>
             {editing === c.id && (
-              <form
-                className="mt-2 flex gap-1"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const n = parseInt(amount, 10);
-                  if (!Number.isNaN(n) && (await act({ type: "score/set", contestantId: c.id, score: n }))) setEditing(null);
+              <ScoreEdit
+                score={score}
+                amount={amount}
+                setAmount={setAmount}
+                send={async (change) => {
+                  if (await act("delta" in change ? { type: "score/adjust", contestantId: c.id, ...change } : { type: "score/set", contestantId: c.id, ...change })) setEditing(null);
                 }}
-              >
-                <input className="input !py-1.5" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9-]/g, ""))} autoFocus />
-                <button className="btn-primary !py-1.5">Set</button>
-              </form>
+              />
             )}
           </div>
         );
       })}
       </div>
     </div>
+  );
+}
+
+/** Any amount, added, taken away or set. The +/− button is there because an iPhone's number keys have no minus. */
+function ScoreEdit({ score, amount, setAmount, send }: { score: number; amount: string; setAmount: (v: string) => void; send: (change: { delta: number } | { score: number }) => void }) {
+  const n = parseInt(amount, 10);
+  const none = Number.isNaN(n);
+  return (
+    <form
+      className="mt-2 flex flex-col gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!none) send({ score: n });
+      }}
+    >
+      <div className="flex gap-1">
+        <button type="button" className="btn-ghost min-h-11 shrink-0 !px-3 !py-1.5" aria-label="Make it negative or positive" onClick={() => setAmount(amount.startsWith("-") ? amount.slice(1) : `-${amount}`)}>+/−</button>
+        <input className="input !py-1.5" inputMode="numeric" aria-label="Amount" placeholder={`Amount (now ${score})`} value={amount} onChange={(e) => setAmount(e.target.value.replace(/(?!^)-|[^0-9-]/g, ""))} autoFocus />
+      </div>
+      <div className="grid grid-cols-3 gap-1">
+        <button type="button" className="btn-ghost min-h-11 !px-1 !py-1.5 text-sm" disabled={none || n === 0} onClick={() => send({ delta: n })}>Add</button>
+        <button type="button" className="btn-ghost min-h-11 !px-1 !py-1.5 text-sm" disabled={none || n === 0} onClick={() => send({ delta: -n })}>Take away</button>
+        <button className="btn-primary min-h-11 !px-1 !py-1.5 text-sm" disabled={none}>Set to</button>
+      </div>
+    </form>
   );
 }
