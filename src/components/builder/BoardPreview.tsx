@@ -117,7 +117,7 @@ export function BoardPreview({ content, title }: { content: BoardContent; title:
             {open.dd && <span className="text-gold"> · Daily Double</span>}
           </div>
           {open.media && <MediaView media={open.media} className="max-h-[40vh] max-w-[85vw] rounded-[1vmin]" />}
-          <div className="clue-text max-w-[90vw]" style={{ fontSize: `${clueSize(open.text, !!open.media)}vmin` }}>{open.text}</div>
+          <div className="clue-text max-w-[90vw]" style={{ fontSize: clueSize(open.text, !!open.media) }}>{open.text}</div>
           {revealed ? (
             <div className="anim-pop rounded-[1.5vmin] bg-black/35 px-[4vmin] py-[2vmin]">
               {open.answerMedia && <MediaView media={open.answerMedia} className="mx-auto mb-[1.5vmin] max-h-[30vh] rounded-[1vmin]" />}

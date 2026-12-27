@@ -21,10 +21,11 @@ export default async function DisplayEntry() {
   const games = user ? await openGamesFor(user.id) : [];
   const onTv = TV_BROWSER.test((await headers()).get("user-agent") ?? "");
   return (
+    // On a laptop or a TV everything here grows with the screen: it is read from across the room.
     <main className="grid min-h-dvh place-items-center p-6">
       <div className="flex w-full max-w-sm flex-col items-center gap-10 sm:max-w-5xl lg:flex-row lg:justify-center lg:gap-20">
-        <div className="card w-full max-w-sm">
-          <h1 className="mb-1 text-2xl font-bold">Open the big screen</h1>
+        <div className="card w-full max-w-sm lg:w-[min(44vw,70vmin)] lg:max-w-none lg:p-[3.4vmin]">
+          <h1 className="mb-1 text-2xl font-bold lg:text-[4.4vmin] lg:leading-tight">Open the big screen</h1>
           {games.length > 0 && (
             <div className="my-3 flex flex-col gap-2 border-b border-line pb-4">
               {games.map((g, i) => (
@@ -38,9 +39,11 @@ export default async function DisplayEntry() {
               ))}
             </div>
           )}
-          <p className="mb-4 text-sm text-white/60">{games.length > 0 ? "Or enter another" : "Enter the"} game code, then cast this tab or plug the computer into the TV. No sign-in needed.</p>
-          <CodeEntry target="/display" cta="Open display" focus={!onTv && games.length === 0} />
-          <p className="mt-4 text-center text-sm text-white/60">
+          <p className="mb-4 text-sm text-white/60 lg:text-[2.2vmin] lg:leading-snug">{games.length > 0 ? "Or enter another" : "Enter the"} game code, then cast this tab or plug the computer into the TV. No sign-in needed.</p>
+          <div className="lg:[&_button]:text-[3vmin] lg:[&_input]:text-[7vmin]">
+            <CodeEntry target="/display" cta="Open display" focus={!onTv && games.length === 0} />
+          </div>
+          <p className="mt-4 text-center text-sm text-white/60 lg:text-[2vmin]">
             No code yet? <Link href="/dashboard" className="underline underline-offset-2 hover:text-white">Start a game</Link>
             {" · "}
             <Link href="/join" className="underline underline-offset-2 hover:text-white">Join as a player</Link>

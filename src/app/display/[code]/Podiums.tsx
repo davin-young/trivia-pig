@@ -3,11 +3,11 @@
 // The row of podiums under the board and the clue: each contestant's score, streak
 // and whether their phone is connected.
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import type { GameView } from "@/engine/views";
 import type { PresenceStatus, PresenceView } from "@/shared/protocol";
 import { Ink } from "@/components/Ink";
-import { AwayBadge } from "./extras";
+import { AwayBadge, WatchingContext } from "./extras";
 import { Signature, contestants, formatDelta, formatScore, useAnimatedNumber, useDelta, type Contestant } from "@/components/game";
 import { joinQrShown, JoinQrSlot } from "./Overlays";
 
@@ -26,10 +26,10 @@ function PodiumScore({ score, streak }: { score: number; streak: number }) {
   const shown = useAnimatedNumber(score);
   const delta = useDelta(score);
   return (
-    <div className={`money relative grid h-[36%] place-items-center overflow-hidden [contain:content] bg-[var(--board)] text-[min(3.6vmin,23cqw)] ${shown < 0 ? "!text-red-400" : ""}`}>
+    <div className={`money relative grid h-[36%] place-items-center overflow-hidden [contain:content] bg-[var(--board)] text-[min(3.6vmin,23cqw)] watch:text-[max(13px,min(3.6vmin,23cqw))] ${shown < 0 ? "!text-red-400" : ""}`}>
       {formatScore(shown)}
       {streak >= 3 && (
-        <span key={streak} className="anim-pop absolute right-[0.5vmin] top-[0.2vmin] rounded-full bg-black/45 px-[0.6vmin] font-sans text-[1.7vmin] font-bold text-white" title={`${streak} right in a row`}>
+        <span key={streak} className="anim-pop absolute right-[0.5vmin] top-[0.2vmin] rounded-full bg-black/45 px-[0.6vmin] font-sans text-[1.7vmin] watch:text-[max(10px,1.7vmin)] font-bold text-white" title={`${streak} right in a row`}>
           🔥{streak}
         </span>
       )}
@@ -45,22 +45,27 @@ function PodiumScore({ score, streak }: { score: number; streak: number }) {
 /** A podium narrower than this (in vmin) cannot show a score that can be read from the sofa. */
 const MIN_PODIUM_VMIN = 8.5;
 const PODIUM_GAP_VMIN = 1.2;
+/** On a watcher's phone: wide enough for a name that can be read in the hand. */
+const MIN_PODIUM_WATCH_PX = 62;
 
 /** How many podiums fit side by side: everyone gets one while there is room (about 15 on a laptop, 18 on a TV). */
 function usePodiumRoom(ref: React.RefObject<HTMLDivElement | null>) {
+  const watching = useContext(WatchingContext);
   const [room, setRoom] = useState(12);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const measure = () => {
       const vmin = Math.min(window.innerWidth, window.innerHeight) / 100;
-      setRoom(Math.max(4, Math.floor((el.clientWidth + PODIUM_GAP_VMIN * vmin) / ((MIN_PODIUM_VMIN + PODIUM_GAP_VMIN) * vmin))));
+      const gap = PODIUM_GAP_VMIN * vmin;
+      const podium = Math.max(MIN_PODIUM_VMIN * vmin, watching ? MIN_PODIUM_WATCH_PX : 0);
+      setRoom(Math.max(4, Math.floor((el.clientWidth + gap) / (podium + gap))));
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [ref]);
+  }, [ref, watching]);
   return room;
 }
 
@@ -102,7 +107,7 @@ export function PodiumRow({ view, list: everyone, presence }: { view: GameView; 
       {hidden > 0 && (
         <div className="order-last flex shrink-0 flex-col items-center justify-center px-[1.5vmin] text-center text-white/70">
           <div className="money text-[3.4vmin] text-gold">+{hidden}</div>
-          <div className="text-[1.7vmin]">more playing</div>
+          <div className="text-[1.7vmin] watch:text-[max(12px,1.7vmin)]">more playing</div>
         </div>
       )}
       {list.map((c) => {
@@ -112,18 +117,19 @@ export function PodiumRow({ view, list: everyone, presence }: { view: GameView; 
         const attempted = view.clue?.attempted.includes(c.id);
         const light = contestantLight(c, presence);
         const lit = buzzed || ddId === c.id;
+        const picks = view.controlId === c.id && view.phase === "board" && !view.roundComplete;
         return (
           <div key={c.id} className={`@container relative flex min-w-0 max-w-[30vmin] flex-1 flex-col rounded-[1vmin] transition ${attempted ? "opacity-50" : ""}`}>
             {/* The glow is a layer of its own that only fades: the browser never repaints the podium for it. */}
             {lit && <span className="podium-glow" aria-hidden />}
-            <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-[1vmin] border-[0.3vmin] bg-[var(--board-deep)] ${lit ? "border-gold" : "border-[#6b5a2a]"}`}>
+            <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-[1vmin] border-[0.3vmin] bg-[var(--board-deep)] ${lit || picks ? "border-gold" : "border-[#6b5a2a]"}`}>
             <PodiumScore score={score} streak={view.streaks[c.id] ?? 0} />
-            <div className="relative min-h-0 flex-1 p-[0.5vmin] text-[min(2.4vmin,17cqw)]">
+            <div className="relative min-h-0 flex-1 p-[0.5vmin] text-[min(2.4vmin,17cqw)] watch:text-[max(12px,min(2.4vmin,17cqw))]">
               {!isTeam && <AwayBadge playerId={c.id} />}
               {isTeam ? (
                 <div className="flex h-full flex-col items-center justify-center">
-                  <div className="cat-text max-w-full truncate text-[min(2.6vmin,18cqw)]" style={{ color: c.color }}>{c.name}</div>
-                  <div className="flex h-[55%] w-full justify-center gap-[0.4vmin]">
+                  <div className="cat-text max-w-full truncate text-[min(2.6vmin,18cqw)] watch:text-[max(12px,min(2.6vmin,18cqw))]" style={{ color: c.color }}>{c.name}</div>
+                  <div className="flex h-[55%] w-full justify-center gap-[0.4vmin] watch:max-lg:hidden">
                     {c.players.slice(0, 4).map((p) => (
                       <Signature key={p.id} player={p} className={`h-full min-w-0 flex-1 text-[1.4vmin] ${answeringPlayer === p.id ? "rounded bg-gold/30" : ""}`} />
                     ))}
@@ -137,7 +143,6 @@ export function PodiumRow({ view, list: everyone, presence }: { view: GameView; 
                   <Ink drawing={c.players[0].avatar} className="h-full w-full" />
                 </div>
               )}
-              {view.controlId === c.id && view.phase === "board" && <div className="absolute right-[0.5vmin] top-[0.3vmin] text-[1.8vmin] text-gold">●</div>}
               {/* The light: green while their phone is connected. */}
               {light && <span role="img" aria-label={LIGHTS[light].label} title={LIGHTS[light].label} className={`absolute bottom-[0.6vmin] left-[0.6vmin] h-[1.3vmin] w-[1.3vmin] rounded-full ${LIGHTS[light].cls}`} />}
             </div>

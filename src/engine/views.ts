@@ -83,6 +83,8 @@ export interface ClueView {
   practice?: boolean;
   /** Hosts only: when the server goes back to the board by itself (absent: it will not). */
   returnAt?: number;
+  /** The ruling that ended the clue: who, and the points won or lost (absent when it was only shown). */
+  result?: { contestantId: string; correct: boolean; points: number };
 }
 
 /** What every screen shows where a clue would be during a practice buzz. */
@@ -284,6 +286,7 @@ export function buildView(
       steal: !!c.steal && c.stage === "open" && s.timer?.label === "steal",
       ...(c.practice ? { practice: true } : {}),
       ...(isHost && ctx.returnAt ? { returnAt: ctx.returnAt } : {}),
+      ...(c.result ? { result: c.result } : {}),
     };
     if (c.allPlay) {
       const ap = c.allPlay;

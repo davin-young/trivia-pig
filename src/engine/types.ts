@@ -204,6 +204,11 @@ export interface ActiveClue {
    * no points and nothing kept for the results. Closing it goes back to the lobby.
    */
   practice?: boolean;
+  /**
+   * The ruling that ended the clue: who it was about and the points it won or lost them.
+   * Not there when the answer was shown without one.
+   */
+  result?: { contestantId: string; correct: boolean; points: number };
 }
 
 /** The id a practice buzz goes by where a clue id is expected (the buzzer's messages, the event log). */

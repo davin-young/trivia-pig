@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* The big screen opened from a /watch link, mostly on a phone: `watch:` raises the smallest text there. */
+@custom-variant watch (&:where([data-watching] *));
+
 :root {
   --board: #0a1a9e;
   --board-deep: #050c5c;
