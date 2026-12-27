@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Prisma } from "@prisma/client";
 import { AppNav } from "@/components/AppNav";
+import { LocalTime } from "@/components/LocalTime";
 import { CopyToMineButton } from "@/components/dashboard/actions";
 import { prisma } from "@/server/db";
 import { boardSummary } from "@/server/boards";
@@ -114,7 +115,7 @@ export default async function AdminBoardsPage({ searchParams }: { searchParams: 
                       {s.rounds.join(" + ") || "—"}
                       {s.hasFinal && " + final"}
                     </td>
-                    <td className="px-3 py-2 text-white/60">{b.updatedAt.toLocaleDateString()}</td>
+                    <td className="px-3 py-2 text-white/60"><LocalTime at={b.updatedAt} kind="short" /></td>
                     <td className="px-3 py-2">
                       <div className="flex justify-end gap-1.5">
                         <Link href={`/boards/${b.id}/preview`} className="btn-ghost !px-3 !py-1.5 text-sm">View</Link>

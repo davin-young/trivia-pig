@@ -1,4 +1,5 @@
 import { AppNav } from "@/components/AppNav";
+import { LocalTime } from "@/components/LocalTime";
 import { ActionButton } from "@/components/dashboard/actions";
 import { InviteForm } from "@/components/dashboard/InviteForm";
 import { prisma } from "@/server/db";
@@ -57,7 +58,7 @@ export default async function TeamPage() {
               <div key={i.id} className="flex flex-wrap items-center gap-2 border-b border-line py-2 last:border-0">
                 <div className="min-w-0 flex-1">
                   <div className="truncate">{i.email}</div>
-                  <div className="text-xs text-white/50">{i.role === "COHOST" ? "Co-host" : "Scorekeeper"} · expires {i.expiresAt.toLocaleDateString()}</div>
+                  <div className="text-xs text-white/50">{i.role === "COHOST" ? "Co-host" : "Scorekeeper"} · expires <LocalTime at={i.expiresAt} kind="short" /></div>
                 </div>
                 <ActionButton url={`/api/invites/${i.id}`} method="DELETE">Revoke</ActionButton>
               </div>
