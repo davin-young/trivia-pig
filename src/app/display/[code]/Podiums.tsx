@@ -112,11 +112,12 @@ export function PodiumRow({ view, list: everyone, presence }: { view: GameView; 
         const attempted = view.clue?.attempted.includes(c.id);
         const light = contestantLight(c, presence);
         const lit = buzzed || ddId === c.id;
+        const picks = view.controlId === c.id && view.phase === "board" && !view.roundComplete;
         return (
           <div key={c.id} className={`@container relative flex min-w-0 max-w-[30vmin] flex-1 flex-col rounded-[1vmin] transition ${attempted ? "opacity-50" : ""}`}>
             {/* The glow is a layer of its own that only fades: the browser never repaints the podium for it. */}
             {lit && <span className="podium-glow" aria-hidden />}
-            <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-[1vmin] border-[0.3vmin] bg-[var(--board-deep)] ${lit ? "border-gold" : "border-[#6b5a2a]"}`}>
+            <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-[1vmin] border-[0.3vmin] bg-[var(--board-deep)] ${lit || picks ? "border-gold" : "border-[#6b5a2a]"}`}>
             <PodiumScore score={score} streak={view.streaks[c.id] ?? 0} />
             <div className="relative min-h-0 flex-1 p-[0.5vmin] text-[min(2.4vmin,17cqw)]">
               {!isTeam && <AwayBadge playerId={c.id} />}
@@ -137,7 +138,6 @@ export function PodiumRow({ view, list: everyone, presence }: { view: GameView; 
                   <Ink drawing={c.players[0].avatar} className="h-full w-full" />
                 </div>
               )}
-              {view.controlId === c.id && view.phase === "board" && <div className="absolute right-[0.5vmin] top-[0.3vmin] text-[1.8vmin] text-gold">●</div>}
               {/* The light: green while their phone is connected. */}
               {light && <span role="img" aria-label={LIGHTS[light].label} title={LIGHTS[light].label} className={`absolute bottom-[0.6vmin] left-[0.6vmin] h-[1.3vmin] w-[1.3vmin] rounded-full ${LIGHTS[light].cls}`} />}
             </div>
