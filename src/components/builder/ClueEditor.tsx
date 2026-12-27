@@ -101,7 +101,7 @@ export function ClueEditor({
           </label>
           <MediaPicker key={`m-${clue.id}`} label="Clue media (shown with the clue)" value={clue.media} onChange={(m) => onChange({ media: m })} />
           <MediaPicker key={`a-${clue.id}`} label="Answer media (shown when the answer is revealed)" value={clue.answerMedia} onChange={(m) => onChange({ answerMedia: m })} />
-          <p className="text-xs text-white/40">Enter in the answer field (or Ctrl+Enter) saves and moves to the next clue. Esc closes. Changes save automatically.</p>
+          <p className="text-xs text-white/55">Enter in the answer field (or Ctrl+Enter) saves and moves to the next clue. Esc closes. Changes save automatically.</p>
         </div>
       </div>
     </div>

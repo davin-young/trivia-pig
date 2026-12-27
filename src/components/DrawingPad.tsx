@@ -185,7 +185,7 @@ export function DrawingPad({ width, height, initial, multiColor, onChange, class
       >
         <Ink drawing={drawingObj} live={live} className="pointer-events-none absolute inset-0 h-full w-full" />
         {!strokes.length && !live && placeholder && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center text-lg text-white/40">{placeholder}</div>
+          <div className="pointer-events-none absolute inset-0 grid place-items-center text-lg text-white/55">{placeholder}</div>
         )}
         <div className="pointer-events-none absolute inset-x-6 bottom-[22%] border-b border-dashed border-white/15" />
       </div>

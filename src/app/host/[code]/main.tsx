@@ -148,11 +148,11 @@ function LobbyControl() {
           <div className="mt-2">{origin && <CopyJoinLink url={`${origin}/join?code=${view.code}`} />}</div>
           <div className="mt-2">
             <button className="text-gold underline" onClick={() => openPanel("devices")}>📱 Run the game from your phone</button>
-            <span className="text-white/40"> — scan a code, no password</span>
+            <span className="text-white/55"> — scan a code, no password</span>
           </div>
           <div className="mt-1">
             <a className="text-gold underline" href={`/display/${view.code}`} target="_blank" rel="noreferrer">Open the display ↗</a>
-            <span className="text-white/40"> — {presence?.display === "online" ? "connected" : "not connected yet"}</span>
+            <span className="text-white/55"> — {presence?.display === "online" ? "connected" : "not connected yet"}</span>
           </div>
         </div>
       </div>
@@ -205,7 +205,7 @@ function LobbyControl() {
           <span className="text-white/60">Rehearse without a crowd:</span>
           <button className="btn-ghost !py-1.5" onClick={() => act({ type: "bots/add", count: 3 })}>🤖 Add 3 practice bots</button>
           {players.some((p) => p.bot) && <button className="btn-ghost !py-1.5" onClick={() => act({ type: "bots/remove" })}>Remove bots</button>}
-          <span className="text-xs text-white/40">Bots buzz, write answers and wager on their own.</span>
+          <span className="text-xs text-white/55">Bots buzz, write answers and wager on their own.</span>
         </div>
         {teamMode && (
           <p className="mt-3 text-sm text-white/60">
@@ -221,7 +221,7 @@ function LobbyControl() {
           👑 {players.find((p) => p.id === view.vipId)?.name} was first in and can also start the game from their phone (turn this off in Settings).
         </p>
       )}
-      <p className="text-center text-xs text-white/40 max-md:hidden">Keys on a laptop: Space does the next step (open or lock the buzzers, then back to the board), C / X judge, R reveals, N = nobody, B = back to the board, S = scoreboard, P = pause, U = undo. Esc closes a panel.</p>
+      <p className="text-center text-xs text-white/55 max-md:hidden">Keys on a laptop: Space does the next step (open or lock the buzzers, then back to the board), C / X judge, R reveals, N = nobody, B = back to the board, S = scoreboard, P = pause, U = undo. Esc closes a panel.</p>
 
       {/* The last thing on the page and always on screen, however many players there are. */}
       <div className="sticky -bottom-3 z-10 -mx-3 -mb-3 border-t border-line bg-ui-bg p-3 [@media(max-height:31em)]:static">
@@ -451,7 +451,7 @@ function BoardControl() {
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-semibold">{view.rounds[view.roundIndex]?.name}</span>
         <span className="text-white/50">Control: <b className="text-gold">{contestantName(view, view.controlId)}</b></span>
-        <span className="ml-auto text-white/40 max-md:hidden">Tap a clue to open it</span>
+        <span className="ml-auto text-white/55 max-md:hidden">Tap a clue to open it</span>
         <button
           className={`btn-ghost min-h-11 !px-3 !py-1.5 max-md:ml-auto ${view.screen === "scores" ? "!border-gold !text-gold" : ""}`}
           aria-pressed={view.screen === "scores"}
@@ -1436,7 +1436,7 @@ function FinishedControl() {
       >
         🔗 Copy a shareable results link
       </button>
-      <p className="text-center text-xs text-white/40">Ended by mistake? Use History → undo “Ended game”.</p>
+      <p className="text-center text-xs text-white/55">Ended by mistake? Use History → undo “Ended game”.</p>
     </div>
   );
 }

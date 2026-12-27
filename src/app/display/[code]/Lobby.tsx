@@ -141,7 +141,7 @@ export function Lobby({ view, presence, now, mini }: { view: GameView; presence:
         })}
         {Array.from({ length: open }, (_, i) => (
           <div key={`open${i}`} className="flex flex-col rounded-[0.7em] border-[0.15em] border-dashed border-white/15 p-[0.4em]">
-            <div className="grid aspect-[5/2] w-full place-items-center text-[0.9em] text-white/30">{i === 0 ? "Your name here" : ""}</div>
+            <div className="grid aspect-[5/2] w-full place-items-center text-[0.9em] text-white/50">{i === 0 ? "Your name here" : ""}</div>
             <div className="mt-[0.3em] h-[1.19em]" />
           </div>
         ))}

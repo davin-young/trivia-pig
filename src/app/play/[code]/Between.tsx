@@ -108,7 +108,7 @@ export function Standings({ view }: { view: GameView }) {
           );
         })}
       </ol>
-      {ranked.length > rows.length && <div className="text-center text-xs text-white/40">+{ranked.length - rows.length} more playing</div>}
+      {ranked.length > rows.length && <div className="text-center text-xs text-white/55">+{ranked.length - rows.length} more playing</div>}
     </>
   );
 }

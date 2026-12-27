@@ -130,7 +130,7 @@ function FinalWall({ view }: { view: GameView }) {
               {r.wager ? (
                 <span key="shown" className={`money anim-pop shrink-0 ${r.judged ? "!text-green-400" : "!text-red-400"}`}>{formatDelta(r.judged ? wager : -wager)}</span>
               ) : (
-                <span className="shrink-0 text-white/40">wager ?</span>
+                <span className="shrink-0 text-white/55">wager ?</span>
               )}
             </div>
           </div>

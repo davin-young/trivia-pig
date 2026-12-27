@@ -222,7 +222,7 @@ function Signal({ status, link }: { status: ReturnType<typeof useGame>["status"]
     return () => clearInterval(t);
   }, [link]);
   if (status !== "online" || rtt === null) return <StatusDot status={status} />;
-  const tone = rtt < 150 ? "text-white/40" : rtt < 350 ? "text-yellow-300" : "text-red-400";
+  const tone = rtt < 150 ? "text-white/55" : rtt < 350 ? "text-yellow-300" : "text-red-400";
   return (
     <span className={`flex shrink-0 items-center gap-1 text-[10px] tabular-nums ${tone}`} title={`Round trip to the game: ${rtt} ms`}>
       <StatusDot status={status} className={rtt < 150 ? "" : rtt < 350 ? "!bg-yellow-400" : "!bg-red-500"} />

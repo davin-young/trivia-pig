@@ -92,7 +92,7 @@ button:disabled {
   @apply btn bg-red-600 text-white hover:bg-red-500;
 }
 @utility input {
-  @apply w-full rounded-lg border border-line bg-[#0e1330] px-3 py-2 text-white outline-none placeholder:text-white/30 focus:border-gold;
+  @apply w-full rounded-lg border border-line bg-[#0e1330] px-3 py-2 text-white outline-none placeholder:text-white/50 focus:border-gold;
 }
 @utility card {
   @apply rounded-2xl border border-line bg-panel p-4;

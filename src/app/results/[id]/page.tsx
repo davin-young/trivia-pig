@@ -198,14 +198,14 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                             <div className="font-semibold">{p.name}</div>
                             <div className="text-xs text-white/50">{p.device}</div>
                           </td>
-                          <td className={`px-3 py-2 font-semibold ${p.grade === "poor" ? "text-red-300" : p.grade === "fair" ? "text-yellow-300" : p.grade === "good" ? "text-green-400" : "text-white/40"}`}>
+                          <td className={`px-3 py-2 font-semibold ${p.grade === "poor" ? "text-red-300" : p.grade === "fair" ? "text-yellow-300" : p.grade === "good" ? "text-green-400" : "text-white/55"}`}>
                             {p.grade === "poor" ? "Weak" : p.grade === "fair" ? "Slow" : p.grade === "good" ? "Good" : "Not measured"}
                           </td>
                           <td className="px-3 py-2 text-right tabular-nums">{ms(p.rttMid)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{ms(p.rttHigh)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{p.presses}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{ms(p.datedBackMid === null ? null : Math.round(p.datedBackMid))}</td>
-                          <td className="px-3 py-2 text-white/70">{trouble.length ? trouble.join(", ") : <span className="text-white/40">none</span>}</td>
+                          <td className="px-3 py-2 text-white/70">{trouble.length ? trouble.join(", ") : <span className="text-white/55">none</span>}</td>
                         </tr>
                       );
                     })}
@@ -213,7 +213,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                 </table>
               </div>
             )}
-            <p className="mt-2 text-xs text-white/40">
+            <p className="mt-2 text-xs text-white/55">
               Round trip is phone to server and back. Credited back is how far a press was dated before it arrived, to make up for the time it spent on the way. A weak connection is slower than the buzzer can fully make up for.
             </p>
           </section>
@@ -252,7 +252,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                 </tbody>
               </table>
             </div>
-            <p className="mt-1 text-xs text-white/40">Time from the buzzers opening to the press, corrected for each phone&apos;s connection lag.</p>
+            <p className="mt-1 text-xs text-white/55">Time from the buzzers opening to the press, corrected for each phone&apos;s connection lag.</p>
           </section>
         )}
 
@@ -315,7 +315,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                       if (!row) return <td key={c.id} className="px-3 py-2 text-right text-white/20">sat out</td>;
                       const d = row.correct === null || row.wager === null ? null : row.correct ? row.wager : -row.wager;
                       return (
-                        <td key={c.id} className={`px-3 py-2 text-right font-semibold ${d === null ? "text-white/40" : d >= 0 ? "text-green-400" : "text-red-400"}`}>
+                        <td key={c.id} className={`px-3 py-2 text-right font-semibold ${d === null ? "text-white/55" : d >= 0 ? "text-green-400" : "text-red-400"}`}>
                           {d === null ? (row.wager === null ? "no wager" : "not revealed") : `${d >= 0 ? "+" : ""}${d.toLocaleString()}`}
                         </td>
                       );
@@ -343,7 +343,7 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
                   <span>wager {r.wager === null ? "—" : `$${r.wager.toLocaleString()}`}</span>
                   <span>{r.correct === null ? "not judged" : r.correct ? "✓ correct" : "✗ wrong"}</span>
                   {r.typed && <span className="text-white/60">typed: “{r.typed}”</span>}
-                  {r.hasDrawing && <span className="text-white/40">(handwritten)</span>}
+                  {r.hasDrawing && <span className="text-white/55">(handwritten)</span>}
                 </div>
               ))}
             </div>

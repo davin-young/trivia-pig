@@ -366,7 +366,7 @@ export function SettingsPanel() {
             <button key={m} disabled={!lobby} className={`btn-ghost flex-1 ${s.mode === m ? "!border-gold !text-gold" : ""}`} onClick={() => set({ mode: m })}>{m === "solo" ? "Individual" : "Teams"}</button>
           ))}
         </div>
-        {!lobby && <span className="text-xs text-white/40">Mode can only change in the lobby.</span>}
+        {!lobby && <span className="text-xs text-white/55">Mode can only change in the lobby.</span>}
       </Field>
       <Field label="Clues">
         <div className="flex gap-2">
@@ -374,7 +374,7 @@ export function SettingsPanel() {
             <button key={String(v)} className={`btn-ghost flex-1 ${s.everyoneAnswers === v ? "!border-gold !text-gold" : ""}`} onClick={() => set({ everyoneAnswers: v })}>{v ? "Everyone answers" : "Buzz in"}</button>
           ))}
         </div>
-        <span className="text-xs text-white/40">
+        <span className="text-xs text-white/55">
           {s.everyoneAnswers ? "Every clue opens for all players to write an answer. Right answers score, wrong answers cost nothing." : "First to buzz answers. You can still open any single clue for everyone."}
         </span>
       </Field>
@@ -393,7 +393,7 @@ export function SettingsPanel() {
       <Toggle label="Watch link: anyone with the link can follow the game on their own screen" checked={s.spectators} onChange={(v) => set({ spectators: v })} />
       <Toggle label="Audience: extra people can join to react and cheer without playing" checked={s.audience} onChange={(v) => set({ audience: v })} />
       {s.audience && <NumField label="Audience limit (0 = up to 5000)" value={s.maxAudience} min={0} max={100000} onSave={(v) => set({ maxAudience: v })} />}
-      <span className="text-xs text-white/40">Links for viewers and streaming software are under Display.</span>
+      <span className="text-xs text-white/55">Links for viewers and streaming software are under Display.</span>
       <h3 className="mt-2 font-semibold">Hands-free</h3>
       <Toggle label="Auto-host: the game runs itself (players pick clues on their phones, buzzers open, it moves on)" checked={s.autoHost} onChange={(v) => set({ autoHost: v })} />
       <Field label="Who judges answers">
@@ -404,7 +404,7 @@ export function SettingsPanel() {
             </button>
           ))}
         </div>
-        <span className="text-xs text-white/40">With votes, the other players see the correct response on their phones and vote. You can still overrule.</span>
+        <span className="text-xs text-white/55">With votes, the other players see the correct response on their phones and vote. You can still overrule.</span>
       </Field>
       <Toggle label="Read clues aloud on the big screen (browser voice)" checked={s.readAloud} onChange={(v) => set({ readAloud: v })} />
       <h3 className="mt-2 font-semibold">Accessibility</h3>
@@ -416,7 +416,7 @@ export function SettingsPanel() {
             </button>
           ))}
         </div>
-        <span className="text-xs text-white/40">Stretches the answer, all-play, reading and Final timers.</span>
+        <span className="text-xs text-white/55">Stretches the answer, all-play, reading and Final timers.</span>
       </Field>
       <Toggle label="Captions on the big screen for sound cues" checked={s.captions} onChange={(v) => set({ captions: v })} />
       <h3 className="mt-2 font-semibold">Buzzers</h3>
@@ -437,7 +437,7 @@ export function SettingsPanel() {
             <button key={m} disabled={!lobby} className={`btn-ghost flex-1 ${s.dailyDoublePlacement === m ? "!border-gold !text-gold" : ""}`} onClick={() => set({ dailyDoublePlacement: m })}>{m === "author" ? "As marked on board" : "Random"}</button>
           ))}
         </div>
-        {!lobby && <span className="text-xs text-white/40">Placement is fixed when the game starts.</span>}
+        {!lobby && <span className="text-xs text-white/55">Placement is fixed when the game starts.</span>}
       </Field>
       {s.dailyDoublePlacement === "random" && (
         <>
@@ -560,7 +560,7 @@ export function HistoryPanel() {
       </p>
       {items.map((h) => (
         <div key={h.seq} className={`flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm ${h.undone ? "opacity-50" : ""}`}>
-          <span className="w-12 shrink-0 text-xs text-white/40">{new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+          <span className="w-12 shrink-0 text-xs text-white/55">{new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
           <span className={`min-w-0 flex-1 ${h.undone ? "line-through" : ""}`}>{h.label}</span>
           <span className="ml-auto flex shrink-0 gap-1">
             {h.ruling && !h.undone
@@ -643,8 +643,8 @@ export function SpeedPanel() {
                 <tr key={i} className="border-t border-line">
                   <td className="max-w-[9rem] truncate py-1 pr-2">
                     {s.role === "player" ? name(s.playerId) : s.role === "host" ? "Host screen" : "Big screen"}
-                    {s.wire < 3 && <span className="ml-1 text-xs text-white/40">(old page)</span>}
-                    {s.away && <span className="ml-1 text-xs text-white/40" title="Its page is hidden: the phone is locked or in another app. Nobody waits for it.">(screen off)</span>}
+                    {s.wire < 3 && <span className="ml-1 text-xs text-white/55">(old page)</span>}
+                    {s.away && <span className="ml-1 text-xs text-white/55" title="Its page is hidden: the phone is locked or in another app. Nobody waits for it.">(screen off)</span>}
                   </td>
                   <td className={`px-2 ${s.rttHigh >= 250 ? "text-yellow-300" : ""}`}>
                     {ms(s.rtt)}–{ms(s.rttHigh)} ms
@@ -694,7 +694,7 @@ function Tile({ label, value, hint }: { label: string; value: string; hint: stri
     <div className="rounded-lg border border-line p-2">
       <div className="text-xs text-white/50">{label}</div>
       <div className="text-lg font-bold tabular-nums">{value}</div>
-      <div className="text-xs text-white/40">{hint}</div>
+      <div className="text-xs text-white/55">{hint}</div>
     </div>
   );
 }
@@ -726,7 +726,7 @@ export function DevicesPanel() {
           ))}
           {view.players.filter((p) => !p.removed).map((p) => (
             <div key={p.id} className="flex items-center gap-2">
-              <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} word /> {p.name} <span className="text-white/40">{presence?.players[p.id]}{view.settings.mode === "team" && ` · ${contestantName(view, p.teamId)}`}</span>
+              <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} word /> {p.name} <span className="text-white/55">{presence?.players[p.id]}{view.settings.mode === "team" && ` · ${contestantName(view, p.teamId)}`}</span>
             </div>
           ))}
         </div>

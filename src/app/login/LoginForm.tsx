@@ -66,7 +66,7 @@ export default function LoginForm({
           <a href={`/api/auth/oidc/login?next=${encodeURIComponent(next)}`} className="btn-primary w-full py-3 text-lg">
             🔐 Sign in with {sso.label}
           </a>
-          {localAuth && <div className="my-4 text-center text-xs uppercase tracking-widest text-white/30">or</div>}
+          {localAuth && <div className="my-4 text-center text-xs uppercase tracking-widest text-white/50">or</div>}
           {!localAuth && msg && <div className="mt-3 rounded-lg bg-white/10 p-2 text-sm">{msg}</div>}
         </>
       )}

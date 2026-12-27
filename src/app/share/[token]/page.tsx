@@ -60,7 +60,7 @@ export default async function SharedBoardPage({ params }: { params: Promise<{ to
       <div className="h-[80dvh] overflow-hidden border-y border-line">
         <BoardPreview content={content} title={board.title} />
       </div>
-      <p className="px-4 py-3 text-center text-xs text-white/40">Click a clue to see it, click again for the answer. Spoiler warning: this shows every answer.</p>
+      <p className="px-4 py-3 text-center text-xs text-white/55">Click a clue to see it, click again for the answer. Spoiler warning: this shows every answer.</p>
     </div>
   );
 }

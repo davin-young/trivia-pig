@@ -266,7 +266,7 @@ export function JoinForm({ view, emit, code, rejoinName }: { view: GameView; emi
                 <DrawingPad key={`face-${saved ? "s" : "n"}`} width={AVATAR_CANVAS.w} height={AVATAR_CANVAS.h} multiColor={view.settings.multiColor} initial={avatar} onChange={setAvatar} placeholder="A face, a pig, anything" />
               </div>
             )}
-            <div className="mt-1 text-center text-xs text-white/40">Optional. Shown on the big screen.</div>
+            <div className="mt-1 text-center text-xs text-white/55">Optional. Shown on the big screen.</div>
           </div>
           {view.settings.familyMode && <p className="text-xs text-white/50">Family mode is on: the host approves drawings before they appear on the big screen.</p>}
           <div className="flex items-center justify-between gap-3 text-sm text-white/70">

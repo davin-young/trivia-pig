@@ -235,7 +235,7 @@ function AllPlayPanel({ view }: { view: GameView }) {
               }`}
             >
               {!shown ? (
-                <div className="grid h-full place-items-center text-[4vmin] text-white/40">?</div>
+                <div className="grid h-full place-items-center text-[4vmin] text-white/55">?</div>
               ) : ap.answers[x.id] ? (
                 // Drawn and typed: the drawing gives up a strip along the bottom for the typed words.
                 <>

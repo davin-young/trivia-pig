@@ -90,15 +90,15 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
                     <td className="px-3 py-2 text-right">{r.podiums}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(r.average)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(r.best)}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${r.fastestMs !== null && r.fastestMs === fastest ? "font-semibold text-gold" : r.fastestMs === null ? "text-white/30" : ""}`}>{secs(r.fastestMs)}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${r.averageMs === null ? "text-white/30" : ""}`}>{secs(r.averageMs)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.fastestMs !== null && r.fastestMs === fastest ? "font-semibold text-gold" : r.fastestMs === null ? "text-white/50" : ""}`}>{secs(r.fastestMs)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.averageMs === null ? "text-white/50" : ""}`}>{secs(r.averageMs)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-        {rows.length > 0 && <p className="text-xs text-white/40">Buzz times run from the buzzers opening to the press. Games played before they were recorded show “—”.</p>}
+        {rows.length > 0 && <p className="text-xs text-white/55">Buzz times run from the buzzers opening to the press. Games played before they were recorded show “—”.</p>}
       </main>
     </>
   );

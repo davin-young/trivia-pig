@@ -150,7 +150,7 @@ export function ShareDialog({
             </span>
           </label>
         )}
-        <p className="text-xs text-white/40">Sharing a board shows its answers. Don&apos;t share a board you&apos;re about to play with the same people.</p>
+        <p className="text-xs text-white/55">Sharing a board shows its answers. Don&apos;t share a board you&apos;re about to play with the same people.</p>
         {error && <p className="text-sm text-red-300">{error}</p>}
       </div>
     </Modal>
@@ -221,7 +221,7 @@ export function VersionsDialog({ boardId, onClose, beforeRestore }: { boardId: s
           Save version now
         </button>
       </form>
-      <p className="mb-2 text-xs text-white/40">Versions are also saved automatically while you edit (at most every 10 minutes).</p>
+      <p className="mb-2 text-xs text-white/55">Versions are also saved automatically while you edit (at most every 10 minutes).</p>
       {error && <p className="text-sm text-red-300">{error}</p>}
       {!versions && <p className="text-white/50">Loading…</p>}
       {versions?.length === 0 && <p className="text-white/50">No versions yet.</p>}
@@ -443,7 +443,7 @@ export function ImportCategoryDialog({ rows, onApply, onClose }: { rows: number;
               <div className="flex flex-wrap gap-1.5">
                 {s.categories.map((c) => (
                   <button key={c.id} className="btn-ghost !px-3 !py-1.5 text-sm" onClick={() => void open(s.boardId, c.id)} title={`${c.round} · ${c.clues} clues`}>
-                    {c.name || "untitled"} <span className="text-white/40">({c.clues})</span>
+                    {c.name || "untitled"} <span className="text-white/55">({c.clues})</span>
                   </button>
                 ))}
               </div>

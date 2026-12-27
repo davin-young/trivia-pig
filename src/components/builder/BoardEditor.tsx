@@ -683,7 +683,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
           </a>
         )}
         {!guest && <ImportBoardButton className="btn-ghost !py-2" label="⬆ Import as new" />}
-        <span className="ml-auto text-white/40 max-sm:hidden">
+        <span className="ml-auto text-white/55 max-sm:hidden">
           {filled}/{total} clues filled
         </span>
       </div>
@@ -793,7 +793,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
                         setDrag({ type: "cat", c });
                       }}
                       onDragEnd={() => setDrag(null)}
-                      className="grid h-8 w-6 cursor-grab place-items-center text-white/40 select-none active:cursor-grabbing"
+                      className="grid h-8 w-6 cursor-grab place-items-center text-white/55 select-none active:cursor-grabbing"
                       title="Drag to reorder categories"
                     >
                       ⠿
@@ -822,7 +822,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
                   onChange={(e) => setCategoryName(c, e.target.value)}
                   onKeyDown={(e) => onNameKey(e, c)}
                   onPaste={(e) => onPasteAt(e, { c, r: 0, field: "name" })}
-                  className="cat-text resize-none rounded-lg border border-transparent bg-[var(--board)] px-2 py-2 text-center text-sm text-white outline-none placeholder:text-white/30 focus:border-gold"
+                  className="cat-text resize-none rounded-lg border border-transparent bg-[var(--board)] px-2 py-2 text-center text-sm text-white outline-none placeholder:text-white/50 focus:border-gold"
                 />
               ))}
               {/* clue cells, row-major so Tab moves across a row */}
@@ -859,7 +859,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
                             setDrag({ type: "clue", c, r });
                           }}
                           onDragEnd={() => setDrag(null)}
-                          className="grid h-8 w-5 cursor-grab place-items-center text-white/40 select-none"
+                          className="grid h-8 w-5 cursor-grab place-items-center text-white/55 select-none"
                           title="Drag onto another cell to swap"
                         >
                           ⠿
@@ -900,7 +900,7 @@ export function BoardEditor({ board, guest = false }: { board: EditorBoard; gues
               )}
             </div>}
           </div>
-          <p className="text-xs text-white/40 max-sm:hidden">
+          <p className="text-xs text-white/55 max-sm:hidden">
             Enter goes clue, answer, next clue · Tab moves across · Alt+Arrows move around · Ctrl+Enter opens the full editor (pictures, sound) · paste cells from a spreadsheet, or drop a picture on a clue · drag ⠿ to reorder · changes save automatically
           </p>
         </>

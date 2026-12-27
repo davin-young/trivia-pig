@@ -91,7 +91,7 @@ export function DailyDoubleChip({ on, onToggle, where, big }: { on: boolean; onT
       aria-label={`Daily Double, ${where}`}
       title={on ? "Daily Double. Press to remove it" : "Make this a Daily Double"}
       onClick={onToggle}
-      className={`relative rounded font-bold after:absolute after:-inset-1.5 after:content-[''] pointer-coarse:after:-inset-3 ${big ? "h-11 px-3 text-sm" : "px-1 text-[10px]"} ${on ? "bg-gold text-black" : "bg-white/5 text-white/40 hover:bg-white/15 hover:text-white"}`}
+      className={`relative rounded font-bold after:absolute after:-inset-1.5 after:content-[''] pointer-coarse:after:-inset-3 ${big ? "h-11 px-3 text-sm" : "px-1 text-[10px]"} ${on ? "bg-gold text-black" : "bg-white/5 text-white/55 hover:bg-white/15 hover:text-white"}`}
     >
       DD
     </button>
@@ -270,7 +270,7 @@ export function ChecklistDialog({
                 >
                   <span aria-hidden>{issue.level === "error" ? "⛔" : "⚠️"}</span>
                   <span className="min-w-0 flex-1">{issue.message}</span>
-                  <span className="text-white/40" aria-hidden>
+                  <span className="text-white/55" aria-hidden>
                     →
                   </span>
                 </button>
@@ -405,7 +405,7 @@ export function PhoneRound({
           onChange={(e) => onName(c, e.target.value)}
           onKeyDown={(e) => onNameKey(e, c)}
           onPaste={(e) => onPasteAt(e, { c, r: 0, field: "name" })}
-          className="cat-text resize-none rounded-lg border border-white/20 bg-black/20 px-2 py-2 text-center text-lg text-white outline-none placeholder:text-white/40 focus:border-gold"
+          className="cat-text resize-none rounded-lg border border-white/20 bg-black/20 px-2 py-2 text-center text-lg text-white outline-none placeholder:text-white/55 focus:border-gold"
         />
         <div className="flex items-center gap-2 text-sm text-white/70">
           <button className={iconBtn} aria-label="Move category earlier" onClick={() => (onMove(c, c - 1), setCat(c - 1))} disabled={c === 0}>
@@ -453,7 +453,7 @@ export function PhoneRound({
               onChange={(e) => onPatch(c, r, { text: e.target.value })}
               onKeyDown={(e) => onFieldKey(e, r, c, 0)}
               onPaste={(e) => onPasteAt(e, { c, r, field: "clue" })}
-              className="rounded-lg border border-transparent bg-black/25 px-2.5 py-2 text-base outline-none placeholder:text-white/30 focus:border-gold"
+              className="rounded-lg border border-transparent bg-black/25 px-2.5 py-2 text-base outline-none placeholder:text-white/50 focus:border-gold"
             />
             <input
               data-nav={`${r}-${c}-1`}
@@ -465,7 +465,7 @@ export function PhoneRound({
               onChange={(e) => onPatch(c, r, { answer: e.target.value })}
               onKeyDown={(e) => onFieldKey(e, r, c, 1)}
               onPaste={(e) => onPasteAt(e, { c, r, field: "answer" })}
-              className="rounded-lg border border-transparent bg-black/25 px-2.5 py-2 text-base text-gold outline-none placeholder:text-white/30 focus:border-gold"
+              className="rounded-lg border border-transparent bg-black/25 px-2.5 py-2 text-base text-gold outline-none placeholder:text-white/50 focus:border-gold"
             />
           </div>
         );
