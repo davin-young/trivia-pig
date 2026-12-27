@@ -5,7 +5,7 @@ import { APP_NAME } from "@/shared/app";
 import { DESCRIPTION, SITE_TITLE, siteUrl } from "@/shared/site";
 import { GITHUB_URL, GitHubLink } from "@/components/site/GitHubLink";
 import { ScreensMock } from "@/components/site/ScreensMock";
-import { ResumeGame } from "@/components/ResumeGame";
+import { BackToGame, ResumeGame } from "@/components/ResumeGame";
 import { currentUser } from "@/server/session";
 import { openGamesFor } from "@/server/openGames";
 
@@ -138,6 +138,7 @@ export default async function Home() {
             <div className="card self-start !p-5 shadow-xl shadow-black/40">
               <h2 className="text-lg font-bold">Got a code? Join the game</h2>
               <p className="mt-0.5 mb-3 text-sm text-white/70">Type the code shown on the big screen.</p>
+              <BackToGame />
               <CodeEntry target="/play" cta="Join" focus={false} />
             </div>
           </section>

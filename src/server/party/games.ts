@@ -471,7 +471,7 @@ class WriteVote {
       ready: [...(voting ? this.votes : this.answers).keys()],
       // Who wrote what stays secret until the round is over.
       options: voting ? this.order.map((id) => ({ text: this.answers.get(id) ?? "", ...(done ? { by: id, votes: this.count(id) } : {}) })) : undefined,
-      mine: viewer ? { wrote: this.answers.has(viewer), voted: this.votes.has(viewer), own: this.order.indexOf(viewer) } : undefined,
+      mine: viewer ? { wrote: this.answers.has(viewer), voted: this.votes.has(viewer), own: this.order.indexOf(viewer), pick: this.votes.has(viewer) ? this.order.indexOf(this.votes.get(viewer)!) : undefined } : undefined,
     };
   }
 }

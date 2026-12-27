@@ -16,7 +16,7 @@ import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
 import { catchUp } from "./nextGame";
 import { compactDrawing } from "@/shared/strokes";
-import { beforeStart, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
+import { beforeStart, contestantOf, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
 import { env } from "./env";
 import { isPushEndpoint, type PushSubscriptionJson } from "./push";
@@ -417,7 +417,10 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     if (seat?.banned) return { ok: false, error: "You can't rejoin this game" };
     // A removed player's old token does not undo the removal: they come back as a new player
     // (below), if the lobby still lets people in. The host can restore the old seat.
-    if (existing && seat && !seat.removed) {
+    // Someone in the audience who asks to play gets a player's seat instead (below). Never through
+    // a watch link: its holder may only watch.
+    const promote = !!seat?.audience && !seat.removed && !payload.audience && !socket.data.viaWatch;
+    if (existing && seat && !seat.removed && !promote) {
       // Only a real change goes in the log, and it is rationed like any other redraw.
       if (name !== seat.name || signature || avatar) {
         if (!game.canChangeProfile(existing)) return { ok: false, error: TOO_MANY_CHANGES };
@@ -433,7 +436,7 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const audience = !!payload.audience || !!socket.data.viaWatch;
     const playerId = `${audience ? "a" : "p"}_${nanoid(10)}`;
     const res = game.dispatch(
-      audience ? { type: "player/join", playerId, name, signature: null, audience: true } : { type: "player/join", playerId, name, signature, avatar, teamId: payload.teamId ?? null },
+      audience ? { type: "player/join", playerId, name, signature: null, audience: true } : { type: "player/join", playerId, name, signature, avatar, teamId: payload.teamId ?? null, ...(promote ? { from: existing! } : {}) },
       `player:${playerId}`,
     );
     if (!res.ok) {
@@ -450,20 +453,46 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const token = randomToken();
     await prisma.gamePlayer.create({ data: { gameId: game.id, playerId, tokenHash: sha256(token) } });
     game.bindPlayer(socket, playerId);
-    logEvent("player.seat", { game: game.code, player: playerId, name, how: audience ? "audience" : "new", phase: game.state.phase });
+    logEvent("player.seat", { game: game.code, player: playerId, name, how: audience ? "audience" : promote ? "from audience" : "new", phase: game.state.phase });
     return { ok: true, data: { playerId, playerToken: token } };
   },
-  "player:signature": (game, socket, payload: { signature: import("@/shared/strokes").Drawing | null; avatar?: import("@/shared/strokes").Drawing | null }) => {
+  "player:signature": (
+    game,
+    socket,
+    payload: { signature?: import("@/shared/strokes").Drawing | null; avatar?: import("@/shared/strokes").Drawing | null; name?: string },
+  ) => {
     const pid = socket.data.playerId;
-    if (!pid) return { ok: false, error: "Join first" };
+    const p = pid ? own(game.state.players, pid) : undefined;
+    if (!pid || !p) return { ok: false, error: "Join first" };
+    const name = payload.name === undefined ? undefined : cleanName(payload.name);
+    if (name !== undefined && !name) return { ok: false, error: "Enter a name" };
+    if (name && containsProfanity(name)) return { ok: false, error: "Please choose a different name" };
     if (!game.canChangeProfile(pid)) return { ok: false, error: TOO_MANY_CHANGES };
     if (!drawingThrottle(socket)) return { ok: false, error: "Slow down" };
     const avatar = payload.avatar === undefined || !game.state.settings.avatars ? undefined : payload.avatar ? compactDrawing(payload.avatar) : null;
-    const res = game.dispatch(
-      { type: "player/signature", playerId: pid, signature: payload.signature ? compactDrawing(payload.signature) : null, ...(avatar !== undefined ? { avatar } : {}) },
-      `player:${pid}`,
-    );
-    return res.ok ? { ok: true } : { ok: false, error: "Couldn't update" };
+    // Only a name: the drawings, and the host's approval of them, stay as they are.
+    if (payload.signature !== undefined || avatar !== undefined) {
+      const signature = payload.signature === undefined ? p.signature : payload.signature ? compactDrawing(payload.signature) : null;
+      const res = game.dispatch({ type: "player/signature", playerId: pid, signature, ...(avatar !== undefined ? { avatar } : {}) }, `player:${pid}`);
+      if (!res.ok) return { ok: false, error: "Couldn't update" };
+    }
+    if (name && name !== p.name && !p.removed && !p.audience) game.dispatch({ type: "player/rename", playerId: pid, name }, `player:${pid}`);
+    return { ok: true };
+  },
+  "player:team": (game, socket, payload: { teamId: string }) => {
+    const pid = socket.data.playerId;
+    const s = game.state;
+    const p = pid ? own(s.players, pid) : undefined;
+    if (!pid || !p || p.removed || p.audience) return { ok: false, error: "Join first" };
+    if (s.settings.mode !== "team") return { ok: false, error: "This game has no teams" };
+    if (!s.teams.some((t) => t.id === payload.teamId)) return { ok: false, error: "That team is gone. Pick another." };
+    if (p.teamId === payload.teamId) return { ok: true };
+    // Once the game is on, a team is for good: nobody hops to whoever is ahead. The host still can move anyone.
+    if (!beforeStart(s) && contestantOf(s, pid)) return { ok: false, error: "The game has started. Ask the host to move you." };
+    const now = gameNow();
+    if (now - (lastTeamAt.get(socket) ?? 0) < 800) return { ok: false, error: "Slow down" };
+    lastTeamAt.set(socket, now);
+    return game.dispatch({ type: "team/assign", playerId: pid, teamId: payload.teamId }, `player:${pid}`).ok ? { ok: true } : { ok: false, error: "Couldn't change your team" };
   },
   "player:start": (game, socket, payload: { cancel?: boolean }) => {
     const pid = socket.data.playerId;
@@ -552,24 +581,24 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
     const res = game.dispatch({ type: "player/vote", playerId: pid, correct: payload.correct }, `player:${pid}`);
     return res.ok ? { ok: true } : { ok: false, error: "Voting has closed" };
   },
-  "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
+  "player:finalAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string; whole?: boolean }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
     if (!answerThrottle(socket)) return { ok: false, error: "Slow down" };
     if (!game.canSubmitAnswer(pid)) return { ok: false, error: "Too many answers" };
     const res = game.dispatch(
-      { type: "player/finalAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed },
+      { type: "player/finalAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed, ...(payload.whole ? { whole: true } : {}) },
       `player:${pid}`,
     );
     return res.ok ? { ok: true } : { ok: false, error: "Answers are closed" };
   },
-  "player:allPlayAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string }) => {
+  "player:allPlayAnswer": (game, socket, payload: { drawing: import("@/shared/strokes").Drawing | null; typed?: string; whole?: boolean }) => {
     const pid = socket.data.playerId;
     if (!pid) return { ok: false, error: "Join first" };
     if (!answerThrottle(socket)) return { ok: false, error: "Slow down" };
     if (!game.canSubmitAnswer(pid)) return { ok: false, error: "Too many answers" };
     const res = game.dispatch(
-      { type: "player/allPlayAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed },
+      { type: "player/allPlayAnswer", playerId: pid, drawing: payload.drawing ? compactDrawing(payload.drawing) : null, typed: payload.typed, ...(payload.whole ? { whole: true } : {}) },
       `player:${pid}`,
     );
     return res.ok ? { ok: true } : { ok: false, error: "Answers are closed" };
@@ -604,3 +633,4 @@ export const playerHandlers: Partial<Record<ClientEvent, Handler>> = {
 
 const lastReactAt = new WeakMap<object, number>();
 const lastCheerAt = new WeakMap<object, number>();
+const lastTeamAt = new WeakMap<object, number>();

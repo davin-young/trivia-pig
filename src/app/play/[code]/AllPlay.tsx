@@ -2,13 +2,10 @@
 
 // The all-play clue on a phone. Fetched apart from the page (see lazyParts.tsx).
 
-import { useEffect, useState } from "react";
-import { DrawingPad } from "@/components/DrawingPad";
 import { Ink } from "@/components/Ink";
 import { MediaView, TimerBar, useCountdown } from "@/components/game";
 import type { GameView } from "@/engine/views";
-import { FINAL_CANVAS, type Drawing } from "@/shared/strokes";
-import { useAnswerSaver } from "./answerSaver";
+import { AnswerPad } from "./AnswerPad";
 import { Center, type Emit } from "./shared";
 
 /** All-play clue: everyone writes (or types) an answer; the host rules on each one. */
@@ -16,16 +13,8 @@ export function AllPlayPlayer({ view, emit, now }: { view: GameView; emit: Emit;
   const me = view.me!;
   const c = view.clue!;
   const ap = c.allPlay!;
-  const [answer, setAnswer] = useState<Drawing | null>(me.allPlayAnswer);
-  const [typed, setTyped] = useState(me.allPlayTyped ?? "");
   const writing = ap.stage === "writing" && c.stage !== "revealed";
   const left = useCountdown(writing ? ap.endsAt : null, now);
-
-  const { saved, msg: saveMsg, queue, saveNow } = useAnswerSaver(emit, "player:allPlayAnswer", !!(me.allPlayAnswer || me.allPlayTyped));
-  // Send what is on the phone right before time runs out.
-  useEffect(() => {
-    if (left !== null && left < 900 && left > 0 && saved === "idle") saveNow(answer, typed);
-  }, [left, saved, answer, typed, saveNow]);
 
   const header = (
     <div className="rounded-xl bg-[var(--board)] p-3 text-center">
@@ -36,38 +25,14 @@ export function AllPlayPlayer({ view, emit, now }: { view: GameView; emit: Emit;
     </div>
   );
 
-  if (!me.contestantId) return <Center>{header}<p className="text-white/60">Watch the big screen.</p></Center>;
+  if (!me.contestantId) return <Center inline>{header}<p className="text-white/60">Watch the big screen.</p></Center>;
 
   if (writing) {
     return (
       <div className="flex flex-col gap-3">
         {header}
         {view.timer && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}
-        <DrawingPad
-          width={FINAL_CANVAS.w}
-          height={FINAL_CANVAS.h}
-          multiColor={view.settings.multiColor}
-          initial={me.allPlayAnswer}
-          onChange={(d) => {
-            setAnswer(d);
-            queue(d, typed);
-          }}
-          placeholder="Write your answer"
-        />
-        <input
-          className="input"
-          placeholder="Or type it (optional)"
-          maxLength={200}
-          value={typed}
-          onChange={(e) => {
-            setTyped(e.target.value);
-            queue(answer, e.target.value);
-          }}
-        />
-        <button className="btn-primary py-3 text-lg" onClick={() => saveNow(answer, typed)} disabled={saved === "saving"}>
-          {saved === "saved" ? "✓ Answer saved (tap to resave)" : saved === "saving" ? "Saving…" : "Lock in answer"}
-        </button>
-        {saveMsg && <div className="text-red-300">{saveMsg}</div>}
+        <AnswerPad view={view} emit={emit} event="player:allPlayAnswer" server={{ ink: me.allPlayAnswer, words: me.allPlayTyped ?? "" }} left={left} />
       </div>
     );
   }

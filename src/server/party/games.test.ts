@@ -121,6 +121,8 @@ describe("caption vote", () => {
     expect(r.g.tap("a", { pick: own }, START + 60).data.error).toContain("own");
     const bAt = vote.options!.findIndex((o) => o.text === "Answer B");
     r.g.tap("a", { pick: bAt }, START + 70);
+    expect(r.x("a", START + 71).mine).toMatchObject({ voted: true, pick: bAt }); // your own vote, marked on your phone
+    expect(r.x("b", START + 71).mine!.pick).toBeUndefined();
     r.g.tap("c", { pick: bAt }, START + 80);
     r.g.tap("b", { pick: own }, START + 90);
     const end = r.round(START + 90);

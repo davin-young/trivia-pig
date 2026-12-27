@@ -761,7 +761,8 @@ export class LiveGame {
   canChangeProfile(playerId: string): boolean {
     let n = 0;
     for (const e of this.history.log) {
-      if ((e.action.type === "player/join" || e.action.type === "player/signature") && e.action.playerId === playerId) n++;
+      const a = e.action;
+      if ((a.type === "player/join" || a.type === "player/signature" || (a.type === "player/rename" && e.by === `player:${playerId}`)) && a.playerId === playerId) n++;
     }
     return n < MAX_PROFILE_CHANGES;
   }

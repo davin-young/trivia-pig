@@ -9,6 +9,7 @@ import type { GameView } from "@/engine/views";
 import type { MiniView } from "@/shared/protocol";
 import { PARTY_KINDS } from "@/shared/minigames";
 import { ReactionBar, type Emit } from "./shared";
+import { TeamPicker, needsTeam } from "./Team";
 import { BreakCard } from "./Between";
 
 // The lobby games are only ever played in the lobby: a phone fetches them while it waits there,
@@ -56,14 +57,14 @@ export function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: Min
               <span className={badge} aria-hidden>{p.avatar ? "✏️" : "＋"}</span>
             </button>
           )}
-          <button type="button" aria-label="Redraw your name" className="relative aspect-[5/2] min-w-0 flex-1 rounded-xl bg-[var(--board)] p-1.5 active:scale-[0.98]" onClick={() => setEdit("name")}>
+          <button type="button" aria-label="Change your name" className="relative aspect-[5/2] min-w-0 flex-1 rounded-xl bg-[var(--board)] p-1.5 active:scale-[0.98]" onClick={() => setEdit("name")}>
             {p.signature ? <Ink drawing={p.signature} className="h-full w-full" /> : <span className="cat-text grid h-full place-items-center truncate text-2xl">{p.name}</span>}
             <span className={badge} aria-hidden>✏️</span>
           </button>
         </div>
         <div className="mt-3 flex items-baseline justify-between gap-2 text-left text-sm">
           <span className="min-w-0 truncate">✅ You&apos;re in as <b>{p.name}</b></span>
-          <span className="shrink-0 text-xs text-white/50">Tap {view.settings.avatars ? "either" : "it"} to redraw</span>
+          <span className="shrink-0 text-xs text-white/50">Tap {view.settings.avatars ? "either" : "it"} to change it</span>
         </div>
         {p.signatureHidden && (
           <div className="mt-2 rounded-lg bg-yellow-400/10 p-2 text-left text-sm text-yellow-200">
@@ -71,6 +72,8 @@ export function LobbyWait({ view, mini, emit, now }: { view: GameView; mini: Min
           </div>
         )}
       </section>
+
+      {(view.phase === "lobby" || needsTeam(view)) && <TeamPicker view={view} emit={emit} />}
 
       {left !== null ? (
         <section className="rounded-2xl border border-gold/60 bg-gold/10 p-4">

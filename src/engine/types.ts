@@ -219,6 +219,8 @@ export interface AllPlayState {
   endsAt: number;
   answers: Record<string, Drawing>;
   typed: Record<string, string>;
+  /** Team games: teamId -> the player who last wrote the team's answer (optional: older saved states lack it). */
+  writers?: Record<string, string>;
   /** contestantId -> marked correct? (absent = not judged yet) */
   judged: Record<string, boolean>;
 }
@@ -247,6 +249,9 @@ export interface FinalState {
   answers: Record<string, Drawing>;
   /** Typed fallback answers (players without a drawing surface). */
   typed: Record<string, string>;
+  /** Team games: teamId -> the player who last wrote the team's answer, or set its wager (optional: older saved states lack them). */
+  writers?: Record<string, string>;
+  wagerers?: Record<string, string>;
   endsAt: number | null;
   /** Reveal order (lowest score first, like the show). */
   order: string[];
@@ -314,15 +319,17 @@ export type GameAction =
   /**
    * `carried`: a seat brought over from the game before. It was let in there, so no limit turns it
    * away here, and what the host decided about it still stands (drawing hidden or approved, banned).
+   * `from`: the audience seat this player leaves to play (it goes in the same step).
    */
-  | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean; carried?: { hidden: boolean; banned?: boolean } }
+  | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean; carried?: { hidden: boolean; banned?: boolean }; from?: string }
   | { type: "player/signature"; playerId: string; signature: Drawing | null; avatar?: Drawing | null }
   | { type: "player/cheer"; playerId: string; contestantId: string | null }
   /** `early`: the press was made before the buzzers opened and only arrived after (the phone stamps its presses). */
   | { type: "player/buzz"; playerId: string; early?: boolean }
   | { type: "player/finalWager"; playerId: string; amount: number }
-  | { type: "player/finalAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
-  | { type: "player/allPlayAnswer"; playerId: string; drawing: Drawing | null; typed?: string }
+  /** `whole`: this is all of the answer, so a drawing or words left out were erased. */
+  | { type: "player/finalAnswer"; playerId: string; drawing: Drawing | null; typed?: string; whole?: boolean }
+  | { type: "player/allPlayAnswer"; playerId: string; drawing: Drawing | null; typed?: string; whole?: boolean }
   /** Auto-host: the player in control picks the next clue on their phone. */
   | { type: "player/pick"; playerId: string; clueId: string }
   /** Auto-host: the Daily Double player wagers on their phone. */

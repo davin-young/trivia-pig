@@ -131,6 +131,13 @@ export function rememberGame(code: string | null) {
   } catch {}
 }
 
+/** The last game this phone had a seat in, over or not: its secret opens the same seat in a rematch (see getPlayerToken in useGame.ts). */
+export function rememberSeat(code: string) {
+  try {
+    localStorage.setItem("tp:lastSeat", code);
+  } catch {}
+}
+
 export function lastGame(): string | null {
   try {
     return localStorage.getItem(LAST_GAME);

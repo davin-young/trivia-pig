@@ -15,7 +15,14 @@ export function playerTokenKey(code: string) {
 }
 export function getPlayerToken(code: string): string | undefined {
   try {
-    return localStorage.getItem(playerTokenKey(code)) ?? undefined;
+    const own = localStorage.getItem(playerTokenKey(code));
+    // A watch link (its code is longer) only watches: it never brings a seat along.
+    if (own || code.length > 6) return own ?? undefined;
+    // No secret for this code. This phone may have slept through the move to a rematch, where its
+    // seat has the same secret as in the game before (kept by rememberSeat, pushAlerts.ts). The
+    // server checks it against this game, so the secret of some other game does nothing.
+    const last = localStorage.getItem("tp:lastSeat") ?? localStorage.getItem("tp:lastGame");
+    return (last && localStorage.getItem(playerTokenKey(last))) || undefined;
   } catch {
     return undefined;
   }

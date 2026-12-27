@@ -1,11 +1,13 @@
 import { findClue, isPlayable } from "@/shared/board";
 import type { BoardContent } from "@/shared/board";
+import type { Drawing } from "@/shared/strokes";
 import {
   DEFAULT_SETTINGS,
   PRACTICE_CLUE_ID,
   HARD_MAX_AUDIENCE,
   HARD_MAX_PLAYERS,
   type ActiveClue,
+  type FinalState,
   type GameState,
   type LogEntry,
   type ScoreEvent,
@@ -228,6 +230,15 @@ function canStillBuzz(s: GameState, c: ActiveClue): string[] {
   return contestantIds(s).filter((id) => s.settings.allowRebuzz || !c.attempted.includes(id));
 }
 
+/** Keep a written answer. A `whole` one also takes away what it leaves out: the player erased it. */
+function writeAnswer(s: GameState, to: Pick<FinalState, "answers" | "typed" | "writers">, contestant: string, a: { playerId: string; drawing: Drawing | null; typed?: string; whole?: boolean }) {
+  if (a.drawing) to.answers[contestant] = a.drawing;
+  else if (a.whole) delete to.answers[contestant];
+  if (a.whole && !a.typed) delete to.typed[contestant];
+  else if (a.typed !== undefined) to.typed[contestant] = a.typed;
+  if (s.settings.mode === "team") (to.writers ??= {})[contestant] = a.playerId;
+}
+
 function mergeSettings(cur: Settings, patch: Partial<Settings>): Settings {
   return { ...cur, ...patch, sound: { ...cur.sound, ...(patch.sound ?? {}) } };
 }
@@ -305,6 +316,12 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         ...(a.bot ? { bot: true } : {}),
       };
       s.playerOrder.push(a.playerId);
+      // Someone who was watching and now plays: their audience seat goes with the move.
+      const watched = a.from ? own(s.players, a.from) : undefined;
+      if (watched?.audience) {
+        watched.removed = true;
+        delete s.audiencePicks[watched.id];
+      }
       if (own(s.scores, a.playerId) === undefined) s.scores[a.playerId] = 0;
       if (!stillBanned) fx.push({ cue: "join", playerId: a.playerId });
       return true;
@@ -395,6 +412,10 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!contestant || !f.eligible.includes(contestant)) return false;
       if (!Number.isInteger(a.amount) || a.amount < 0 || a.amount > maxFinalWager(s, contestant)) return false;
       f.wagers[contestant] = a.amount;
+      if (s.settings.mode === "team") {
+        if (a.type === "player/finalWager") (f.wagerers ??= {})[contestant] = a.playerId;
+        else if (f.wagerers) delete f.wagerers[contestant];
+      }
       return true;
     }
     case "player/finalAnswer": {
@@ -405,8 +426,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (f.stage === "writing" && f.endsAt !== null && at > f.endsAt + 1500) return false;
       const contestant = contestantOf(s, a.playerId);
       if (!contestant || !f.eligible.includes(contestant)) return false;
-      if (a.drawing) f.answers[contestant] = a.drawing;
-      if (a.typed !== undefined) f.typed[contestant] = a.typed;
+      writeAnswer(s, f, contestant, a);
       return true;
     }
 
@@ -416,8 +436,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (at > ap.endsAt + 1500) return false;
       const contestant = contestantOf(s, a.playerId);
       if (!contestant) return false;
-      if (a.drawing) ap.answers[contestant] = a.drawing;
-      if (a.typed !== undefined) ap.typed[contestant] = a.typed;
+      writeAnswer(s, ap, contestant, a);
       return true;
     }
 

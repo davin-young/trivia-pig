@@ -12,7 +12,9 @@ export type Buzz = ReturnType<typeof useGame>["buzz"];
 /** Adds a line to the detailed record of the clue on screen. */
 export type Note = ReturnType<typeof useGame>["note"];
 
-export function Center({ children }: { children: React.ReactNode }) {
+/** Centred content. `inline`: in the space left on a page that has its own header (not a screen of its own). */
+export function Center({ children, inline }: { children: React.ReactNode; inline?: boolean }) {
+  if (inline) return <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">{children}</div>;
   return <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6 text-center">{children}</main>;
 }
 

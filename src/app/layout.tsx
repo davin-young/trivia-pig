@@ -43,7 +43,8 @@ export const viewport: Viewport = {
  * A failed stylesheet is fetched once more. If that fails too, or one of the app's scripts fails,
  * or the app has not started three seconds after the page finished loading, the page reloads
  * itself, at most three times in two minutes. After that it shows a plain
- * "tap to reload" bar. This runs inline, so it still works when nothing else has loaded.
+ * "tap to reload" bar. With no connection it waits for one first: a reload then would swap a page
+ * that still shows the game for a blank one. This runs inline, so it still works when nothing else has loaded.
  *
  * It also tells the server's event log (/api/client-log) what it did, and about script errors
  * on the page, so a player's "it broke" can be looked up afterwards.
@@ -53,7 +54,7 @@ var K="tp:heal",busy=false,said=0;
 function say(k,d){if(said++>8)return;try{navigator.sendBeacon&&navigator.sendBeacon("/api/client-log",new Blob([JSON.stringify({kind:k,path:location.pathname,data:d||{}})],{type:"application/json"}))}catch(e){}}
 function past(){var now=Date.now();try{return JSON.parse(sessionStorage.getItem(K)||"[]").filter(function(t){return now-t<120000})}catch(e){return[]}}
 function bar(w){if(document.getElementById("tp-heal"))return;say("heal.gaveup",{why:w});var b=document.createElement("button");b.id="tp-heal";b.textContent="This page did not load fully. Tap to reload.";b.setAttribute("style","position:fixed;left:0;right:0;top:0;z-index:99999;padding:14px;border:0;background:#facc15;color:#000;font:600 16px system-ui,sans-serif");b.onclick=function(){location.reload()};(document.body||document.documentElement).appendChild(b)}
-function reload(w){if(busy)return;busy=true;var a=past();
+function reload(w){if(busy)return;busy=true;if(navigator.onLine===false){addEventListener("online",function(){busy=false;reload(w)},{once:true});return}var a=past();
 if(a.length>=3)return bar(w);a.push(Date.now());try{sessionStorage.setItem(K,JSON.stringify(a));sessionStorage.setItem(K+":why",w)}catch(e){return bar(w)}
 say("heal.reload",{why:w,n:a.length});setTimeout(function(){location.reload()},a.length*700)}
 function retry(l){if(l.dataset.tpRetry)return reload("stylesheet");l.dataset.tpRetry="1";var n=document.createElement("link");n.rel="stylesheet";n.dataset.tpRetry="1";n.href=l.href+(l.href.indexOf("?")<0?"?":"&")+"r="+Date.now();n.onerror=function(){reload("stylesheet")};document.head.appendChild(n)}
