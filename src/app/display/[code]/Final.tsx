@@ -7,9 +7,10 @@ import { sound } from "@/client/sound";
 import type { GameView } from "@/engine/views";
 import type { PresenceView } from "@/shared/protocol";
 import { Ink } from "@/components/Ink";
-import { MediaView, TimerBar, contestantName, contestants, formatDelta, formatScore, useAnimatedNumber, useDelta } from "@/components/game";
+import { MediaView, contestantName, contestants, formatDelta, formatScore, useAnimatedNumber, useDelta } from "@/components/game";
 import { FitBox, clueSize, SubmittedRow } from "./Clue";
 import { PodiumRow } from "./Podiums";
+import { TimerRow } from "./extras";
 
 export function FinalScreen({ view, now, presence }: { view: GameView; now: () => number; presence: PresenceView | null }) {
   const f = view.final!;
@@ -35,7 +36,7 @@ export function FinalScreen({ view, now, presence }: { view: GameView; now: () =
             <div className="cat-text text-[3.5vmin] text-white/70">{f.category}</div>
             {f.media && <MediaView media={f.media} autoPlay className="max-h-[30vh] rounded-[1vmin]" />}
             <div className="clue-text anim-clue max-w-[90vw]" style={{ fontSize: `${clueSize(f.text ?? "", !!f.media)}vmin` }}>{f.text}</div>
-            {f.stage === "writing" && view.timer && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} className="h-[1.2vmin] w-[70%]" />}
+            {f.stage === "writing" && view.timer && <TimerRow timer={view.timer} now={now} className="w-[70%]" />}
             <SubmittedRow view={view} flags={f.hasAnswer} label="answered" />
           </>
         )}
@@ -75,9 +76,14 @@ export function FinalScreen({ view, now, presence }: { view: GameView; now: () =
             <FinalStandings view={view} highlight={cur.id} />
           </div>
         )}
-        {f.answer && (f.stage === "done" || f.stage === "reveal" || f.stage === "closed") && (
-          <div className="anim-pop rounded-[1vmin] bg-black/35 px-[3vmin] py-[1vmin] text-[3vmin]">
-            Correct response: <span className="clue-text text-gold">{f.answer}</span>
+        {(f.answer || f.answerMedia) && (f.stage === "done" || f.stage === "reveal" || f.stage === "closed") && (
+          <div className="anim-pop flex max-w-[92vw] items-center gap-[2.5vmin] rounded-[1vmin] bg-black/35 px-[3vmin] py-[1vmin] text-[3.4vmin]">
+            {/* Smaller while the answers are gone through: those are what the room is looking at. */}
+            {f.answerMedia && <MediaView media={f.answerMedia} autoPlay className={`shrink-0 rounded-[1vmin] ${f.stage === "closed" ? "max-h-[40vh] max-w-[50vw]" : "max-h-[17vh] max-w-[30vw]"}`} />}
+            <div>
+              Correct response{f.answer ? ": " : ""}
+              {f.answer && <span className="clue-text text-gold">{f.answer}</span>}
+            </div>
           </div>
         )}
         </FitBox>
@@ -164,29 +170,39 @@ function CountingScore({ score }: { score: number }) {
   );
 }
 
-/** Everyone in Final as a bar race: bars slide to their new length as each wager lands. */
+/** The leaders this shows under an answer, besides whoever it belongs to. */
+const LEADERS = 4;
+
+/**
+ * The standings as a bar race: bars slide to their new length as each wager lands. Only the
+ * leaders and the contestant whose answer is up, with their place: a line for everybody would
+ * push the answer itself off the screen in a big room.
+ */
 function FinalStandings({ view, highlight }: { view: GameView; highlight: string }) {
   const f = view.final!;
   const ids = f.order.length ? f.order : f.eligible;
   if (ids.length < 2) return null;
-  const scores = ids.map((id) => view.scores[id] ?? 0);
-  const max = Math.max(1, ...scores.map((s) => Math.abs(s)));
-  const ranked = [...ids].sort((a, b) => (view.scores[b] ?? 0) - (view.scores[a] ?? 0));
+  const max = Math.max(1, ...ids.map((id) => Math.abs(view.scores[id] ?? 0)));
+  const rows = [...ids]
+    .sort((a, b) => (view.scores[b] ?? 0) - (view.scores[a] ?? 0))
+    .map((id, i) => ({ id, place: i + 1 }))
+    .filter((r) => r.place <= LEADERS || r.id === highlight);
   return (
-    <div className="flex w-[min(80vw,110vh)] flex-col gap-[0.7vmin]" aria-label="Final standings">
-      {ranked.map((id) => {
+    <div className="flex w-[min(86vw,120vh)] flex-col gap-[0.7vmin]" aria-label="Final standings">
+      {rows.map(({ id, place }) => {
         const score = view.scores[id] ?? 0;
         const color = contestants(view).find((c) => c.id === id)?.color ?? "var(--gold)";
         return (
-          <div key={id} className={`flex items-center gap-[1.2vmin] text-[2.2vmin] ${id === highlight ? "font-bold" : "opacity-80"}`}>
-            <span className="w-[22vmin] truncate text-right">{contestantName(view, id)}</span>
+          <div key={id} className={`flex items-center gap-[1.2vmin] text-[2.8vmin] leading-tight ${id === highlight ? "font-bold" : "opacity-80"}`}>
+            <span className="w-[4.5vmin] shrink-0 text-right text-white/60 tabular-nums">{place}</span>
+            <span className="w-[32vmin] shrink-0 truncate text-left">{contestantName(view, id)}</span>
             <div className="h-[2.4vmin] flex-1 overflow-hidden rounded-full bg-black/35">
               <div
                 className="h-full rounded-full transition-[width] duration-[1400ms] ease-out"
                 style={{ width: `${(Math.max(0, score) / max) * 100}%`, background: score < 0 ? "#f87171" : color }}
               />
             </div>
-            <span className={`money w-[14vmin] text-left tabular-nums ${score < 0 ? "!text-red-400" : ""}`}>{formatScore(score)}</span>
+            <span className={`money w-[15vmin] shrink-0 text-left tabular-nums ${score < 0 ? "!text-red-400" : ""}`}>{formatScore(score)}</span>
           </div>
         );
       })}

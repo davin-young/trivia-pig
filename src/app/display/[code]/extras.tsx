@@ -3,11 +3,63 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { sound } from "@/client/sound";
 import { TimerBar, contestantName } from "@/components/game";
+import type { Timer } from "@/engine/types";
 import type { GameView } from "@/engine/views";
+import { BREAK_TIMER } from "@/shared/lists";
 import type { PresenceView } from "@/shared/protocol";
 
 /** Presence for components deep in the TV tree (podiums), without threading it through every screen. */
 export const PresenceContext = createContext<PresenceView | null>(null);
+
+/** The whole seconds left until `endsAt`. Changes once a second, on the second, and not in between. */
+export function useSecondsLeft(endsAt: number, now: () => number): number {
+  const read = () => Math.ceil(Math.max(0, endsAt - now()) / 1000);
+  const [secs, setSecs] = useState(read);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = () => {
+      const left = Math.max(0, endsAt - now());
+      setSecs(Math.ceil(left / 1000));
+      if (left > 0) timer = setTimeout(tick, (left % 1000) + 15);
+    };
+    tick();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [endsAt, now]);
+  return secs;
+}
+
+/** A timer's bar with the seconds left at its end, so the back of the room can count along. */
+export function TimerRow({ timer, now, className }: { timer: Timer; now: () => number; className?: string }) {
+  return (
+    <div className={`flex items-center gap-[2vmin] ${className ?? ""}`}>
+      <TimerBar startedAt={timer.startedAt} endsAt={timer.endsAt} now={now} className="h-[1.2vmin] flex-1" />
+      <Secs endsAt={timer.endsAt} now={now} />
+    </div>
+  );
+}
+
+/** A small part of its own: only this is drawn again each second, not the clue around it. */
+function Secs({ endsAt, now }: { endsAt: number; now: () => number }) {
+  const secs = useSecondsLeft(endsAt, now);
+  return <span className={`money min-w-[2ch] text-right text-[5vmin] leading-none tabular-nums ${secs <= 5 ? "!text-red-400" : ""}`}>{secs}</span>;
+}
+
+/** The countdown of a break ("Back in 9:42"), when the host started one. */
+export function BreakCountdown({ view, now, className }: { view: GameView; now: () => number; className?: string }) {
+  if (view.timer?.label !== BREAK_TIMER) return null;
+  return <BackIn endsAt={view.timer.endsAt} now={now} className={className} />;
+}
+
+function BackIn({ endsAt, now, className }: { endsAt: number; now: () => number; className?: string }) {
+  const secs = useSecondsLeft(endsAt, now);
+  return (
+    <div className={`cat-text shrink-0 whitespace-nowrap tabular-nums text-gold ${className ?? ""}`} role="timer">
+      {secs > 0 ? `Back in ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "Starting any moment"}
+    </div>
+  );
+}
 
 /** "📶 reconnecting…" on a podium whose phone dropped (solo games; a team has other phones). */
 export function AwayBadge({ playerId }: { playerId: string }) {
@@ -55,14 +107,18 @@ export function VoteBanner({ view, now }: { view: GameView; now: () => number })
   );
 }
 
-/** "🔥 Ann is on fire!" with a whoosh when someone reaches three (and more) in a row. */
+/**
+ * "🔥 Ann is on fire!" with a whoosh when someone reaches three (and more) in a row. Only while
+ * clues are played: in the Final it would land on the answers the host is going through.
+ */
 export function StreakCallout({ view }: { view: GameView }) {
-  const last = useRef<Record<string, number>>({});
+  const last = useRef<Record<string, number>>(view.streaks);
   const [shout, setShout] = useState<{ key: number; text: string } | null>(null);
   const key = useRef(0);
   useEffect(() => {
     const prev = last.current;
     last.current = view.streaks;
+    if (view.phase !== "clue" && view.phase !== "board") return;
     for (const [id, n] of Object.entries(view.streaks)) {
       if (n >= 3 && n > (prev[id] ?? 0)) {
         const k = ++key.current;
@@ -74,7 +130,7 @@ export function StreakCallout({ view }: { view: GameView }) {
       }
     }
   }, [view]);
-  if (!shout) return null;
+  if (!shout || (view.phase !== "clue" && view.phase !== "board")) return null;
   return (
     <div key={shout.key} className="anim-name-in pointer-events-none fixed left-1/2 top-[18vh] z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-gradient-to-r from-orange-600 to-red-600 px-[3vmin] py-[1vmin] text-[3.4vmin] font-black text-white shadow-2xl" role="status">
       {shout.text}
