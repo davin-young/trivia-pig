@@ -31,6 +31,8 @@ export const settingsSchema = z.object({
   buzzMaxWaitMs: z.number().int().min(0).max(300).default(150),
   /** Open the buzzers automatically once the clue has had time to be read aloud. */
   autoUnlock: z.boolean().default(false),
+  /** Go back to the board by itself this many seconds after an answer is shown (0 = the host does it). */
+  autoReturnSec: z.number().int().min(0).max(60).default(0),
   /** Everyone answers: every clue opens for all players to write an answer, with no buzzer race. */
   everyoneAnswers: z.boolean().default(false),
   /** Seconds everyone gets to write on an all-play clue. */
@@ -157,6 +159,11 @@ export interface ScoreEvent {
   kind: "correct" | "incorrect" | "dd-correct" | "dd-incorrect" | "final-correct" | "final-incorrect" | "adjust";
   at: number;
 }
+
+/** What a ruling can be changed to later in the game. "none": no points either way. */
+export type RulingFix = "right" | "wrong" | "none";
+/** What kind of ruling it was: a wrong all-play answer costs nothing, the others cost what they are worth. */
+export type RulingKind = "clue" | "dd" | "allplay" | "final";
 
 export interface Timer {
   startedAt: number;
@@ -287,6 +294,8 @@ export interface GameState {
   lobbyLocked: boolean;
   bannedNames: string[];
   scoreEvents: ScoreEvent[];
+  /** Step number -> contestant, for the all-play answers ruled wrong: those move no points, so no score event says they happened. */
+  allPlayWrong?: Record<number, string>;
   buzzStats: Record<string, BuzzStat>;
   /** Optional: games saved before it existed have none until their log is replayed. */
   reactions?: Record<string, ReactionStat>;
@@ -360,6 +369,8 @@ export type GameAction =
   | { type: "control/set"; contestantId: string | null }
   | { type: "score/adjust"; contestantId: string; delta: number }
   | { type: "score/set"; contestantId: string; score: number }
+  /** An earlier ruling (step `seq`) was not right after all: its points are changed, and no other step is replayed differently. */
+  | { type: "ruling/fix"; seq: number; to: RulingFix; contestantId: string; clueId: string | null; kind: RulingKind; amount: number }
   // presentation
   | { type: "game/pause"; paused: boolean }
   | { type: "screen/set"; screen: Screen }

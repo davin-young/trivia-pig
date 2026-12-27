@@ -6,6 +6,7 @@ import {
   HARD_MAX_AUDIENCE,
   HARD_MAX_PLAYERS,
   type ActiveClue,
+  type GameAction,
   type GameState,
   type LogEntry,
   type ScoreEvent,
@@ -645,6 +646,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       // Right answers earn the clue value; wrong answers cost nothing on an all-play.
       if (a.correct) addScore(s, entry, a.contestantId, c.value, "correct", c.id);
       else if (prev === true) addScore(s, entry, a.contestantId, -c.value, "adjust", c.id);
+      if (!a.correct) (s.allPlayWrong ??= {})[entry.seq] = a.contestantId;
       ap.judged[a.contestantId] = a.correct;
       fx.push({ cue: a.correct ? "correct" : "incorrect" });
       return true;
@@ -792,6 +794,9 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       return true;
     }
 
+    case "ruling/fix":
+      return fixRuling(s, a, at);
+
     // ---------------------------------------------------------- presentation
     case "game/pause":
       s.paused = a.paused;
@@ -936,6 +941,35 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       return true;
   }
   return false;
+}
+
+/**
+ * Change an earlier ruling where it stands: the score event of that step gets its new points and
+ * its new right or wrong, so the streaks, the awards and the results all agree with the score.
+ */
+function fixRuling(s: GameState, a: Extract<GameAction, { type: "ruling/fix" }>, at: number): boolean {
+  if (!Number.isInteger(a.amount) || a.amount < 0) return false;
+  // A Final ruling is right or wrong: there is always a wager on it.
+  if (a.kind === "final" && a.to === "none") return false;
+  const free = a.to === "none" || (a.to === "wrong" && a.kind === "allplay");
+  const delta = free ? 0 : a.to === "right" ? a.amount : -a.amount;
+  const word = a.to === "right" ? "correct" : "incorrect";
+  const kind: ScoreEvent["kind"] = free ? "adjust" : a.kind === "dd" ? `dd-${word}` : a.kind === "final" ? `final-${word}` : word;
+  let e = s.scoreEvents.find((x) => x.seq === a.seq);
+  if (!e) {
+    // Only a wrong all-play answer has no event. Anything else missing was undone: nothing to change.
+    if (free || a.kind !== "allplay" || !a.clueId || s.allPlayWrong?.[a.seq] !== a.contestantId) return false;
+    e = { seq: a.seq, contestantId: a.contestantId, delta: 0, clueId: a.clueId, round: findClue(s.board, a.clueId)?.round ?? null, kind: "adjust", at };
+    const later = s.scoreEvents.findIndex((x) => x.seq > a.seq);
+    s.scoreEvents.splice(later < 0 ? s.scoreEvents.length : later, 0, e);
+  }
+  if (e.contestantId !== a.contestantId || (e.delta === delta && e.kind === kind)) return false;
+  s.scores[a.contestantId] = scoreOf(s, a.contestantId) + delta - e.delta;
+  e.delta = delta;
+  e.kind = kind;
+  const r = a.kind === "final" && s.final ? own(s.final.revealed, a.contestantId) : undefined;
+  if (r) r.judged = a.to === "right";
+  return true;
 }
 
 function startFinal(s: GameState, fx: Cue[]): boolean {
