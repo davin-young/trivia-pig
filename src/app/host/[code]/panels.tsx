@@ -6,7 +6,7 @@ import { SOUNDBOARD, type SoundboardId } from "@/shared/lists";
 import { LinkDot, Signature, StatusDot, contestantName, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
 import { HOST_SOUND_KEY, hostSoundMode, useHost, type HostSoundMode, type Panel } from "./HostClient";
-import { leaderLine } from "./main";
+import { leaderLine } from "./words";
 import { sound } from "@/client/sound";
 
 // ----------------------------------------------------------------- players

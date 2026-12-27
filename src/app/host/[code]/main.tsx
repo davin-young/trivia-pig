@@ -8,6 +8,7 @@ import { Ink } from "@/components/Ink";
 import { Dialog } from "@/components/Dialog";
 import { LinkDot, MediaView, Signature, TimerBar, contestantName, contestants, formatScore, playerName, useCountdown, useOrigin, type Contestant } from "@/components/game";
 import { answersMatch } from "@/shared/answerMatch";
+import { leaderLine, playedWhen } from "./words";
 import { useTick } from "@/client/useGame";
 import { buzzTimes } from "@/client/buzzTimes";
 import { useHost } from "./HostClient";
@@ -16,7 +17,7 @@ import { Peek } from "./Peek";
 export function MainPane() {
   const { view } = useHost();
   useShortcuts();
-  useJustBuzzed(view.clue?.id, view.clue?.answering);
+  useChangeGuard(view.clue);
   return (
     <>
       {view.settings.autoHost && view.phase !== "lobby" && view.phase !== "finished" && (
@@ -32,17 +33,19 @@ export function MainPane() {
 }
 
 /**
- * When the answer now waiting for a ruling came up on this screen (performance.now()). A tap this
- * soon after was on its way to whatever the host was looking at before somebody buzzed.
+ * When the buttons on this screen last changed their meaning by themselves (performance.now()):
+ * somebody buzzed, or the answer came up. A tap this soon after was on its way to whatever the
+ * host was looking at before.
  */
-let answeringSince = 0;
-const RULING_GUARD_MS = 400;
-const justBuzzed = () => performance.now() - answeringSince < RULING_GUARD_MS;
+let changedAt = 0;
+const GUARD_MS = 400;
+const tooSoon = (since = changedAt) => performance.now() - since < GUARD_MS;
 
-function useJustBuzzed(clueId: string | undefined, answering: string | null | undefined) {
+function useChangeGuard(clue: GameView["clue"]) {
+  const stage = clue?.answering || clue?.stage === "revealed" ? `${clue.id} ${clue.stage} ${clue.answering}` : null;
   useLayoutEffect(() => {
-    if (answering) answeringSince = performance.now();
-  }, [clueId, answering]);
+    if (stage) changedAt = performance.now();
+  }, [stage]);
 }
 
 /** The key that does the same as a button, shown where there is a mouse (so, most likely, a keyboard). */
@@ -100,13 +103,14 @@ function useShortcuts() {
       if (k === " " && c && c.stage === "revealed") {
         // The next step after an answer is the board. All-play answers may still need ruling on.
         e.preventDefault();
+        if (tooSoon()) return;
         if (!c.allPlay || contestants(view).every((x) => !wrote(c.allPlay!, x.id) || c.allPlay!.judged[x.id] !== undefined)) void act({ type: "clue/close" });
       } else if (k === " " && c && !c.dailyDouble && !c.allPlay && !view.paused) {
         if (c.stage === "reading") void act({ type: "buzzers/unlock" });
         // Pressed twice in a row it still means "open": the buzzers do not shut in the same breath.
         else if (c.stage === "open" && now() - (c.openedAt ?? 0) > 400) void act({ type: "buzzers/lock" });
-      } else if (k === "c" && canRule) justBuzzed() || void act({ type: "clue/judge", correct: true });
-      else if (k === "x" && canRule) justBuzzed() || void act({ type: "clue/judge", correct: false });
+      } else if (k === "c" && canRule) tooSoon() || void act({ type: "clue/judge", correct: true });
+      else if (k === "x" && canRule) tooSoon() || void act({ type: "clue/judge", correct: false });
       else if (k === "r" && c && c.stage !== "revealed") void act({ type: "clue/reveal" });
       else if (k === "n" && c && c.stage !== "revealed") void act({ type: "clue/nobody" });
       else if (k === "b" && c) void act({ type: "clue/close" });
@@ -316,14 +320,6 @@ function useMoveRoom() {
     setTimeout(() => (window.location.href = `/host/${data.code}`), 4000);
   };
   return { busy, move };
-}
-
-/** "played tonight" or "played Dec 12": a board this room may know the answers to. */
-function playedWhen(at: string): string {
-  const d = new Date(at);
-  if (Date.now() - d.getTime() < 12 * 3600_000) return "played tonight";
-  const sameYear = d.getFullYear() === new Date().getFullYear();
-  return `played ${d.toLocaleDateString([], { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) })}`;
 }
 
 function BoardSelect({ boards, value, onChange, label }: { boards: PickBoard[]; value: string; onChange: (id: string) => void; label: string }) {
@@ -735,7 +731,7 @@ function BuzzStage() {
   };
   const answering = c.stage === "answering" ? c.answering : null;
   const judge = (correct: boolean) => {
-    if (!justBuzzed()) void act({ type: "clue/judge", correct });
+    if (!tooSoon()) void act({ type: "clue/judge", correct });
   };
   return (
     <div className="grid grid-cols-2 gap-2">
@@ -770,7 +766,7 @@ function BackToBoard() {
   const c = view.clue!;
   return (
     <div className="flex flex-col gap-2">
-      <button className="btn-primary h-24 text-2xl" onClick={() => act({ type: "clue/close" })}>⬅ Back to board<Key k="Space" /></button>
+      <button className="btn-primary h-24 text-2xl" onClick={() => tooSoon() || void act({ type: "clue/close" })}>⬅ Back to board<Key k="Space" /></button>
       {c.returnAt !== undefined && (
         <div className="flex flex-wrap items-center justify-center gap-3 text-sm text-white/70">
           <ReturnCountdown at={c.returnAt} />
@@ -913,12 +909,18 @@ function AnswerRow({ who, drawing, typed, judged, points, onJudge, note }: { who
  */
 function MatchesCard({ matches, judged, onMark, children }: { matches: { who: Contestant; typed: string }[]; judged: (id: string) => boolean | null; onMark: () => void; children?: ReactNode }) {
   const [show, setShow] = useState(false);
+  // It turns up where "Pencils down" was: the second half of a double tap is not a ruling.
+  const since = useRef(0);
+  const any = matches.length > 0;
+  useLayoutEffect(() => {
+    if (any) since.current = performance.now();
+  }, [any]);
   const left = matches.filter((m) => judged(m.who.id) === null).length;
   if (!matches.length) return null;
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-gold/50 bg-gold/10 p-3">
       {/* It stays, greyed out, once pressed: nothing else may slide under a second tap. */}
-      <button className="btn-primary min-h-12 text-lg" disabled={!left} onClick={onMark}>
+      <button className="btn-primary min-h-12 text-lg" disabled={!left} onClick={() => tooSoon(since.current) || onMark()}>
         {left === 0 ? "✓ Ruled on" : left === 1 ? "✓ Mark the one that matches right" : `✓ Mark the ${left} that match right`}
       </button>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -1370,16 +1372,6 @@ function FinalEditor({ onDone }: { onDone: () => void }) {
 }
 
 // ---------------------------------------------------------------- finished
-
-/** Who is in front, in words that suit a person and a team: "Winner: Reds, $1,400", "Tied at $400: Ann and Bob". */
-export function leaderLine(view: GameView, over: boolean): string {
-  const list = contestants(view);
-  if (!list.length) return "";
-  const top = Math.max(...list.map((x) => view.scores[x.id] ?? 0));
-  const names = list.filter((x) => (view.scores[x.id] ?? 0) === top).map((x) => x.name);
-  if (names.length === 1) return `${over ? "Winner" : "In front"}: ${names[0]}, ${formatScore(top)}`;
-  return `Tied at ${formatScore(top)}: ${names.length > 3 ? `${names.length} ${view.settings.mode === "team" ? "teams" : "players"}` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}`;
-}
 
 function FinishedControl() {
   const { view, gameId, toast, role } = useHost();
