@@ -2,30 +2,33 @@
 
 import { useState } from "react";
 
-/** Share the current page: the phone's share sheet where there is one, otherwise copy the link. */
-export function ShareButton({ title, text, className = "btn-ghost" }: { title: string; text: string; className?: string }) {
+/**
+ * Share a link: the phone's share sheet where there is one, otherwise copy it. Without `url`
+ * it is the current page; a path on this site is fine too.
+ */
+export function ShareButton({ title, text, className = "btn-ghost", url, label = "🔗 Share these results" }: { title: string; text: string; className?: string; url?: string; label?: string }) {
   const [done, setDone] = useState<string | null>(null);
   return (
     <button
       type="button"
       className={className}
       onClick={async () => {
-        const url = window.location.href;
+        const link = url ? new URL(url, window.location.href).href : window.location.href;
         try {
           if (navigator.share) {
-            await navigator.share({ title, text, url });
+            await navigator.share({ title, text, url: link });
             return;
           }
-          await navigator.clipboard.writeText(url);
+          await navigator.clipboard.writeText(link);
           setDone("Link copied");
         } catch (e) {
           // The person closed the share sheet: nothing to report.
-          if ((e as Error)?.name !== "AbortError") setDone("Couldn't share. Copy the address from the bar above.");
+          if ((e as Error)?.name !== "AbortError") setDone(url ? "Couldn't share this link" : "Couldn't share. Copy the address from the bar above.");
         }
         setTimeout(() => setDone(null), 2500);
       }}
     >
-      {done ?? "🔗 Share these results"}
+      {done ?? label}
     </button>
   );
 }

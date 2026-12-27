@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AppNav } from "@/components/AppNav";
+import { LocalTime } from "@/components/LocalTime";
+import { ShareButton } from "@/components/ShareButton";
+import { CsvLink } from "@/components/ViewerTime";
 import { RematchSameButton } from "@/components/dashboard/RematchSameButton";
 import { requireUser } from "@/server/session";
 import { gameForUser, gameLog, gameSetup } from "@/server/gameAccess";
@@ -10,6 +13,8 @@ import { buildHighlights } from "@/server/highlights";
 import { buzzSummaryFor } from "@/server/buzzSummaryStore";
 import { computeAwards } from "@/engine/awards";
 import { replay } from "@/engine/reducer";
+import { APP_NAME } from "@/shared/app";
+import { recapImageName, winLine } from "@/shared/recapText";
 
 export const metadata = { title: "Results" };
 export const dynamic = "force-dynamic";
@@ -33,6 +38,8 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
   const { standings, contestants, clueRows } = res;
   const top = standings[0]?.score;
   const canRematch = role === "HOST" || role === "COHOST";
+  // The public recap exists once the game is over; before anybody played there is nothing to show off.
+  const shareable = game.status === "FINISHED" && standings.length > 0;
   const adjusted = contestants.some((c) => res.adjustments[c.id]);
   // How the buzzer did, for the people who ran the game: saved with the game when it ends.
   const buzzer = canRematch ? await buzzSummaryFor(game) : null;
@@ -42,18 +49,35 @@ export default async function ResultsPage({ params }: { params: Promise<{ id: st
     <>
       <AppNav user={user} active="games" />
       <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex-1">
-            <h1 className="text-2xl font-bold">{game.boardTitle}</h1>
-            <div className="text-sm text-white/50">
-              {(game.finishedAt ?? game.createdAt).toLocaleString()} · code <span className="tracking-widest">{game.code}</span>
-              {game.status !== "FINISHED" && " · still in progress"}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-2xl font-bold">{game.boardTitle}</h1>
+              <div className="text-sm text-white/50">
+                <LocalTime at={game.finishedAt ?? game.createdAt} /> · code <span className="tracking-widest">{game.code}</span>
+                {game.status !== "FINISHED" && " · still in progress"}
+              </div>
             </div>
+            <Link className="btn-ghost" href="/dashboard/games">← History</Link>
           </div>
-          <a className="btn-ghost" href={`/api/games/${game.id}/export`}>⬇ CSV</a>
-          {canRematch && <RematchSameButton gameId={game.id} />}
-          {canRematch && <Link className="btn-ghost" href={`/dashboard?rematch=${game.id}`}>🔁 Rematch, new board</Link>}
-          <Link className="btn-ghost" href="/dashboard/games">← History</Link>
+          <div className="flex flex-wrap gap-2">
+            {shareable && (
+              <>
+                <ShareButton
+                  className="btn-primary"
+                  label="🔗 Share results"
+                  url={`/r/${game.id}`}
+                  title={`${game.boardTitle}: results`}
+                  text={winLine(standings, game.boardTitle, APP_NAME)}
+                />
+                <a className="btn-ghost" href={`/r/${game.id}/opengraph-image`} download={recapImageName(game.boardTitle)}>🖼 Save picture</a>
+                <a className="btn-ghost" href={`/r/${game.id}`} target="_blank" rel="noreferrer">See the public page ↗</a>
+              </>
+            )}
+            <CsvLink className="btn-ghost" gameId={game.id} iso={(game.finishedAt ?? game.createdAt).toISOString()}>⬇ CSV</CsvLink>
+            {canRematch && <RematchSameButton gameId={game.id} className="btn-ghost" />}
+            {canRematch && <Link className="btn-ghost" href={`/dashboard?rematch=${game.id}`}>🔁 Rematch, new board</Link>}
+          </div>
         </div>
 
         <section className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">

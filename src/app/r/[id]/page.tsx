@@ -5,7 +5,9 @@ import { loadPublicRecap } from "@/server/publicRecap";
 import { RECAP_CHART_SERIES } from "@/server/recap";
 import { ScoreChart } from "@/components/ScoreChart";
 import { ShareButton } from "@/components/ShareButton";
+import { LocalTime } from "@/components/LocalTime";
 import { APP_NAME } from "@/shared/app";
+import { recapImageName, winLine } from "@/shared/recapText";
 
 export const dynamic = "force-dynamic";
 
@@ -62,7 +64,7 @@ export default async function PublicResults({ params }: { params: Promise<{ id: 
         </Link>
         <h1 className="cat-text mt-2 text-3xl sm:text-4xl">{data.title}</h1>
         <p className="mt-1 text-sm text-white/50">
-          Final results{data.finishedAt ? ` · ${data.finishedAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}` : ""}
+          Final results{data.finishedAt && <> · <LocalTime at={data.finishedAt} kind="date" /></>}
         </p>
       </header>
 
@@ -171,7 +173,8 @@ export default async function PublicResults({ params }: { params: Promise<{ id: 
       )}
 
       <footer className="mt-auto flex flex-wrap justify-center gap-2 pt-4">
-        <ShareButton title={`${data.title}: results`} text={standings[0] ? `${standings[0].name} won ${data.title} on ${APP_NAME}.` : `${data.title} on ${APP_NAME}`} />
+        <ShareButton title={`${data.title}: results`} text={winLine(standings, data.title, APP_NAME)} />
+        <a href={`/r/${id}/opengraph-image`} download={recapImageName(data.title)} className="btn-ghost">🖼 Save picture</a>
         <Link href="/join" className="btn-ghost">Join a game</Link>
         <Link href="/" className="btn-primary">Host your own</Link>
       </footer>
