@@ -47,6 +47,14 @@ export class PairingService {
     return { token, expiresAt };
   }
 
+  /** What an unused token would open. Looking does not use it up: chat apps fetch links to draw a preview. */
+  async peek(token: string): Promise<{ gameId: string; role: HostRole } | null> {
+    if (!token || token.length > 100) return null;
+    const rec = await this.store.findPairing(sha256(token));
+    if (!rec || rec.usedAt || rec.expiresAt.getTime() < this.now()) return null;
+    return { gameId: rec.gameId, role: rec.role };
+  }
+
   /** Exchange a pairing token for a long-lived (per game) grant token. */
   async redeem(token: string): Promise<{ grantToken: string; gameId: string; role: HostRole; expiresAt: Date } | null> {
     if (!token || token.length > 100) return null;

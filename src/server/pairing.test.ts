@@ -19,6 +19,20 @@ describe("pairing tokens", () => {
     expect(await svc.verifyGrant(r!.grantToken, "game2")).toBeNull(); // wrong game
   });
 
+  it("can be looked at any number of times without being used up", async () => {
+    const { svc, store, advance } = setup();
+    const { token } = await svc.issue("game1", "user1", "COHOST");
+    expect(await svc.peek(token)).toEqual({ gameId: "game1", role: "COHOST" });
+    expect(await svc.peek(token)).toEqual({ gameId: "game1", role: "COHOST" });
+    expect(store.grants.size).toBe(0);
+    expect(await svc.redeem(token)).toMatchObject({ gameId: "game1" });
+    expect(await svc.peek(token)).toBeNull(); // used
+    const later = await svc.issue("game1", "user1", "HOST");
+    advance(PAIRING_TTL_MS + 1);
+    expect(await svc.peek(later.token)).toBeNull(); // expired
+    expect(await svc.peek("x".repeat(500))).toBeNull();
+  });
+
   it("expires after the TTL", async () => {
     const { svc, advance } = setup();
     const { token } = await svc.issue("game1", "user1", "SCOREKEEPER");
