@@ -64,19 +64,23 @@ function BackIn({ endsAt, now, className }: { endsAt: number; now: () => number;
 /** This is somebody's own phone or laptop (the /watch link), not the room's big screen. */
 export const WatchingContext = createContext(false);
 
-/** A watcher's phone held upright: tall and narrow, so lists go down the page and not across it. */
-export function useWatchPortrait(): boolean {
-  const watching = useContext(WatchingContext);
-  const [portrait, setPortrait] = useState(false);
+/** Does the screen match this CSS media query just now? */
+export function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(false);
   useEffect(() => {
-    if (!watching) return;
-    const q = window.matchMedia("(orientation: portrait) and (max-width: 700px)");
-    const read = () => setPortrait(q.matches);
+    const q = window.matchMedia(query);
+    const read = () => setMatches(q.matches);
     read();
     q.addEventListener("change", read);
     return () => q.removeEventListener("change", read);
-  }, [watching]);
-  return portrait;
+  }, [query]);
+  return matches;
+}
+
+/** A watcher's phone held upright: tall and narrow, so lists go down the page and not across it. */
+export function useWatchPortrait(): boolean {
+  const upright = useMedia("(orientation: portrait) and (max-width: 700px)");
+  return useContext(WatchingContext) && upright;
 }
 
 /** "📶 reconnecting…" on a podium whose phone dropped (solo games; a team has other phones). */

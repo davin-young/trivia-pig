@@ -155,7 +155,8 @@ export function FitBox({ children, className = "" }: { children: React.ReactNode
     <div ref={outer} className={`flex min-h-0 w-full flex-1 flex-col items-center overflow-hidden watch:overflow-y-auto ${fit.over ? "justify-start" : "justify-center"} ${className}`}>
       <div
         ref={inner}
-        className="flex w-full shrink-0 flex-col items-center gap-[2.5vmin]"
+        // The small padding keeps the outline of what is at the very top or bottom from being cut off.
+        className="flex w-full shrink-0 flex-col items-center gap-[2.5vmin] py-[0.8vmin]"
         // The negative margin hands back the space the shrink freed, so centering still works.
         style={fit.scale < 1 ? { transform: `scale(${fit.scale})`, transformOrigin: "top center", marginBottom: -fit.height * (1 - fit.scale) } : undefined}
       >

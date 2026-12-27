@@ -8,7 +8,7 @@ import { sound } from "@/client/sound";
 import type { GameView } from "@/engine/views";
 import { Signature, contestants, formatScore, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
-import { BreakCountdown, WatchingContext, useWatchPortrait } from "./extras";
+import { BreakCountdown, WatchingContext, useMedia, useWatchPortrait } from "./extras";
 
 export function ScoresOverlay({ view }: { view: GameView }) {
   const ranked = [...contestants(view)].sort((a, b) => (view.scores[b.id] ?? 0) - (view.scores[a.id] ?? 0));
@@ -16,10 +16,12 @@ export function ScoresOverlay({ view }: { view: GameView }) {
   const watching = useContext(WatchingContext);
   // Everyone has to be on the screen: more columns and lower rows as the room grows.
   const tall = useWatchPortrait();
-  const cols = tall ? (n <= 14 ? 1 : 2) : n <= 6 ? 1 : n <= 14 ? 2 : n <= 27 ? 3 : 4;
+  // An old projector or a tablet: a fourth column would leave no room for the names.
+  const squarer = useMedia("(max-aspect-ratio: 3/2)");
+  const cols = tall ? (n <= 14 ? 1 : 2) : n <= 6 ? 1 : n <= 14 ? 2 : n <= (squarer ? 42 : 27) ? 3 : 4;
   const rows = Math.max(1, Math.ceil(n / cols));
   // One row's height: the screen less the title and margins, shared out. Everything in a row is sized from it.
-  const rowH = `min(11.4vmin, calc((100dvh - 24vmin${watching ? " - 2.5rem" : ""}) / ${rows} - 1.4vmin))`;
+  const rowH = `min(11.4vmin, calc((${watching ? "100dvh - 2.5rem" : "100vh"} - 24vmin) / ${rows} - 1.4vmin))`;
   return (
     <div className="fixed inset-0 z-30 flex flex-col items-center justify-center overflow-hidden bg-[var(--board-edge)]/95 p-[4vmin] watch:pt-12">
       <div className="cat-text mb-[3vmin] shrink-0 text-[6vmin] leading-none text-gold">Scoreboard</div>
