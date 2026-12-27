@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db";
 import { apiUser, err, json } from "@/server/session";
-import { settingsSchema } from "@/engine/types";
+import { settingsPatchSchema, settingsSchema } from "@/engine/types";
 
 /** Save game settings as this host's defaults for new games. */
 export async function PUT(req: Request) {
@@ -17,7 +17,7 @@ export async function PUT(req: Request) {
 export async function PATCH(req: Request) {
   const user = await apiUser();
   if (user instanceof Response) return user;
-  const parsed = settingsSchema.omit({ sound: true }).partial().strict().safeParse(await req.json().catch(() => null));
+  const parsed = settingsPatchSchema.omit({ sound: true }).strict().safeParse(await req.json().catch(() => null));
   if (!parsed.success) return err("Invalid settings");
   const saved = user.gameDefaults && typeof user.gameDefaults === "object" && !Array.isArray(user.gameDefaults) ? user.gameDefaults : {};
   await prisma.user.update({ where: { id: user.id }, data: { gameDefaults: { ...saved, ...parsed.data } as unknown as Prisma.InputJsonValue } });
