@@ -4,13 +4,17 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { TEMPLATES } from "@/shared/board";
 import { BoardCheckNotice } from "@/components/builder/BoardCheckNotice";
+import { Dialog } from "./Dialog";
 
 export async function call(url: string, method: string, body?: unknown): Promise<{ ok: boolean; data: Record<string, unknown> }> {
   const res = await fetch(url, {
     method,
     headers: body !== undefined ? { "content-type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  }).catch(() => null);
+  if (!res) return { ok: false, data: { error: "Can't reach the server. Check your connection and try again." } };
+  // The sign-in ran out while the page was open: sign in, and come back to where this was.
+  if (res.status === 401) window.location.href = `${window.location.origin}/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   return { ok: res.ok, data };
 }
@@ -35,31 +39,118 @@ export function ActionButton({
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
-    <button
-      type="button"
-      className={className}
-      disabled={busy}
-      onClick={async () => {
-        if (confirmText && !confirm(confirmText)) return;
-        setBusy(true);
-        const r = await call(url, method, body);
-        setBusy(false);
-        if (!r.ok) return alertError(r.data.error);
-        if (onDone) onDone(r.data);
-        else router.refresh();
-      }}
-    >
-      {children}
-    </button>
+    <>
+      <button
+        type="button"
+        className={className}
+        disabled={busy}
+        onClick={async () => {
+          if (confirmText && !confirm(confirmText)) return;
+          setBusy(true);
+          setError(null);
+          const r = await call(url, method, body);
+          setBusy(false);
+          if (!r.ok) return setError(errorText(r.data.error));
+          if (onDone) onDone(r.data);
+          else router.refresh();
+        }}
+      >
+        {children}
+      </button>
+      <ErrorLine text={error} />
+    </>
   );
 }
 
-function alertError(e: unknown) {
-  window.alert(typeof e === "string" ? e : "Something went wrong");
+function errorText(e: unknown): string {
+  return typeof e === "string" ? e : "Something went wrong. Try again.";
 }
 
-/** Start a game (or a rematch) from a board, then offer host + display links. */
+/** A line of its own under the row of buttons it belongs to. */
+function ErrorLine({ text }: { text: string | null }) {
+  return text ? <span role="alert" className="order-last basis-full text-sm text-red-300">{text}</span> : null;
+}
+
+/**
+ * Open the big screen in a new tab. Browsers only allow that inside the click, before the game
+ * has a code, so the tab opens empty and is sent on (or closed again) when the answer is in.
+ */
+function displayTab(): (code: string | null) => void {
+  const tab = window.open("about:blank", "_blank");
+  if (tab) {
+    try {
+      tab.document.title = "Opening the big screen…";
+      tab.document.body.style.background = "#060b2e";
+      tab.opener = null;
+    } catch {}
+  }
+  return (code) => (code ? tab?.location.replace(`${window.location.origin}/display/${code}`) : tab?.close());
+}
+
+/** Make the game, then go straight to its host controls (and open the big screen beside them, if asked). */
+function useStart() {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = async (url: string, body: unknown, display: boolean) => {
+    const show = display ? displayTab() : null;
+    setBusy(true);
+    setError(null);
+    const r = await call(url, "POST", body);
+    if (!r.ok) {
+      show?.(null);
+      setBusy(false);
+      return setError(errorText(r.data.error));
+    }
+    const code = String(r.data.code);
+    show?.(code);
+    // Still busy until the host page is there, so a second tap cannot make a second game.
+    router.push(`/host/${code}`);
+  };
+  return { start, busy, error };
+}
+
+const DISPLAY_KEY = "tp.openDisplay";
+
+/** "Also open the big screen": remembered on this device. A phone or tablet is seldom the big screen, so there it starts off. */
+function useOpenDisplay(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => {
+    try {
+      const saved = localStorage.getItem(DISPLAY_KEY);
+      if (saved) return saved === "1";
+    } catch {}
+    return !window.matchMedia("(pointer: coarse)").matches;
+  });
+  return [
+    on,
+    (next) => {
+      setOn(next);
+      try {
+        localStorage.setItem(DISPLAY_KEY, next ? "1" : "0");
+      } catch {}
+    },
+  ];
+}
+
+function DisplayChoice({ on, set }: { on: boolean; set: (on: boolean) => void }) {
+  return (
+    <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+      <input type="checkbox" className="h-5 w-5" checked={on} onChange={(e) => set(e.target.checked)} />
+      Also open the big screen in a new tab
+    </label>
+  );
+}
+
+/** What the server knows when the dialog opens (GET /api/games/start). */
+interface StartInfo {
+  defaults: { teams: boolean; everyone: boolean } | null;
+  last: { id: string; finishedAt: string; teams: boolean; everyone: boolean; quick: boolean; teamCount: number; special: string[] } | null;
+  rooms: { id: string; code: string; title: string; people: number; playing: boolean }[];
+}
+
+/** Start a game from a board, or with `rematchOf` the next game for the people of that one. */
 export function StartGameButton({
   boardId,
   problems = [],
@@ -72,26 +163,34 @@ export function StartGameButton({
   rematchOf?: string;
   label?: string;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [code, setCode] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [info, setInfo] = useState<StartInfo | null>(null);
   const [choosing, setChoosing] = useState(false);
-  async function start(kind?: GameKind) {
-    setBusy(true);
-    const r = rematchOf
-      ? await call(`/api/games/${rematchOf}/rematch`, "POST", { boardId })
-      : await call("/api/games", "POST", kind ? { boardId, quick: kind.quick, settings: { mode: kind.teams ? "team" : "solo", everyoneAnswers: kind.everyone } } : { boardId });
-    setBusy(false);
-    if (!r.ok) return alertError(r.data.error);
+  const close = () => {
+    setInfo(null);
     setChoosing(false);
-    setCode(String(r.data.code));
-  }
+  };
   return (
     <>
-      <button type="button" className="btn-primary !px-3 !py-1.5 text-sm" disabled={busy} onClick={() => (rematchOf ? start() : setChoosing(true))}>
-        {busy ? "Starting…" : label}
+      <button
+        type="button"
+        className="btn-primary !px-3 !py-1.5 text-sm"
+        disabled={asking}
+        onClick={async () => {
+          if (rematchOf) return setChoosing(true);
+          setAsking(true);
+          // Asked now and not when the page loaded: people may have joined, or left, since. A slow
+          // answer does not hold up the start; the dialog then only offers a new room.
+          const late = new Promise<null>((done) => setTimeout(() => done(null), 2000));
+          const r = await Promise.race([call(`/api/games/start?board=${encodeURIComponent(boardId)}`, "GET"), late]);
+          setAsking(false);
+          setInfo(r?.ok ? (r.data as unknown as StartInfo) : { defaults: null, last: null, rooms: [] });
+        }}
+      >
+        {label}
       </button>
-      {choosing && <GameKindModal busy={busy} onStart={start} onClose={() => setChoosing(false)} warning={<BoardCheckNotice problems={problems} boardId={boardId} />} />}
-      {code && <StartedModal code={code} onClose={() => setCode(null)} />}
+      {info && <StartDialog boardId={boardId} info={info} onClose={close} warning={<BoardCheckNotice problems={problems} boardId={boardId} />} />}
+      {rematchOf && choosing && <RematchDialog gameId={rematchOf} board={{ boardId }} onClose={close} warning={<BoardCheckNotice problems={problems} boardId={boardId} />} />}
     </>
   );
 }
@@ -112,20 +211,95 @@ function KindChoice({ on, title, hint, onClick }: { on: boolean; title: string; 
   );
 }
 
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** "Dec 19: 4 teams, buzz in, full board, same settings. Also on: streamer mode." */
+function lastTimeLine(last: NonNullable<StartInfo["last"]>): string {
+  const day = new Date(last.finishedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const who = last.teams ? (last.teamCount ? plural(last.teamCount, "team") : "teams") : "individuals";
+  const special = last.special.length ? ` Also on: ${last.special.join(", ")}.` : "";
+  return `${day}: ${who}, ${last.everyone ? "everyone answers" : "buzz in"}, ${last.quick ? "quick game" : "full board"}, same settings. New sign-in for players.${special}`;
+}
+
 /** Pick how to play before the game is made. Everything here can still be changed in the lobby, except the length. */
-function GameKindModal({ busy, onStart, onClose, warning }: { busy: boolean; onStart: (k: GameKind) => void; onClose: () => void; warning?: React.ReactNode }) {
+function StartDialog({ boardId, info, onClose, warning }: { boardId: string; info: StartInfo; onClose: () => void; warning?: React.ReactNode }) {
+  const { start, busy, error } = useStart();
+  const { last, rooms } = info;
+  const [separate, setSeparate] = useState(rooms.length === 0);
+  const [display, setDisplay] = useOpenDisplay();
+  const [touched, setTouched] = useState(false);
   const [kind, setKind] = useState<GameKind>(() => {
+    let saved: Partial<GameKind> | null = null;
     try {
-      const saved = JSON.parse(localStorage.getItem(KIND_KEY) ?? "null") as Partial<GameKind> | null;
-      if (saved) return { teams: !!saved.teams, everyone: !!saved.everyone, quick: !!saved.quick };
+      saved = JSON.parse(localStorage.getItem(KIND_KEY) ?? "null") as Partial<GameKind> | null;
     } catch {}
-    return { teams: false, everyone: false, quick: false };
+    // The defaults the host saved hold on every device; what this browser started last is only a guess.
+    const from = info.defaults ?? saved;
+    return { teams: !!from?.teams, everyone: !!from?.everyone, quick: !!saved?.quick };
   });
-  const set = (patch: Partial<GameKind>) => setKind((k) => ({ ...k, ...patch }));
+  const set = (patch: Partial<GameKind>) => {
+    setTouched(true);
+    setKind((k) => ({ ...k, ...patch }));
+  };
+
+  if (!separate) {
+    const idle = !rooms[0].playing;
+    return (
+      <Dialog label="Move your room to this board?" onClose={onClose} locked={busy}>
+        <div className="flex flex-col gap-4">
+          <h2 className="text-xl font-bold">You have a room with people in it</h2>
+          {warning}
+          {rooms.map((r, i) => (
+            <button
+              key={r.id}
+              type="button"
+              data-main={i === 0 && idle ? "" : undefined}
+              disabled={busy}
+              className={`${i === 0 && idle ? "btn-primary" : "btn-ghost"} !block w-full py-3 text-left`}
+              // The screens in that room follow by themselves, so no second big screen is opened.
+              onClick={() => start(`/api/games/${r.id}/rematch`, { boardId }, false)}
+            >
+              <span className="block text-lg">
+                {r.playing ? "End their game and move" : "Move"} the {plural(r.people, "person", "people")} in {r.code} to this board
+              </span>
+              <span className="block text-sm font-normal opacity-80">
+                {r.playing ? `They are playing “${r.title}” now. ` : `They are in “${r.title}”. `}
+                Phones and the big screen follow by themselves. Same teams and settings, scores start at $0.
+              </span>
+            </button>
+          ))}
+          <ErrorLine text={error} />
+          <div className="flex gap-2">
+            <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
+            <button type="button" data-main={idle ? undefined : ""} className={`${idle ? "btn-ghost" : "btn-primary"} flex-1`} disabled={busy} onClick={() => setSeparate(true)}>
+              Start a separate room
+            </button>
+          </div>
+        </div>
+      </Dialog>
+    );
+  }
+
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={onClose}>
-      <div className="card flex w-full max-w-md flex-col gap-4" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="How do you want to play?">
+    <Dialog key="kind" label="How do you want to play?" onClose={onClose} locked={busy}>
+      <div className="flex flex-col gap-4">
         <h2 className="text-xl font-bold">How do you want to play?</h2>
+        {warning}
+        {last && (
+          <>
+            <button
+              type="button"
+              data-main=""
+              disabled={busy}
+              className={`${touched ? "btn-ghost" : "btn-primary"} !block w-full py-3 text-left`}
+              onClick={() => start("/api/games", { boardId, like: last.id }, display)}
+            >
+              <span className="block text-lg">🔁 Same as last time</span>
+              <span className="block text-sm font-normal opacity-80">{lastTimeLine(last)}</span>
+            </button>
+            <div className="flex items-center gap-3 text-sm text-white/60 before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">or choose</div>
+          </>
+        )}
         <div>
           <div className="mb-1 text-sm text-white/70">Who scores</div>
           <div className="flex gap-2">
@@ -147,45 +321,105 @@ function GameKindModal({ busy, onStart, onClose, warning }: { busy: boolean; onS
             <KindChoice on={kind.quick} title="Quick game" hint="About 15 minutes: first round, three rows, then the final" onClick={() => set({ quick: true })} />
           </div>
         </div>
-        {warning}
+        <DisplayChoice on={display} set={setDisplay} />
+        <ErrorLine text={error} />
         <div className="flex gap-2">
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
           <button
             type="button"
-            className="btn-primary flex-1 py-3"
+            data-main={last ? undefined : ""}
+            className={`${last && !touched ? "btn-ghost" : "btn-primary"} flex-1 py-3`}
             disabled={busy}
             onClick={() => {
               try {
                 localStorage.setItem(KIND_KEY, JSON.stringify(kind));
               } catch {}
-              onStart(kind);
+              void start("/api/games", { boardId, quick: kind.quick, settings: { mode: kind.teams ? "team" : "solo", everyoneAnswers: kind.everyone } }, display);
             }}
           >
             {busy ? "Starting…" : "▶ Start game"}
           </button>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }
 
-function StartedModal({ code, onClose }: { code: string; onClose: () => void }) {
+/** Longer ago than this, the people who played have gone home. */
+const SAME_NIGHT_MS = 3 * 3600_000;
+
+interface RematchInfo {
+  /** Null while that game is still going. */
+  finishedAt: string | null;
+  players: number;
+  teams: number;
+  /** Phones still connected to it. */
+  people: number;
+}
+
+/** The next game for the people of a finished one: everyone who played, or only its teams and settings. */
+export function RematchDialog({ gameId, board, onClose, warning }: { gameId: string; board: { boardId: string } | { sameBoard: true }; onClose: () => void; warning?: React.ReactNode }) {
+  const { start, busy, error } = useStart();
+  const [info, setInfo] = useState<RematchInfo | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [picked, setPicked] = useState<"keep" | "drop" | null>(null);
+  const [display, setDisplay] = useOpenDisplay();
+  useEffect(() => {
+    let live = true;
+    void call(`/api/games/start?rematch=${encodeURIComponent(gameId)}`, "GET").then((r) => {
+      if (!live) return;
+      if (r.ok) setInfo(r.data.rematch as RematchInfo);
+      else setFailed(errorText(r.data.error));
+    });
+    return () => {
+      live = false;
+    };
+  }, [gameId]);
+  const here = (info?.people ?? 0) > 0;
+  const [openedAt] = useState(() => Date.now());
+  const longAgo = !!info?.finishedAt && openedAt - new Date(info.finishedAt).getTime() > SAME_NIGHT_MS;
+  const players = picked ?? (longAgo && !here ? "drop" : "keep");
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={onClose}>
-      <div className="card w-full max-w-sm text-center" onClick={(e) => e.stopPropagation()}>
-        <div className="text-sm text-white/60">Game started — join code</div>
-        <div className="money my-2 text-5xl tracking-[0.2em]">{code}</div>
-        <p className="mb-4 text-sm text-white/60">Open the display on the computer connected to your TV (or cast this tab), then run the game from the host controls.</p>
-        <div className="flex flex-col gap-2">
-          <a className="btn-ghost" href={`/display/${code}`} target="_blank" rel="noreferrer">📺 Open display in a new tab</a>
-          <a className="btn-primary py-3" href={`/host/${code}`}>🎙️ Open host controls</a>
+    <Dialog label="Who is coming along?" onClose={onClose} locked={busy}>
+      <div className="flex min-h-56 flex-col gap-4">
+        <h2 className="text-xl font-bold">Who is coming along?</h2>
+        {warning}
+        {info && (
+          <>
+            <div className="flex gap-2">
+              <KindChoice
+                on={players === "keep"}
+                title="Everyone who played"
+                hint={here ? `${plural(info.people, "phone")} still connected: they follow by themselves` : `${plural(info.players, "player")} from that game. Best right after it`}
+                onClick={() => setPicked("keep")}
+              />
+              <KindChoice
+                on={players === "drop"}
+                title={info.teams ? "Same teams, new sign-in" : "New players"}
+                hint={`${info.teams ? `${plural(info.teams, "team")}, no players yet.` : "An empty room, same settings."} Best for another night`}
+                onClick={() => setPicked("drop")}
+              />
+            </div>
+            <p className="text-sm text-white/70">
+              The settings of that game come along too, and scores start at $0.
+              {info.finishedAt === null && " That game is still going: this ends it."}
+            </p>
+            {!here && <DisplayChoice on={display} set={setDisplay} />}
+          </>
+        )}
+        <ErrorLine text={failed ?? error} />
+        <div className="mt-auto flex gap-2">
+          <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
+          <button type="button" data-main="" className="btn-primary flex-1 py-3" disabled={busy || !info} onClick={() => start(`/api/games/${gameId}/rematch`, { ...board, players }, display && !here)}>
+            {busy ? "Starting…" : "🔁 Start the rematch"}
+          </button>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }
 
-/** "New board" picker: templates or import from JSON/CSV. */
+/** "New board" picker: templates or import from a file. Enter makes the first template, the usual one. */
 export function NewBoardButton() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -216,25 +450,33 @@ export function NewBoardButton() {
     <>
       <button className="btn-primary" onClick={() => setOpen(true)}>＋ New board</button>
       {open && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={() => setOpen(false)}>
-          <div className="card w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-            <h2 className="mb-3 text-xl font-bold">New board</h2>
-            <input className="input mb-3" placeholder="Board title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus maxLength={120} />
+        <Dialog label="New board" onClose={() => setOpen(false)} locked={busy} keepOnOutsideClick={!!title.trim()} className="max-w-lg">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!busy) void create(TEMPLATES[0].id);
+            }}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-xl font-bold">New board</h2>
+              <button type="button" className="btn-ghost min-h-11 !px-3 !py-1 text-sm" disabled={busy} onClick={() => setOpen(false)}>Close</button>
+            </div>
+            <input className="input mb-3" data-main="" aria-label="Board title" placeholder="Board title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} enterKeyHint="go" />
             <div className="grid gap-2">
               {TEMPLATES.map((t) => (
-                <button key={t.id} disabled={busy} onClick={() => create(t.id)} className="rounded-xl border border-line bg-panel-2 p-3 text-left hover:border-gold">
+                <button type="button" key={t.id} disabled={busy} onClick={() => create(t.id)} className="rounded-xl border border-line bg-panel-2 p-3 text-left hover:border-gold">
                   <div className="font-semibold">{t.name}</div>
                   <div className="text-sm text-white/60">{t.description}</div>
                 </button>
               ))}
-              <button disabled={busy} onClick={() => fileRef.current?.click()} className="rounded-xl border border-dashed border-line p-3 text-left hover:border-gold">
+              <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className="rounded-xl border border-dashed border-line p-3 text-left hover:border-gold">
                 <div className="font-semibold">📥 Import from file</div>
-                <div className="text-sm text-white/60">A board exported as JSON, or a CSV (round, category, value, clue, answer).</div>
+                <div className="text-sm text-white/60">A board exported as JSON, or a table as CSV, TSV or text (round, category, value, clue, answer).</div>
               </button>
               <input
                 ref={fileRef}
                 type="file"
-                accept=".json,.csv,application/json,text/csv"
+                accept=".json,.csv,.tsv,.txt,application/json,text/csv,text/tab-separated-values,text/plain"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -243,9 +485,9 @@ export function NewBoardButton() {
                 }}
               />
             </div>
-            {msg && <div className="mt-3 rounded-lg bg-red-600/20 p-2 text-sm text-red-300">{msg}</div>}
-          </div>
-        </div>
+            {msg && <div role="alert" className="mt-3 rounded-lg bg-red-600/20 p-2 text-sm text-red-300">{msg}</div>}
+          </form>
+        </Dialog>
       )}
     </>
   );
@@ -293,13 +535,13 @@ export function AiDraftButton() {
     <>
       <button className="btn-ghost" onClick={() => setOpen(true)}>✨ Draft with AI</button>
       {open && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={() => !busy && setOpen(false)}>
-          <form className="card flex w-full max-w-lg flex-col gap-3" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <Dialog label="Draft a board with AI" onClose={() => setOpen(false)} locked={busy} keepOnOutsideClick={!!(form.topic.trim() || form.audience.trim())} className="max-w-lg">
+          <form className="flex flex-col gap-3" onSubmit={submit}>
             <h2 className="text-xl font-bold">✨ Draft a board with AI</h2>
             <p className="text-sm text-white/60">Describe a topic and get a full board of categories, clues and answers to edit. AI can get facts wrong, so check each clue before game night.</p>
             <label className="flex flex-col gap-1 text-sm">
               <span className="text-white/60">Topic</span>
-              <textarea className="input min-h-20" required minLength={2} maxLength={300} autoFocus placeholder="e.g. 90s movies, our company history, Colorado geography" value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} />
+              <textarea className="input min-h-20" required minLength={2} maxLength={300} data-main="" placeholder="e.g. 90s movies, our company history, Colorado geography" value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} />
             </label>
             <label className="flex flex-col gap-1 text-sm">
               <span className="text-white/60">Who is playing? (optional)</span>
@@ -328,7 +570,7 @@ export function AiDraftButton() {
               <button className="btn-primary" disabled={busy || form.topic.trim().length < 2}>{busy ? "Writing clues… (up to a minute)" : "Create draft"}</button>
             </div>
           </form>
-        </div>
+        </Dialog>
       )}
     </>
   );
@@ -354,20 +596,25 @@ export function CopyButton({ text, label = "Copy link" }: { text: string; label?
 export function CopyToMineButton({ boardId, className = "btn-ghost !px-3 !py-1.5 text-sm" }: { boardId: string; className?: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
-    <button
-      type="button"
-      className={className}
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true);
-        const r = await call(`/api/boards/${boardId}/duplicate`, "POST");
-        setBusy(false);
-        if (!r.ok || typeof r.data.id !== "string") return alertError(r.data.error);
-        router.push(`/boards/${r.data.id}/edit`);
-      }}
-    >
-      {busy ? "Copying…" : "Copy to mine"}
-    </button>
+    <>
+      <button
+        type="button"
+        className={className}
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          const r = await call(`/api/boards/${boardId}/duplicate`, "POST");
+          setBusy(false);
+          if (!r.ok || typeof r.data.id !== "string") return setError(errorText(r.data.error));
+          router.push(`/boards/${r.data.id}/edit`);
+        }}
+      >
+        {busy ? "Copying…" : "Copy to mine"}
+      </button>
+      <ErrorLine text={error} />
+    </>
   );
 }

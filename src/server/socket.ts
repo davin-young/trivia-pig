@@ -14,6 +14,7 @@ import { gameIdFromWatchToken } from "./watchToken";
 import { userFromSessionToken } from "./auth";
 import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
+import { catchUp } from "./nextGame";
 import { compactDrawing } from "@/shared/strokes";
 import { beforeStart, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
@@ -36,7 +37,7 @@ export const prismaSocketAuthDeps: SocketAuthDeps = {
   hostRoleFor,
   async verifyGrant(token, gameId) {
     const g = await pairing.verifyGrant(token, gameId);
-    return g ? { userId: g.userId, role: g.role } : null;
+    return g ? { userId: g.userId, role: g.role, expiresAt: g.expiresAt } : null;
   },
   async playerIdForToken(gameId, tokenHash) {
     const p = await prisma.gamePlayer.findFirst({ where: { gameId, tokenHash } });
@@ -103,6 +104,7 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
         code: id.game.code,
         userId: id.role === "host" ? id.userId : undefined,
         hostRole: id.role === "host" ? id.hostRole : undefined,
+        grantUntil: id.role === "host" ? id.grantUntil : undefined,
         playerId: id.role === "player" ? id.playerId : undefined,
         spectator: id.role === "display" ? id.spectator : undefined,
         viaWatch: id.role !== "host" && id.viaWatch ? true : undefined,
@@ -156,6 +158,8 @@ export function attachSocketServer(io: Server, deps: SocketAuthDeps = prismaSock
       }
       manager.cancelEvict(game.id);
       if (raw.connected) game.attach(socket);
+      // It may have been asleep when the room moved to the next game.
+      if (raw.connected && game.state.phase === "finished") void catchUp(game, socket);
       logEvent("socket.connect", { ...who(), name: playerNameOf(game), recovered: raw.recovered || undefined, phase: game.state.phase, sockets: game.sockets.size });
       return game;
     });

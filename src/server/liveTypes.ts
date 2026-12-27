@@ -12,6 +12,8 @@ export interface SocketData {
   code: string;
   userId?: string;
   hostRole?: HostRole;
+  /** A host screen let in by a pairing grant (a scanned code, no sign-in): when that grant runs out. */
+  grantUntil?: Date;
   playerId?: string | null;
   /** A display socket that is only watching: it is not the room's big screen. */
   spectator?: boolean;

@@ -121,6 +121,8 @@ export function storedSettings(raw: unknown): Settings {
 export interface Setup {
   board: BoardContent;
   settings: Settings;
+  /** Started as a quick game, so the next game in the same room is cut the same way. The engine does not look at it. */
+  quick?: boolean;
 }
 
 export interface Player {
@@ -309,7 +311,11 @@ export interface GameState {
 
 export type GameAction =
   // players
-  | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean }
+  /**
+   * `carried`: a seat brought over from the game before. It was let in there, so no limit turns it
+   * away here, and what the host decided about it still stands (drawing hidden or approved, banned).
+   */
+  | { type: "player/join"; playerId: string; name: string; signature: Drawing | null; teamId?: string | null; bot?: boolean; avatar?: Drawing | null; audience?: boolean; carried?: { hidden: boolean; banned?: boolean } }
   | { type: "player/signature"; playerId: string; signature: Drawing | null; avatar?: Drawing | null }
   | { type: "player/cheer"; playerId: string; contestantId: string | null }
   /** `early`: the press was made before the buzzers opened and only arrived after (the phone stamps its presses). */
@@ -332,7 +338,7 @@ export type GameAction =
   | { type: "player/kick"; playerId: string }
   | { type: "player/ban"; playerId: string }
   | { type: "player/restore"; playerId: string }
-  | { type: "team/create"; teamId: string; name: string; color: string }
+  | { type: "team/create"; teamId: string; name: string; color: string; carried?: boolean }
   | { type: "team/rename"; teamId: string; name: string }
   | { type: "team/delete"; teamId: string }
   | { type: "team/assign"; playerId: string; teamId: string | null }

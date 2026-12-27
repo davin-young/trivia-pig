@@ -4,7 +4,7 @@ import { prisma } from "@/server/db";
 import { requireUser } from "@/server/session";
 import { visibleOwnerIds } from "@/server/access";
 import { gameSummary, summaryStandings } from "@/server/gameAccess";
-import { buildLeaderboard, summaryReactions, SEASONS, type SeasonId } from "@/server/leaderboard";
+import { buildLeaderboard, countedGames, summaryReactions, SEASONS, type SeasonId } from "@/server/leaderboard";
 
 export const metadata = { title: "Leaderboard" };
 export const dynamic = "force-dynamic";
@@ -35,7 +35,7 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
   const rows = buildLeaderboard(finished, mode);
   const timed = rows.flatMap((r) => (r.fastestMs === null ? [] : [r.fastestMs]));
   const fastest = timed.length ? Math.min(...timed) : null;
-  const counted = finished.filter((g) => g.mode === mode && g.standings.length >= 2).length;
+  const counted = countedGames(finished, mode).length;
   const href = (patch: { season?: string; mode?: string }) => {
     const p = new URLSearchParams({ season: season.id, mode, ...patch });
     return `/dashboard/leaderboard?${p}`;

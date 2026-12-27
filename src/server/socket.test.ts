@@ -422,3 +422,21 @@ describe("a break in the middle of the game", () => {
     expect(live.state.final?.stage).toBe("done");
   });
 });
+
+describe("people waiting in a room", () => {
+  it("counts each person once, and nobody once the room has moved to the next game", () => {
+    const game = live();
+    seat(game, "a", "Ann");
+    seat(game, "b", "Bob");
+    fakeSocket(game, { playerId: "a" });
+    fakeSocket(game, { playerId: "a" }); // a second tab
+    fakeSocket(game, { playerId: "b" });
+    fakeSocket(game); // still on the join form
+    fakeSocket(game, { role: "display" });
+    expect(game.peopleHere()).toBe(2);
+    game.dispatch({ type: "game/end" }, "host:u");
+    expect(game.peopleHere()).toBe(2); // the end screen: they are waiting for the next game
+    game.redirectAll("NEXTC", "g2");
+    expect(game.peopleHere()).toBe(0);
+  });
+});

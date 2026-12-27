@@ -11,6 +11,7 @@ export type { BuzzDecision, DiagView, ScreenPerf };
 import { EARLY_GRACE_MS, decideAt, type HeldBuzz } from "./buzzQueue";
 import { metrics } from "./metrics";
 import { watchTokenFor } from "./watchToken";
+import { sendToNext } from "./nextGame";
 import { LobbyGames } from "./lobbyGames";
 import type { LobbyGameKind, TapInput, TapResult } from "@/shared/minigames";
 import { logEvent } from "./log";
@@ -989,10 +990,13 @@ export class LiveGame {
     for (const socket of this.sockets.values()) if (socket.data.role === "display" && socket.data.spectator) socket.disconnect(true);
   }
 
+  /** The room was sent on to another game: a page still here is a leftover, not a room with people in it. */
+  movedOn = false;
+
   /** Send everyone to the next game. Watch-link viewers get its watch token, never its room code. */
   redirectAll(newCode: string, newGameId: string) {
-    const token = watchTokenFor(newGameId);
-    for (const socket of this.sockets.values()) (socket as Socket).emit("redirect", { code: socket.data.viaWatch ? token : newCode });
+    this.movedOn = true;
+    for (const socket of this.sockets.values()) void sendToNext(socket, this.ownerId, { id: newGameId, code: newCode });
   }
 
   // ---------------------------------------------------------------- presence
@@ -1024,6 +1028,12 @@ export class LiveGame {
     this.playerLastSeen.delete(playerId);
     this.sendState(socket);
     this.broadcastPresence();
+  }
+
+  /** How many players and audience members have a phone connected right now, waiting for what comes next. */
+  peopleHere(): number {
+    if (this.movedOn && this.state.phase === "finished") return 0;
+    return new Set([...this.sockets.values()].filter((s) => s.data.role === "player" && s.data.playerId).map((s) => s.data.playerId)).size;
   }
 
   presence(): PresenceView {
