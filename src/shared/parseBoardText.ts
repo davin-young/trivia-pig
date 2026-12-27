@@ -1033,7 +1033,7 @@ function readJson(text: string, notes: Notes): ParsedBoard | null {
   try {
     parsed = boardFromJson(raw);
   } catch (e) {
-    throw new Error(`This is not a board we can read: ${describeBoardError(e)}`);
+    throw new Error(`This has the look of a board, but parts are missing or named differently. If an AI wrote it, ask for it again in the exact shape from the prompt. First problem: ${describeBoardError(e).split("; ")[0]}`);
   }
   // Rows past the last point value are cut off by the format; say which.
   const inner = (raw as { content?: unknown }).content ?? raw;

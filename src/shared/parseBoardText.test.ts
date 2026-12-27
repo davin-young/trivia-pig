@@ -276,7 +276,7 @@ describe("parseBoardText: an assistant's reply", () => {
 
   it("says what is wrong with half a reply, or with nothing useful", () => {
     expect(() => parseBoardText(JSON.stringify(simple).slice(0, 90))).toThrow(/not complete/);
-    expect(() => parseBoardText('{"rounds": [{"categories": []}]}')).toThrow(/not a board/);
+    expect(() => parseBoardText('{"rounds": [{"categories": []}]}')).toThrow(/look of a board/);
     expect(() => parseBoardText("   ")).toThrow();
     expect(() => parseBoardText("Hello")).toThrow(/No clues/);
   });
