@@ -83,7 +83,7 @@ button:disabled {
   @apply btn border border-line bg-panel-2 text-white hover:bg-[#262e5c];
 }
 @utility btn-ok {
-  @apply btn bg-green-600 text-white hover:bg-green-500;
+  @apply btn bg-green-700 text-white hover:bg-green-600;
 }
 @utility btn-bad {
   @apply btn bg-red-600 text-white hover:bg-red-500;
@@ -431,8 +431,17 @@ button:disabled {
   .anim-name-in,
   .anim-chip,
   .anim-card-flip,
-  .anim-suspense {
+  .anim-suspense,
+  .anim-clue,
+  .anim-dd,
+  .anim-jump,
+  .podium-buzzed,
+  .podium-glow::after {
     animation: none;
+  }
+  /* No pulse, but the glow itself stays: it says who is answering. */
+  .podium-buzzed {
+    box-shadow: 0 0 0 0.3vmin var(--gold), 0 0 3vmin 0.6vmin color-mix(in srgb, var(--gold) 75%, transparent);
   }
 }
 @keyframes react-float {

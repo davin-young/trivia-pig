@@ -31,6 +31,10 @@ export function clearPlayerToken(code: string) {
   } catch {}
 }
 
+/** How long one attempt to connect may take before the next is tried (every third gets longer, for a very slow link). */
+const ATTEMPT_MS = 5000;
+const LONG_ATTEMPT_MS = 10_000;
+
 interface Options {
   role: "display" | "host" | "player";
   code: string;
@@ -55,6 +59,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
   const [error, setError] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const linkRef = useRef<GameLink | null>(null);
+  const probeRef = useRef<((why: string) => void) | null>(null);
   const cbs = useRef({ onFx, onRedirect, onKicked });
   useEffect(() => {
     cbs.current = { onFx, onRedirect, onKicked };
@@ -73,9 +78,22 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       reconnection: true,
       reconnectionDelay: 500,
       reconnectionDelayMax: 4000,
+      timeout: ATTEMPT_MS,
       auth: (cb) => cb({ role, code: code.toUpperCase(), playerToken: role === "player" ? getPlayerToken(code) : undefined, watch: role === "display" && watch ? true : undefined, wire: GameLink.wire() }),
     });
     socketRef.current = socket;
+    // The browser's own socket behind the attempt that is on. When an attempt is given up,
+    // socket.io leaves this one trying, and Chrome holds every later connection to the same
+    // host behind it: a phone stayed cut off for over a minute after its network was back.
+    let raw: WebSocket | undefined;
+    const holdRaw = () => {
+      raw = (socket.io.engine?.transport as { ws?: WebSocket } | undefined)?.ws;
+    };
+    const abortStuck = () => {
+      if (raw && raw.readyState === WebSocket.CONNECTING) raw.close();
+      raw = undefined;
+    };
+    holdRaw();
     // The state (from patches), the server's clock, the buzzer lit on the agreed moment: see gameLink.ts.
     const link = new GameLink(socket as unknown as LinkSocket, {
       role,
@@ -131,8 +149,11 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     socket.io.on("reconnect_attempt", () => {
       down.tries++;
       setStatus("reconnecting");
+      socket.io.timeout(down.tries % 3 === 0 ? LONG_ATTEMPT_MS : ATTEMPT_MS);
+      queueMicrotask(holdRaw); // the attempt starts right after this event
     });
     socket.on("connect_error", (e) => {
+      if (e.message === "timeout") abortStuck();
       setError(e.message);
       if (!down.at) Object.assign(down, { at: Date.now(), reason: "could not connect" });
       down.error = e.message;
@@ -157,10 +178,22 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     const fresh = (why: string) => {
       down.woke ||= why;
       attemptAt = Date.now();
+      abortStuck();
       socket.disconnect();
       setStatus("reconnecting");
       socket.connect();
+      holdRaw();
     };
+    /** Ask the server for a sign of life; without one in 1.5 s, start a fresh connection. */
+    const probe = (why: string) => {
+      if (probing || !socket.connected) return;
+      probing = true;
+      socket.timeout(1500).emit("presence:ping", {}, (err: Error | null) => {
+        probing = false;
+        if (err && socketRef.current === socket && document.visibilityState === "visible") fresh(why);
+      });
+    };
+    probeRef.current = probe;
     const onWake = () => {
       link.setHidden(document.visibilityState === "hidden");
       if (document.visibilityState !== "visible") return;
@@ -170,12 +203,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
         if (Date.now() - attemptAt > 3000) fresh("was down on return");
         return;
       }
-      if (probing) return;
-      probing = true;
-      socket.timeout(1500).emit("presence:ping", {}, (err: Error | null) => {
-        probing = false;
-        if (err && document.visibilityState === "visible") fresh("no answer on return");
-      });
+      probe("no answer on return");
     };
     document.addEventListener("visibilitychange", onWake);
     window.addEventListener("pageshow", onWake);
@@ -192,7 +220,9 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
       setPressed(false);
       setOpening(null);
       if (linkRef.current === link) linkRef.current = null;
+      if (probeRef.current === probe) probeRef.current = null;
       socket.removeAllListeners();
+      abortStuck();
       socket.disconnect();
     };
   }, [role, code, watch, epoch]);
@@ -201,9 +231,16 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     const socket = socketRef.current;
     if (!socket?.connected) return Promise.resolve({ ok: false, error: "Not connected — reconnecting…" });
     return new Promise((resolve) => {
-      socket.timeout(8000).emit(event, payload, (e: Error | null, ack: Ack) => resolve(e ? { ok: false, error: "No response from server" } : ack));
+      // A dead link can go unnoticed for 10 to 16 s. A host waiting on a tap finds out sooner:
+      // no answer in 2 s has the connection checked. The tap is not sent again by itself, as a
+      // score change that did arrive would count twice; the fresh state shows whether it did.
+      const check = role === "host" ? setTimeout(() => probeRef.current?.("no answer to the host"), 2000) : undefined;
+      socket.timeout(8000).emit(event, payload, (e: Error | null, ack: Ack) => {
+        clearTimeout(check);
+        resolve(e ? { ok: false, error: role === "host" ? "No answer from the server. Reconnecting: check the screen before you tap again." : "No response from server" } : ack);
+      });
     });
-  }, []);
+  }, [role]);
 
   /** Reconnect with fresh auth (e.g. after a player gets a token). */
   const reconnect = useCallback(() => setEpoch((n) => n + 1), []);

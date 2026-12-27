@@ -34,14 +34,15 @@ export function useOrigin() {
 
 const DOT: Record<string, string> = {
   online: "bg-green-500",
-  connecting: "bg-yellow-400 animate-pulse",
-  reconnecting: "bg-yellow-400 animate-pulse",
-  offline: "bg-neutral-500",
+  // Shape as well as colour: green and yellow look alike to about one man in twelve.
+  connecting: "border-2 border-yellow-400 bg-[linear-gradient(90deg,var(--color-yellow-400)_50%,transparent_50%)] motion-safe:animate-pulse",
+  reconnecting: "border-2 border-yellow-400 bg-[linear-gradient(90deg,var(--color-yellow-400)_50%,transparent_50%)] motion-safe:animate-pulse",
+  offline: "border-2 border-neutral-400",
   error: "bg-red-500",
 };
 
 export function StatusDot({ status, className }: { status: ConnStatus | PresenceStatus; className?: string }) {
-  return <span title={status} className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[status] ?? "bg-neutral-500"} ${className ?? ""}`} />;
+  return <span title={status} role="img" aria-label={status} className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT[status] ?? "bg-neutral-500"} ${className ?? ""}`} />;
 }
 
 const LINK_WORD = { fair: "slow link", poor: "weak link" } as const;
