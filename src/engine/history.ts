@@ -116,6 +116,7 @@ export function describeAction(a: GameAction, state: GameState): string {
     !id ? "nobody" : state.teams.find((t) => t.id === id)?.name ?? state.players[id]?.name ?? "contestant";
   switch (a.type) {
     case "player/join":
+      if (a.carried?.banned) return `${a.name || "Player"} is still banned`;
       return a.audience ? `${a.name || "Someone"} joined the audience` : `${a.name || "Player"} joined`;
     case "player/signature":
       return `${pname(a.playerId)} redrew their name`;

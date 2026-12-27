@@ -84,6 +84,18 @@ export class GameManager {
     return false;
   }
 
+  /**
+   * Games of these hosts with players' phones connected right now, fullest first: a room that could
+   * be moved to another board. Not one that ended hours ago: that is a phone somebody left on.
+   */
+  rooms(ownerIds: readonly string[]): { id: string; code: string; title: string; ownerId: string; people: number; phase: string }[] {
+    return [...this.games.values()]
+      .filter((g) => ownerIds.includes(g.ownerId) && !(g.state.phase === "finished" && gameNow() - (g.state.finishedAt ?? 0) > 3 * 3600_000))
+      .map((g) => ({ id: g.id, code: g.code, title: g.title, ownerId: g.ownerId, people: g.peopleHere(), phase: g.state.phase }))
+      .filter((r) => r.people > 0)
+      .sort((a, b) => b.people - a.people);
+  }
+
   stats() {
     const games = [...this.games.values()];
     const live = games.filter((g) => g.state.phase !== "finished" && g.sockets.size > 0);

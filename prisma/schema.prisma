@@ -242,6 +242,7 @@ model Game {
 
   @@index([code, status])
   @@index([ownerId, status])
+  @@index([rematchOfId])
 }
 
 model GamePlayer {
@@ -304,6 +305,9 @@ model PairingToken {
   userId    String
   role      HostRole
   expiresAt DateTime
+  /// Issued to a device that was already paired, for the next game: its access ends when the
+  /// first pairing would have. Empty for a code the host shows.
+  grantUntil DateTime?
   usedAt    DateTime?
   createdAt DateTime  @default(now())
 }

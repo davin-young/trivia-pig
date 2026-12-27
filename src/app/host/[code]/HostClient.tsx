@@ -91,7 +91,8 @@ export default function HostClient({
     role: "host",
     code,
     onFx,
-    onRedirect: (next) => window.location.replace(`/host/${next}`),
+    // A device let in by a scanned code gets a code of its own for the next game (server/nextGame.ts).
+    onRedirect: (next, pair) => window.location.replace(pair?.startsWith("/pair/") ? pair : `/host/${next}`),
   });
   useBoardTheme(view?.theme);
   useClueFont();

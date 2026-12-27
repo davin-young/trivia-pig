@@ -1,20 +1,30 @@
 import { z } from "zod";
 import { prisma } from "@/server/db";
-import { apiUser, err, json } from "@/server/session";
-import { createGame, rematchLog } from "@/server/games";
-import { gameForUser, gameLog, gameSetup } from "@/server/gameAccess";
-import { boardForUser, parseContent } from "@/server/boards";
+import { cookieOptions, err, json } from "@/server/session";
+import { createGame, nextGameFrom } from "@/server/games";
+import { gameLog, gameSetup } from "@/server/gameAccess";
+import { boardForNext, parseContent } from "@/server/boards";
 import { getManager } from "@/server/live";
+import { nextGameRequest } from "@/server/hostRequest";
+import { grantCookieName } from "@/server/pairing";
+import { pairing } from "@/server/pairingStore";
 
-const body = z.object({ sameBoard: z.boolean().optional(), boardId: z.string().min(1).optional() });
+const body = z.object({
+  sameBoard: z.boolean().optional(),
+  boardId: z.string().min(1).max(100).optional(),
+  /** "drop": only the teams come along, everyone signs in again. */
+  players: z.enum(["keep", "drop"]).default("keep"),
+});
 
-/** Rematch: same players (and teams), fresh scores, same or different board. Phones follow automatically. */
+/**
+ * The next game for this room: same players (and teams), same settings, fresh scores, same or
+ * another board. Phones and screens follow by themselves. Works from the lobby too, to swap a
+ * board that was picked by mistake.
+ */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const user = await apiUser();
-  if (user instanceof Response) return user;
-  const found = await gameForUser((await ctx.params).id, user, ["HOST", "COHOST"]);
-  if (!found) return err("Game not found", 404);
-  const { game } = found;
+  const found = await nextGameRequest((await ctx.params).id);
+  if (found instanceof Response) return found;
+  const { game, who, user } = found;
   const parsed = body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return err("Invalid rematch");
 
@@ -28,8 +38,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   let title = game.boardTitle;
   let boardId = game.boardId;
   if (parsed.data.boardId && !parsed.data.sameBoard) {
-    const board = await boardForUser(parsed.data.boardId, user, "view");
-    if (!board || board.status === "TRASHED") return err("Board not found", 404);
+    const board = await boardForNext(parsed.data.boardId, user, who.grantUntil ? game.ownerId : null);
+    if (!board) return err("Board not found", 404);
     try {
       content = parseContent(board.content);
     } catch {
@@ -50,29 +60,41 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     }
   }
 
+  const carried = nextGameFrom(setup, log, parsed.data.players);
   const next = await createGame({
     ownerId: game.ownerId,
     boardId,
     title,
     content,
-    settings: setup.settings,
-    initialLog: rematchLog(setup, log),
+    settings: carried.settings,
+    initialLog: carried.log,
+    // A quick game stays quick (cutting this game's own, already cut copy again changes nothing).
+    quick: setup.quick,
   });
-  await prisma.game.update({ where: { id: next.id }, data: { rematchOfId: game.id } });
 
-  // Same reconnect tokens, so every phone slots straight into the new game.
-  const players = await prisma.gamePlayer.findMany({ where: { gameId: game.id } });
+  // Same reconnect tokens, so every phone slots straight into the new game, and its saved
+  // player with it: the second game of a night counts on their card like the first.
+  const players = parsed.data.players === "keep" ? await prisma.gamePlayer.findMany({ where: { gameId: game.id } }) : [];
   if (players.length) {
     await prisma.gamePlayer.createMany({
-      data: players.map((p) => ({ gameId: next.id, playerId: p.playerId, tokenHash: p.tokenHash })),
+      data: players.map((p) => ({ gameId: next.id, playerId: p.playerId, tokenHash: p.tokenHash, profileId: p.profileId })),
       skipDuplicates: true,
     });
   }
+  // Last, because a phone that wakes up now is sent to the new game by this: its seat must be there.
+  await prisma.game.update({ where: { id: next.id }, data: { rematchOfId: game.id } });
 
   if (game.status !== "FINISHED") {
     if (live) live.dispatch({ type: "game/end" }, `host:${user.id}`);
     else await prisma.game.update({ where: { id: game.id }, data: { status: "FINISHED", finishedAt: new Date() } });
   }
   live?.redirectAll(next.code, next.id);
-  return json({ id: next.id, code: next.code });
+
+  const res = json({ id: next.id, code: next.code });
+  if (who.grantUntil) {
+    // A paired device goes to /host/<new code> by itself after this answer: let it in there.
+    const token = await pairing.grant(next.id, who.userId, who.hostRole, who.grantUntil);
+    res.cookies.set(grantCookieName(next.code), token, cookieOptions(Math.max(1, Math.floor((who.grantUntil.getTime() - Date.now()) / 1000))));
+  }
+  return res;
 }

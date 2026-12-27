@@ -37,7 +37,8 @@ interface Options {
   /** Display role only: connect as a spectator (watch link, stream overlay). */
   watch?: boolean;
   onFx?: (fx: FxEvent) => void;
-  onRedirect?: (code: string) => void;
+  /** The room moved to another game. `pair`: the way in there for a host screen without a sign-in. */
+  onRedirect?: (code: string, pair?: string) => void;
   onKicked?: (reason: string) => void;
 }
 
@@ -144,7 +145,7 @@ export function useGame({ role, code, watch, onFx, onRedirect, onKicked }: Optio
     socket.on("presence", (p: PresenceView) => setPresence(p));
     socket.on("mini", (m: MiniView | null) => setMini(m));
     socket.on("diag", (d: DiagView) => setDiag(d));
-    socket.on("redirect", ({ code: next }: { code: string }) => cbs.current.onRedirect?.(next));
+    socket.on("redirect", ({ code: next, pair }: { code: string; pair?: string }) => cbs.current.onRedirect?.(next, pair));
     socket.on("kicked", ({ reason }: { reason: string }) => cbs.current.onKicked?.(reason));
 
     const ping = setInterval(() => socket.connected && socket.emit("presence:ping", {}), 15_000);

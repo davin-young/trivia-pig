@@ -259,11 +259,15 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
         if ((a.signature || a.avatar) && s.settings.familyMode) existing.signatureHidden = true;
         return true;
       }
-      if (s.bannedNames.includes(normName(a.name))) return false;
+      // Banned in the game before: the seat comes along only so that the ban does (its phone's
+      // token still finds it, and the host can let them back in).
+      const stillBanned = !!a.carried?.banned;
+      if (stillBanned && !s.bannedNames.includes(normName(a.name))) s.bannedNames.push(normName(a.name));
+      if (!a.carried && s.bannedNames.includes(normName(a.name))) return false;
       if (a.audience) {
         // The audience can always get in, even when the room is locked or full.
-        if (!s.settings.audience) return false;
-        if (audienceMembers(s).length >= (s.settings.maxAudience || HARD_MAX_AUDIENCE)) return false;
+        if (!a.carried && !s.settings.audience) return false;
+        if (!a.carried && audienceMembers(s).length >= (s.settings.maxAudience || HARD_MAX_AUDIENCE)) return false;
         s.players[a.playerId] = {
           id: a.playerId,
           name: a.name,
@@ -272,34 +276,36 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
           teamId: null,
           joinedAt: at,
           index: s.playerOrder.length,
-          removed: false,
-          banned: false,
+          removed: stillBanned,
+          banned: stillBanned,
           audience: true,
         };
         s.playerOrder.push(a.playerId);
         return true;
       }
-      if (s.lobbyLocked) return false;
-      if (!beforeStart(s) && !s.settings.allowLateJoin) return false;
-      if (activePlayers(s).length >= (s.settings.maxPlayers || HARD_MAX_PLAYERS)) return false;
+      if (!a.carried) {
+        if (s.lobbyLocked) return false;
+        if (!beforeStart(s) && !s.settings.allowLateJoin) return false;
+        if (activePlayers(s).length >= (s.settings.maxPlayers || HARD_MAX_PLAYERS)) return false;
+      }
       const teamId = a.teamId && s.teams.some((t) => t.id === a.teamId) ? a.teamId : null;
       s.players[a.playerId] = {
         id: a.playerId,
         name: a.name,
         signature: a.signature,
         // Family mode: nothing hand-drawn reaches the big screen until the host has seen it.
-        signatureHidden: s.settings.familyMode && !a.bot && (!!a.signature || !!a.avatar),
+        signatureHidden: a.carried ? a.carried.hidden : s.settings.familyMode && !a.bot && (!!a.signature || !!a.avatar),
         avatar: a.avatar ?? null,
         teamId,
         joinedAt: at,
         index: s.playerOrder.length,
-        removed: false,
-        banned: false,
+        removed: stillBanned,
+        banned: stillBanned,
         ...(a.bot ? { bot: true } : {}),
       };
       s.playerOrder.push(a.playerId);
       if (own(s.scores, a.playerId) === undefined) s.scores[a.playerId] = 0;
-      fx.push({ cue: "join", playerId: a.playerId });
+      if (!stillBanned) fx.push({ cue: "join", playerId: a.playerId });
       return true;
     }
     case "player/signature": {
@@ -491,7 +497,7 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
     }
     case "team/create": {
       if (UNSAFE_IDS.has(a.teamId) || s.teams.some((t) => t.id === a.teamId)) return false;
-      if (s.settings.maxTeams > 0 && s.teams.length >= s.settings.maxTeams) return false;
+      if (!a.carried && s.settings.maxTeams > 0 && s.teams.length >= s.settings.maxTeams) return false;
       s.teams.push({ id: a.teamId, name: a.name, color: a.color });
       if (own(s.scores, a.teamId) === undefined) s.scores[a.teamId] = 0;
       return true;
