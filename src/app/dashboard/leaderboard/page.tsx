@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { AppNav } from "@/components/AppNav";
-import { prisma } from "@/server/db";
+import { ShareSeason } from "@/components/dashboard/ShareSeason";
 import { requireUser } from "@/server/session";
 import { visibleOwnerIds } from "@/server/access";
-import { gameSummary, summaryStandings } from "@/server/gameAccess";
-import { buildLeaderboard, summaryReactions, SEASONS, type SeasonId } from "@/server/leaderboard";
+import { SEASONS } from "@/server/leaderboard";
+import { loadSeason } from "@/server/season";
 
 export const metadata = { title: "Leaderboard" };
 export const dynamic = "force-dynamic";
@@ -18,24 +18,10 @@ const secs = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixe
 export default async function LeaderboardPage({ searchParams }: { searchParams: Promise<{ season?: string; mode?: string }> }) {
   const sp = await searchParams;
   const user = await requireUser("/dashboard/leaderboard");
-  const season = SEASONS.find((s) => s.id === (sp.season as SeasonId)) ?? SEASONS[1];
-  const mode = sp.mode === "team" ? "team" : "solo";
   const owners = (await visibleOwnerIds(user.id)).map((o) => o.ownerId);
-  const since = season.days ? new Date(Date.now() - season.days * 86_400_000) : undefined;
-  const games = await prisma.game.findMany({
-    where: { ownerId: { in: owners }, status: "FINISHED", ...(since ? { finishedAt: { gte: since } } : {}) },
-    orderBy: { finishedAt: "desc" },
-    take: 1000,
-  });
-  const finished = games.map((g) => {
-    const sum = gameSummary(g);
-    const reactions = summaryReactions(sum);
-    return { id: g.id, mode: sum.mode, standings: summaryStandings(sum).map((s) => ({ ...s, reaction: reactions[s.id] })) };
-  });
-  const rows = buildLeaderboard(finished, mode);
+  const { season, mode, rows, counted } = await loadSeason(owners, sp);
   const timed = rows.flatMap((r) => (r.fastestMs === null ? [] : [r.fastestMs]));
   const fastest = timed.length ? Math.min(...timed) : null;
-  const counted = finished.filter((g) => g.mode === mode && g.standings.length >= 2).length;
   const href = (patch: { season?: string; mode?: string }) => {
     const p = new URLSearchParams({ season: season.id, mode, ...patch });
     return `/dashboard/leaderboard?${p}`;
@@ -64,6 +50,14 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
           {counted} finished {mode === "team" ? "team " : ""}game{counted === 1 ? "" : "s"} counted. {mode === "team" ? "Teams" : "Players"} are matched by name, so ask regulars to join with the same name each time.
         </p>
 
+        <div className="flex flex-col gap-1">
+          <ShareSeason path={user.seasonToken ? `/season/${user.seasonToken}` : null} query={new URLSearchParams({ season: season.id, mode }).toString()} />
+          <p className="text-xs text-white/50">
+            {user.seasonToken ? "Anyone with the link can see names, wins and scores" : "Makes a page anyone with the link can open, for the TV or a group chat: names, wins and scores"}
+            {owners.length > 1 ? ", from your own games only (this table also has the hosts you help)." : "."}
+          </p>
+        </div>
+
         {!rows.length ? (
           <div className="card text-white/60">No finished games in this period yet. Play one and the standings show up here.</div>
         ) : (
@@ -72,12 +66,12 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
               <thead className="bg-panel-2 text-left text-white/60">
                 <tr>
                   <th className="px-3 py-2">#</th>
-                  <th className="px-3 py-2">{mode === "team" ? "Team" : "Player"}</th>
+                  <th className="sticky left-0 z-10 bg-panel-2 px-3 py-2">{mode === "team" ? "Team" : "Player"}</th>
                   <th className="px-3 py-2 text-right">Wins</th>
+                  <th className="px-3 py-2 text-right">Total</th>
                   <th className="px-3 py-2 text-right">Games</th>
                   <th className="px-3 py-2 text-right">Win rate</th>
                   <th className="px-3 py-2 text-right">Podiums</th>
-                  <th className="px-3 py-2 text-right">Total</th>
                   <th className="px-3 py-2 text-right">Average</th>
                   <th className="px-3 py-2 text-right">Best</th>
                   <th className="px-3 py-2 text-right" title="Quickest press after the buzzers opened">Best buzz</th>
@@ -88,12 +82,12 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
                 {rows.map((r, i) => (
                   <tr key={r.key} className="border-t border-line">
                     <td className="px-3 py-2 text-white/50">{i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : i + 1}</td>
-                    <td className="px-3 py-2 font-semibold">{r.name}</td>
+                    <td className="sticky left-0 z-10 max-w-40 truncate bg-panel px-3 py-2 font-semibold sm:max-w-xs">{r.name}</td>
                     <td className="px-3 py-2 text-right font-semibold text-gold">{r.wins}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.total < 0 ? "text-red-400" : ""}`}>{money(r.total)}</td>
                     <td className="px-3 py-2 text-right">{r.games}</td>
                     <td className="px-3 py-2 text-right">{Math.round(r.winRate * 100)}%</td>
                     <td className="px-3 py-2 text-right">{r.podiums}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${r.total < 0 ? "text-red-400" : ""}`}>{money(r.total)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(r.average)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(r.best)}</td>
                     <td className={`px-3 py-2 text-right tabular-nums ${r.fastestMs !== null && r.fastestMs === fastest ? "font-semibold text-gold" : r.fastestMs === null ? "text-white/30" : ""}`}>{secs(r.fastestMs)}</td>
