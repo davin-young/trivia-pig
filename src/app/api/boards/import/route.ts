@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db";
 import { apiUser, err, json } from "@/server/session";
@@ -5,9 +6,16 @@ import { reId } from "@/server/boards";
 import { boardFromCsv, boardFromJson } from "@/shared/importBoard";
 import { describeBoardError } from "@/shared/simpleBoard";
 
+const jsonBody = z.object({
+  text: z.string().default(""),
+  filename: z.string().max(300).optional(),
+  format: z.enum(["csv", "json"]).optional(),
+  title: z.string().max(300).optional(),
+});
+
 /**
  * Import a board as a NEW board. Accepts either a multipart upload (`file`)
- * or JSON `{ format: "csv" | "json", text, title? }`.
+ * or JSON `{ text, filename?, format?: "csv" | "json", title? }`.
  */
 export async function POST(req: Request) {
   const user = await apiUser();
@@ -27,9 +35,10 @@ export async function POST(req: Request) {
       filename = file.name;
       title = (form.get("title") as string | null) || undefined;
     } else {
-      const body = (await req.json()) as { text?: string; format?: string; title?: string };
-      text = body.text ?? "";
-      filename = body.format === "csv" ? "x.csv" : "x.json";
+      const body = jsonBody.parse(await req.json());
+      text = body.text;
+      // The dashboard sends the file's own name; older callers send only a format.
+      filename = body.filename ?? (body.format ? `board.${body.format}` : "");
       title = body.title;
     }
   } catch {
@@ -44,7 +53,8 @@ export async function POST(req: Request) {
   if (!text.trim()) return err("The file is empty");
   if (text.length > 2_000_000) return err("File too large", 413);
 
-  const looksJson = /\.json$/i.test(filename) || /^\s*[[{]/.test(text);
+  // What is inside decides, not the name: a CSV sent without a name used to be read as JSON.
+  const looksJson = /^\s*[[{]/.test(text);
   let content;
   let meta: { title?: string; description?: string; tags?: string[] } = {};
   try {
