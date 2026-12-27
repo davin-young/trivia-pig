@@ -44,6 +44,8 @@ model User {
   oidcSub      String?  @unique
   isAdmin      Boolean  @default(false)
   gameDefaults Json?
+  /// In the address of the public season standings; null while they are not shared.
+  seasonToken  String?  @unique
   createdAt    DateTime @default(now())
 
   sessions    Session[]
@@ -123,6 +125,9 @@ model Session {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
+  /// Started from a link sent to the account's email address. While fresh, it stands in for the
+  /// current password when somebody who forgot theirs sets a new one.
+  viaEmail  Boolean  @default(false)
   createdAt DateTime @default(now())
 
   @@index([userId])

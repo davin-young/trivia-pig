@@ -28,8 +28,9 @@ export function cookieOptions(maxAgeSeconds: number) {
   };
 }
 
-export async function startSession(res: NextResponse, userId: string) {
-  const { token } = await createSession(userId);
+/** `viaEmail`: the person came in through a link sent to their address. */
+export async function startSession(res: NextResponse, userId: string, viaEmail = false) {
+  const { token } = await createSession(userId, viaEmail);
   res.cookies.set(SESSION_COOKIE, token, cookieOptions(SESSION_DAYS * 86400));
   return res;
 }
