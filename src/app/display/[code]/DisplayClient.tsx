@@ -7,7 +7,7 @@ import { useClueFont } from "@/client/warmFont";
 import { useWakeLock } from "@/client/useWakeLock";
 import type { GameView } from "@/engine/views";
 import type { FxEvent, MiniView, PresenceView } from "@/shared/protocol";
-import { AwayBanner, PresenceContext, StreakCallout, VoteBanner, useReadAloud } from "./extras";
+import { AwayBanner, PresenceContext, StreakCallout, VoteBanner, WatchingContext, useReadAloud } from "./extras";
 import { ConnBanner, useBoardTheme } from "@/components/game";
 import { CodeEntry } from "@/components/CodeEntry";
 import { Lobby } from "./Lobby";
@@ -195,12 +195,27 @@ export default function DisplayClient({ code: opened, mode = "display", obs = fa
   const game = view.gameId ?? view.code;
   const announceAt = view.screen !== "none" || view.phase === "lobby" || view.phase === "finished" ? "top" : view.onBreak ? "footer" : "podiums";
   return (
-    <Shell hideCursor={obs || idle}>
+    <Shell hideCursor={obs || idle} watching={watching}>
+      <WatchingContext.Provider value={watching}>
       <PresenceContext.Provider value={presence}>
       <ReadAloud view={view} enabled={soundOn && !watching} />
       <ConnBanner status={status} error={error} />
+      {watching && (
+        <WatchBar
+          code={code}
+          canJoin={view.settings.audience}
+          soundOn={soundOn}
+          onSound={async () => {
+            if (soundOn) await sound().suspend();
+            else await sound().unlock();
+            setSoundOn(!soundOn);
+          }}
+        />
+      )}
       {/* A new game starts with a fresh stage, whatever the last one was in the middle of. */}
-      <Stage key={game} view={view} now={now} presence={presence} mini={mini} />
+      <div className="min-h-0 flex-1">
+        <Stage key={game} view={view} now={now} presence={presence} mini={mini} />
+      </div>
       {view.vote && (view.phase === "clue" || view.phase === "final") && <VoteBanner key={view.vote.endsAt} view={view} now={now} />}
       {view.phase !== "lobby" && view.phase !== "finished" && <AwayBanner view={view} />}
       {view.phase !== "lobby" && <StreakCallout key={`streaks:${game}`} view={view} />}
@@ -217,7 +232,7 @@ export default function DisplayClient({ code: opened, mode = "display", obs = fa
         <div key={judgeFlash.key} className={`anim-judge pointer-events-none fixed inset-0 z-20 ${judgeFlash.good ? "judge-good" : "judge-bad"}`} aria-hidden />
       )}
       {caption && (
-        <div key={caption.key} className="anim-pop pointer-events-none fixed bottom-[3vmin] left-1/2 z-30 -translate-x-1/2 rounded-[1vmin] bg-black/85 px-[2.4vmin] py-[1vmin] text-[2.8vmin] font-semibold text-white" role="status" aria-live="polite">
+        <div key={caption.key} className="anim-pop pointer-events-none fixed bottom-[3vmin] left-1/2 z-30 -translate-x-1/2 rounded-[1vmin] bg-black/85 px-[2.4vmin] py-[1vmin] text-[2.8vmin] watch:text-[max(12px,2.8vmin)] font-semibold text-white" role="status" aria-live="polite">
           {caption.text}
         </div>
       )}
@@ -245,20 +260,9 @@ export default function DisplayClient({ code: opened, mode = "display", obs = fa
           🔇 This screen cannot play sound. The host&apos;s device plays it instead. Click to try again.
         </button>
       )}
-      {watching && (
-        <WatchBar
-          code={code}
-          canJoin={view.settings.audience}
-          soundOn={soundOn}
-          onSound={async () => {
-            if (soundOn) await sound().suspend();
-            else await sound().unlock();
-            setSoundOn(!soundOn);
-          }}
-        />
-      )}
       {!obs && <FullscreenButton idle={idle} />}
       </PresenceContext.Provider>
+      </WatchingContext.Provider>
     </Shell>
   );
 }
@@ -291,8 +295,8 @@ function ReadAloud({ view, enabled }: { view: GameView; enabled: boolean }) {
   return null;
 }
 
-function Shell({ children, hideCursor }: { children: React.ReactNode; hideCursor?: boolean }) {
-  return <main className={`relative h-dvh w-screen select-none overflow-hidden bg-[var(--board-edge)] text-white ${hideCursor ? "cursor-none" : ""}`}>{children}</main>;
+function Shell({ children, hideCursor, watching }: { children: React.ReactNode; hideCursor?: boolean; watching?: boolean }) {
+  return <main data-watching={watching || undefined} className={`relative flex h-dvh flex-col w-screen select-none overflow-hidden bg-[var(--board-edge)] text-white ${hideCursor ? "cursor-none" : ""}`}>{children}</main>;
 }
 
 /** No such game: say so, with a box to put the code right (a TV remote is no way to edit an address). */
@@ -314,16 +318,16 @@ function NoGame({ code, error, target, form }: { code: string; error: string | n
   );
 }
 
-/** Spectator controls: their own sound switch, and a way into the audience. */
+/** Spectator controls: their own sound switch, and a way into the audience. A row of its own, so it covers nothing. */
 function WatchBar({ code, canJoin, soundOn, onSound }: { code: string; canJoin: boolean; soundOn: boolean; onSound: () => void }) {
   return (
-    <div className="fixed left-1/2 top-[1vmin] z-50 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-lg bg-black/50 px-2 py-1.5 text-sm text-white/80 opacity-60 transition hover:opacity-100 focus-within:opacity-100">
+    <div className="relative z-50 flex shrink-0 items-center justify-center gap-2 whitespace-nowrap bg-black/60 px-2 py-1 text-sm text-white/80">
       <span>👀 Watching</span>
-      <button type="button" onClick={onSound} aria-pressed={soundOn} className="rounded bg-white/15 px-2 py-0.5 hover:bg-white/25">
+      <button type="button" onClick={onSound} aria-pressed={soundOn} className="rounded bg-white/15 px-3 py-1 hover:bg-white/25 pointer-coarse:min-h-11 pointer-coarse:inline-flex pointer-coarse:items-center">
         {soundOn ? "🔊 Sound on" : "🔇 Sound off"}
       </button>
       {canJoin && (
-        <a href={`/join?code=${code}&audience=1`} className="rounded bg-white/15 px-2 py-0.5 hover:bg-white/25">
+        <a href={`/join?code=${code}&audience=1`} className="rounded bg-white/15 px-3 py-1 hover:bg-white/25 pointer-coarse:min-h-11 pointer-coarse:inline-flex pointer-coarse:items-center">
           React and cheer
         </a>
       )}

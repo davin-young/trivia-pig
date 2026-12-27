@@ -10,7 +10,7 @@ import { Ink } from "@/components/Ink";
 import { MediaView, contestantName, contestants, formatDelta, formatScore, useAnimatedNumber, useDelta } from "@/components/game";
 import { FitBox, clueSize, SubmittedRow } from "./Clue";
 import { PodiumRow } from "./Podiums";
-import { TimerRow } from "./extras";
+import { TimerRow, useWatchPortrait } from "./extras";
 
 export function FinalScreen({ view, now, presence }: { view: GameView; now: () => number; presence: PresenceView | null }) {
   const f = view.final!;
@@ -27,15 +27,15 @@ export function FinalScreen({ view, now, presence }: { view: GameView; now: () =
         {f.stage === "category" && (
           <div className="anim-clue">
             <div className="cat-text text-[9vmin]">{f.category}</div>
-            <div className="mt-[3vmin] text-[3vmin] text-white/75">Enter your wager on your phone</div>
+            <div className="mt-[3vmin] text-[3vmin] watch:text-[max(12px,3vmin)] text-white/75">Enter your wager on your phone</div>
             <SubmittedRow view={view} flags={f.hasWager} label="wagered" />
           </div>
         )}
         {(f.stage === "clue" || f.stage === "writing") && (
           <>
             <div className="cat-text text-[3.5vmin] text-white/70">{f.category}</div>
-            {f.media && <MediaView media={f.media} autoPlay className="max-h-[30vh] rounded-[1vmin]" />}
-            <div className="clue-text anim-clue max-w-[90vw]" style={{ fontSize: `${clueSize(f.text ?? "", !!f.media)}vmin` }}>{f.text}</div>
+            {f.media && <MediaView media={f.media} autoPlay className="max-h-[30vh] rounded-[1vmin] watch:max-lg:landscape:max-h-[22vh]" />}
+            <div className="clue-text anim-clue max-w-[90vw]" style={{ fontSize: clueSize(f.text ?? "", !!f.media) }}>{f.text}</div>
             {f.stage === "writing" && view.timer && <TimerRow timer={view.timer} now={now} className="w-[70%]" />}
             <SubmittedRow view={view} flags={f.hasAnswer} label="answered" />
           </>
@@ -77,7 +77,7 @@ export function FinalScreen({ view, now, presence }: { view: GameView; now: () =
           </div>
         )}
         {(f.answer || f.answerMedia) && (f.stage === "done" || f.stage === "reveal" || f.stage === "closed") && (
-          <div className="anim-pop flex max-w-[92vw] items-center gap-[2.5vmin] rounded-[1vmin] bg-black/35 px-[3vmin] py-[1vmin] text-[3.4vmin]">
+          <div className="anim-pop flex max-w-[92vw] items-center gap-[2.5vmin] rounded-[1vmin] bg-black/35 px-[3vmin] py-[1vmin] text-[3.4vmin] watch:text-[max(13px,3.4vmin)]">
             {/* Smaller while the answers are gone through: those are what the room is looking at. */}
             {f.answerMedia && <MediaView media={f.answerMedia} autoPlay className={`shrink-0 rounded-[1vmin] ${f.stage === "closed" ? "max-h-[40vh] max-w-[50vw]" : "max-h-[17vh] max-w-[30vw]"}`} />}
             <div>
@@ -99,9 +99,10 @@ function FinalWall({ view }: { view: GameView }) {
   const all = contestants(view);
   const shown = f.order.filter((id) => f.revealed[id]?.answer);
   const n = shown.length;
+  const tall = useWatchPortrait();
   // More to a row and smaller cards as the room grows; whatever is left over is taken up by the fit box.
-  const cols = n <= 3 ? Math.max(1, n) : n <= 8 ? 4 : n <= 10 ? 5 : n <= 18 ? 6 : n <= 28 ? 7 : 8;
-  const widest = n <= 2 ? 50 : n <= 3 ? 44 : 34;
+  const cols = tall ? Math.min(2, n) : n <= 3 ? Math.max(1, n) : n <= 8 ? 4 : n <= 10 ? 5 : n <= 18 ? 6 : n <= 28 ? 7 : 8;
+  const widest = n <= 2 ? 50 : n <= 3 || tall ? 44 : 34;
   const gap = 1.5;
   const width = `min(${widest}vmin, calc((92vw - ${(cols - 1) * gap}vmin) / ${cols}))`;
   return (
@@ -124,7 +125,7 @@ function FinalWall({ view }: { view: GameView }) {
                 <div className={`anim-pop absolute -right-[1vmin] -top-[1vmin] grid h-[18cqw] max-h-[5vmin] w-[18cqw] max-w-[5vmin] place-items-center rounded-full text-[min(3vmin,11cqw)] font-black shadow-xl ${r.judged ? "bg-green-500" : "bg-red-500"}`}>{r.judged ? "✓" : "✗"}</div>
               )}
             </div>
-            <div className="mt-[0.4vmin] flex items-baseline gap-[0.8vmin] px-[0.4vmin] text-[min(2.1vmin,9cqw)]">
+            <div className="mt-[0.4vmin] flex items-baseline gap-[0.8vmin] px-[0.4vmin] text-[min(2.1vmin,9cqw)] watch:text-[max(12px,min(2.1vmin,9cqw))]">
               <span className="min-w-0 flex-1 truncate font-semibold" style={{ color: c?.color }}>{c?.name ?? contestantName(view, id)}</span>
               {r.wager ? (
                 <span key="shown" className={`money anim-pop shrink-0 ${r.judged ? "!text-green-400" : "!text-red-400"}`}>{formatDelta(r.judged ? wager : -wager)}</span>
@@ -193,7 +194,7 @@ function FinalStandings({ view, highlight }: { view: GameView; highlight: string
         const score = view.scores[id] ?? 0;
         const color = contestants(view).find((c) => c.id === id)?.color ?? "var(--gold)";
         return (
-          <div key={id} className={`flex items-center gap-[1.2vmin] text-[2.8vmin] leading-tight ${id === highlight ? "font-bold" : "opacity-80"}`}>
+          <div key={id} className={`flex items-center gap-[1.2vmin] text-[2.8vmin] watch:text-[max(12px,2.8vmin)] leading-tight ${id === highlight ? "font-bold" : "opacity-80"}`}>
             <span className="w-[4.5vmin] shrink-0 text-right text-white/60 tabular-nums">{place}</span>
             <span className="w-[32vmin] shrink-0 truncate text-left">{contestantName(view, id)}</span>
             <div className="h-[2.4vmin] flex-1 overflow-hidden rounded-full bg-black/35">

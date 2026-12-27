@@ -2,9 +2,10 @@
 
 // The board of categories and clue values, filled in cell by cell at the start of a round.
 
-import { Fragment, useEffect, useMemo } from "react";
+import { Fragment, useContext, useEffect, useMemo } from "react";
 import type { GameView } from "@/engine/views";
 import { contestants, formatScore, longestWord } from "@/components/game";
+import { WatchingContext } from "./extras";
 
 /**
  * How big a category title is set: smaller for a long one, and never so big that its longest
@@ -28,6 +29,7 @@ export function BoardGrid({ view }: { view: GameView }) {
   useEffect(() => {
     boardsFilled.add(round);
   }, [round]);
+  const watching = useContext(WatchingContext);
   if (!board) return null;
   const picker = contestants(view).find((c) => c.id === view.controlId);
   const cols = board.categories.length;
@@ -35,8 +37,8 @@ export function BoardGrid({ view }: { view: GameView }) {
   return (
     <div className="flex h-full flex-col p-[1vmin]">
       {/* Whose pick it is, in words that can be read from the back of the room. */}
-      <div className="grid h-[5.4vmin] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-[2vmin] px-[1vmin] pb-[0.8vmin]">
-        <div className={`truncate text-[2.4vmin] text-white/70 uppercase tracking-widest ${picker ? "" : "col-span-3 text-center"}`}>{view.rounds[view.roundIndex]?.name}</div>
+      <div className="grid h-[5.4vmin] watch:h-[max(24px,5.4vmin)] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-[2vmin] px-[1vmin] pb-[0.8vmin]">
+        <div className={`truncate text-[2.4vmin] watch:text-[max(11px,2.4vmin)] text-white/70 uppercase tracking-widest ${picker ? "" : "col-span-3 text-center"}`}>{view.rounds[view.roundIndex]?.name}</div>
         {picker && (
           <div key={picker.id} className="anim-pop cat-text max-w-[64vw] truncate text-[4vmin] leading-tight text-gold">
             👉 {picker.name} picks
@@ -50,7 +52,7 @@ export function BoardGrid({ view }: { view: GameView }) {
       >
         {board.categories.map((cat, ci) => (
           <div key={cat.id} className={`board-cell @container grid place-items-center overflow-hidden px-[0.8vmin] text-center ${fill ? "anim-fill" : ""}`} style={fill ? { animationDelay: `${ci * 60}ms` } : undefined}>
-            <span className="cat-text" style={{ fontSize: titleSize(cat.name, cols) }}>{cat.name}</span>
+            <span className="cat-text max-w-full watch:hyphens-auto watch:[overflow-wrap:anywhere]" style={{ fontSize: watching ? `max(10px, ${titleSize(cat.name, cols)})` : titleSize(cat.name, cols) }}>{cat.name}</span>
           </div>
         ))}
         {Array.from({ length: rows }).flatMap((_, ri) =>

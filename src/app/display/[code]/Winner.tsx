@@ -45,7 +45,7 @@ export function WinnerScreen({ view }: { view: GameView }) {
         {winners.map((w) => (
           <div key={w.id} className="anim-pop flex flex-col items-center">
             <div className="aspect-[5/2] w-[42vmin] rounded-[1.5vmin] bg-[var(--board-deep)] p-[1vmin] text-[6vmin] shadow-2xl ring-[0.5vmin] ring-gold">
-              {view.settings.mode === "team" ? <div className="cat-text grid h-full place-items-center" style={{ color: w.color }}>{w.name}</div> : <Signature player={w.players[0]} className="h-full w-full" />}
+              {view.settings.mode === "team" ? <div className="cat-text grid h-full place-items-center text-center" style={{ color: w.color }}>{w.name}</div> : <Signature player={w.players[0]} className="h-full w-full" />}
             </div>
             <div className="money mt-[1vmin] text-[6.5vmin]">{formatScore(view.scores[w.id] ?? 0)}</div>
           </div>
@@ -54,21 +54,21 @@ export function WinnerScreen({ view }: { view: GameView }) {
       {!!view.awards?.length && (
         <div className="flex max-w-[96vw] flex-wrap justify-center gap-[1.6vmin]">
           {view.awards.map((a, i) => (
-            <div key={a.id} className="anim-pop flex w-[30vmin] flex-col items-center rounded-[1.4vmin] bg-black/30 px-[1.5vmin] py-[1.4vmin] text-center ring-1 ring-white/15" style={{ animationDelay: `${1.2 + i * 0.5}s` }}>
+            <div key={a.id} className="anim-pop flex w-[30vmin] watch:min-w-[150px] flex-col items-center rounded-[1.4vmin] bg-black/30 px-[1.5vmin] py-[1.4vmin] text-center ring-1 ring-white/15" style={{ animationDelay: `${1.2 + i * 0.5}s` }}>
               <div className="text-[5vmin] leading-none">{a.emoji}</div>
-              <div className="cat-text mt-[0.6vmin] text-[2.2vmin] text-gold">{a.title}</div>
-              <div className="text-[2.6vmin] font-bold">{a.name}</div>
-              <div className="text-[1.6vmin] text-white/65">{a.detail}</div>
+              <div className="cat-text mt-[0.6vmin] text-[2.2vmin] watch:text-[max(13px,2.2vmin)] text-gold">{a.title}</div>
+              <div className="text-[2.6vmin] watch:text-[max(14px,2.6vmin)] font-bold">{a.name}</div>
+              <div className="text-[1.6vmin] watch:text-[max(12px,1.6vmin)] text-white/65">{a.detail}</div>
             </div>
           ))}
         </div>
       )}
       <div className="flex max-w-[96vw] flex-wrap items-stretch justify-center gap-[1.4vmin]">
         {rest.slice(0, GALLERY_MAX).map((c, i) => (
-          <div key={c.id} className="anim-pop flex w-[20vmin] flex-col rounded-[1.2vmin] bg-[var(--board-deep)] p-[0.7vmin] ring-1 ring-white/15" style={{ animationDelay: `${0.4 + i * 0.12}s` }}>
-            <div className="relative aspect-[5/2] w-full rounded-[0.8vmin] bg-black/25 text-[2.2vmin]">
+          <div key={c.id} className="anim-pop flex w-[20vmin] flex-col watch:max-sm:w-full watch:max-sm:flex-row watch:max-sm:items-center watch:max-sm:gap-3 watch:sm:min-w-[130px] rounded-[1.2vmin] bg-[var(--board-deep)] p-[0.7vmin] ring-1 ring-white/15" style={{ animationDelay: `${0.4 + i * 0.12}s` }}>
+            <div className="relative aspect-[5/2] w-full rounded-[0.8vmin] bg-black/25 text-[2.2vmin] watch:text-[max(12px,2.2vmin)] watch:max-sm:w-24 watch:max-sm:shrink-0">
               {view.settings.mode === "team" || !c.players[0] ? (
-                <div className="cat-text grid h-full place-items-center" style={{ color: c.color }}>{c.name}</div>
+                <div className="cat-text grid h-full place-items-center text-center" style={{ color: c.color }}>{c.name}</div>
               ) : (
                 <Signature player={c.players[0]} className="h-full w-full" />
               )}
@@ -78,7 +78,7 @@ export function WinnerScreen({ view }: { view: GameView }) {
                 </div>
               )}
             </div>
-            <div className="mt-[0.5vmin] flex items-baseline gap-[0.8vmin] text-[1.8vmin]">
+            <div className="mt-[0.5vmin] flex items-baseline gap-[0.8vmin] text-[1.8vmin] watch:text-[max(12px,1.8vmin)] watch:max-sm:mt-0 watch:max-sm:min-w-0 watch:max-sm:flex-1 watch:max-sm:gap-2 watch:max-sm:text-sm">
               <span className="text-white/50">#{i + winners.length + 1}</span>
               <span className="min-w-0 flex-1 truncate font-semibold">{c.name}</span>
               <span>{(view.awards ?? []).filter((a) => a.winnerId === c.id || c.players.some((p) => p.id === a.winnerId)).map((a) => a.emoji).join("")}</span>
@@ -91,7 +91,7 @@ export function WinnerScreen({ view }: { view: GameView }) {
         {origin && view.gameId && !view.settings.hideCode && (
           <div className="flex items-center gap-[1.2vmin] rounded-[1.2vmin] bg-black/55 p-[1vmin] pr-[1.6vmin]">
             <Qr value={`${origin}/r/${view.gameId}`} className="w-[11vmin] rounded-[0.6vmin] bg-white p-[0.4vmin] [&>svg]:h-auto [&>svg]:w-full" />
-            <div className="text-[1.8vmin] leading-snug text-white/80">
+            <div className="text-[1.8vmin] watch:text-[max(12px,1.8vmin)] leading-snug text-white/80">
               Scan to keep
               <br />
               the results

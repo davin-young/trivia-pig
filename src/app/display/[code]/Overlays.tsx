@@ -3,23 +3,25 @@
 // Things drawn over (or instead of) the game: scores, announcements, the join QR,
 // the paused and be-right-back screens, and the sound and fullscreen buttons.
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { sound } from "@/client/sound";
 import type { GameView } from "@/engine/views";
 import { Signature, contestants, formatScore, useOrigin } from "@/components/game";
 import { Qr } from "@/components/Qr";
-import { BreakCountdown } from "./extras";
+import { BreakCountdown, WatchingContext, useWatchPortrait } from "./extras";
 
 export function ScoresOverlay({ view }: { view: GameView }) {
   const ranked = [...contestants(view)].sort((a, b) => (view.scores[b.id] ?? 0) - (view.scores[a.id] ?? 0));
   const n = ranked.length;
+  const watching = useContext(WatchingContext);
   // Everyone has to be on the screen: more columns and lower rows as the room grows.
-  const cols = n <= 6 ? 1 : n <= 14 ? 2 : n <= 27 ? 3 : 4;
+  const tall = useWatchPortrait();
+  const cols = tall ? (n <= 14 ? 1 : 2) : n <= 6 ? 1 : n <= 14 ? 2 : n <= 27 ? 3 : 4;
   const rows = Math.max(1, Math.ceil(n / cols));
   // One row's height: the screen less the title and margins, shared out. Everything in a row is sized from it.
-  const rowH = `min(11.4vmin, calc((100vh - 24vmin) / ${rows} - 1.4vmin))`;
+  const rowH = `min(11.4vmin, calc((100dvh - 24vmin${watching ? " - 2.5rem" : ""}) / ${rows} - 1.4vmin))`;
   return (
-    <div className="fixed inset-0 z-30 flex flex-col items-center justify-center overflow-hidden bg-[var(--board-edge)]/95 p-[4vmin]">
+    <div className="fixed inset-0 z-30 flex flex-col items-center justify-center overflow-hidden bg-[var(--board-edge)]/95 p-[4vmin] watch:pt-12">
       <div className="cat-text mb-[3vmin] shrink-0 text-[6vmin] leading-none text-gold">Scoreboard</div>
       <div
         className={`grid grid-flow-col gap-x-[2.5vmin] gap-y-[1.4vmin] ${cols === 1 ? "w-[min(90vw,140vh)]" : "w-[min(95vw,178vh)]"}`}
@@ -47,7 +49,7 @@ export function ScoresOverlay({ view }: { view: GameView }) {
  * Where an announcement goes: over the row of podiums (it then covers neither the category titles
  * nor a clue), over the bottom line of the break screen (its countdown is at the top), or the top.
  */
-const ANNOUNCE_AT = { podiums: "bottom-[1vh] min-h-[17vh] py-[1.5vmin]", footer: "bottom-[1vh] py-[1.5vmin]", top: "top-[5vh] py-[3vmin]" };
+const ANNOUNCE_AT = { podiums: "bottom-[1vh] min-h-[17vh] py-[1.5vmin]", footer: "bottom-[1vh] py-[1.5vmin]", top: "top-[5vh] py-[3vmin] watch:top-12" };
 
 export function Announcement({ text, at }: { text: string; at: keyof typeof ANNOUNCE_AT }) {
   return (
@@ -93,7 +95,7 @@ export function BrbScreen({ view, now }: { view: GameView; now: () => number }) 
     <div className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-[2vmin] bg-gradient-to-b from-[var(--board)] to-[var(--board-edge)]">
       <div className="cat-text text-[11vmin] text-gold">Be right back</div>
       <BreakCountdown view={view} now={now} className="text-[9vmin]" />
-      <div className="text-[3vmin] text-white/70">{view.title}</div>
+      <div className="text-[3vmin] watch:text-[max(14px,3vmin)] text-white/70">{view.title}</div>
     </div>
   );
 }

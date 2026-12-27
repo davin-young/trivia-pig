@@ -61,13 +61,31 @@ function BackIn({ endsAt, now, className }: { endsAt: number; now: () => number;
   );
 }
 
+/** This is somebody's own phone or laptop (the /watch link), not the room's big screen. */
+export const WatchingContext = createContext(false);
+
+/** A watcher's phone held upright: tall and narrow, so lists go down the page and not across it. */
+export function useWatchPortrait(): boolean {
+  const watching = useContext(WatchingContext);
+  const [portrait, setPortrait] = useState(false);
+  useEffect(() => {
+    if (!watching) return;
+    const q = window.matchMedia("(orientation: portrait) and (max-width: 700px)");
+    const read = () => setPortrait(q.matches);
+    read();
+    q.addEventListener("change", read);
+    return () => q.removeEventListener("change", read);
+  }, [watching]);
+  return portrait;
+}
+
 /** "📶 reconnecting…" on a podium whose phone dropped (solo games; a team has other phones). */
 export function AwayBadge({ playerId }: { playerId: string }) {
   const presence = useContext(PresenceContext);
   const status = presence?.players[playerId];
   if (!status || status === "online") return null;
   return (
-    <span className="absolute inset-x-0 bottom-0 bg-black/70 text-center text-[1.6vmin] font-semibold text-orange-300" role="status">
+    <span className="absolute inset-x-0 bottom-0 bg-black/70 truncate text-center text-[1.6vmin] watch:text-[max(10px,1.6vmin)] font-semibold text-orange-300" role="status">
       📶 {status === "reconnecting" ? "reconnecting…" : "phone away"}
     </span>
   );
@@ -86,7 +104,7 @@ export function AwayBanner({ view }: { view: GameView }) {
   if (!away.length) return null;
   const names = away.map((id) => view.players.find((p) => p.id === id)?.name ?? "A player").join(" and ");
   return (
-    <div className="anim-pop pointer-events-none fixed left-1/2 top-[1.5vmin] z-30 -translate-x-1/2 rounded-full bg-orange-500/90 px-[2.4vmin] py-[0.8vmin] text-[2.4vmin] font-bold text-black shadow-xl" role="status">
+    <div className="anim-pop pointer-events-none fixed left-1/2 top-[1.5vmin] z-30 -translate-x-1/2 rounded-full bg-orange-500/90 px-[2.4vmin] py-[0.8vmin] text-[2.4vmin] watch:top-12 watch:text-[max(12px,2.4vmin)] font-bold text-black shadow-xl" role="status">
       📶 Waiting for {names}&apos;s phone to reconnect…
     </div>
   );
@@ -98,10 +116,10 @@ export function VoteBanner({ view, now }: { view: GameView; now: () => number })
   const [started] = useState(() => now());
   const who = v.playerId ? (view.players.find((p) => p.id === v.playerId)?.name ?? contestantName(view, v.contestantId)) : contestantName(view, v.contestantId);
   return (
-    <div className="anim-pop pointer-events-none fixed inset-x-[20vw] top-[8vmin] z-30 flex flex-col items-center gap-[0.8vmin] rounded-[1.5vmin] bg-black/80 px-[3vmin] py-[1.4vmin] text-center shadow-2xl" role="status" aria-live="polite">
-      <div className="text-[2.2vmin] uppercase tracking-wide text-white/60">🗳️ Vote on your phones</div>
+    <div className="anim-pop pointer-events-none fixed inset-x-[20vw] top-[8vmin] watch:max-sm:inset-x-4 watch:max-sm:top-12 z-30 flex flex-col items-center gap-[0.8vmin] rounded-[1.5vmin] bg-black/80 px-[3vmin] py-[1.4vmin] text-center shadow-2xl" role="status" aria-live="polite">
+      <div className="text-[2.2vmin] watch:text-[max(12px,2.2vmin)] uppercase tracking-wide text-white/60">🗳️ Vote on your phones</div>
       <div className="cat-text text-[3.6vmin] text-gold">Was {who} right?</div>
-      <div className="text-[2.2vmin] text-white/80">{v.votes} of {v.voters} voted</div>
+      <div className="text-[2.2vmin] watch:text-[max(12px,2.2vmin)] text-white/80">{v.votes} of {v.voters} voted</div>
       <TimerBar startedAt={started} endsAt={v.endsAt} now={now} className="h-[0.8vmin] w-full" />
     </div>
   );

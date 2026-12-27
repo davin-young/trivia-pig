@@ -3,14 +3,14 @@
 // One clue on the big screen: its text sized to fit, the buzz lights and times,
 // and the all-play panel. Final and the winner screen borrow the sizing helpers.
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { useTick } from "@/client/useGame";
 import { readingTimeMs } from "@/engine/reading";
 import { buzzTimes } from "@/client/buzzTimes";
 import type { GameView } from "@/engine/views";
 import { Ink } from "@/components/Ink";
 import { MediaView, contestantName, contestants, formatDelta, playerName } from "@/components/game";
-import { TimerRow } from "./extras";
+import { TimerRow, WatchingContext } from "./extras";
 
 export function ClueScreen({ view, now }: { view: GameView; now: () => number }) {
   const c = view.clue!;
@@ -24,7 +24,7 @@ export function ClueScreen({ view, now }: { view: GameView; now: () => number })
   return (
     <div key={c.id} className="board-cell anim-clue relative flex h-full flex-col items-center gap-[1.5vmin] px-[5vmin] py-[2vmin] text-center">
       {!c.dailyDouble && !c.allPlay && <BuzzLights clue={c} now={now} />}
-      <div className="cat-text w-full shrink-0 truncate text-left text-[3vmin] text-white/75">
+      <div className="cat-text w-full shrink-0 truncate text-left text-[3vmin] watch:text-[max(13px,3vmin)] text-white/75">
         {c.practice ? "Practice buzz · no points" : <>{c.category} · <span className="text-gold">${c.dailyDouble?.wager ?? c.value}</span></>}
       </div>
       {ddPending ? (
@@ -37,8 +37,8 @@ export function ClueScreen({ view, now }: { view: GameView; now: () => number })
       ) : (
         <FitBox>
           {c.dailyDouble && !revealed && <div className="cat-text text-[3.4vmin] text-gold">Daily Double · {contestantName(view, c.dailyDouble.contestantId)} wagered ${c.dailyDouble.wager}</div>}
-          {picture && <MediaView key={picture.url} media={picture} autoPlay className="max-h-[42vh] max-w-[85vw] rounded-[1vmin]" />}
-          <div className="clue-text max-w-[90vw]" style={{ fontSize: `${clueSize(c.text ?? "", !!picture) * (c.allPlay?.stage === "judging" ? 0.6 : 1)}vmin` }}>{c.text}</div>
+          {picture && <MediaView key={picture.url} media={picture} autoPlay className="max-h-[42vh] max-w-[85vw] rounded-[1vmin] watch:max-lg:landscape:max-h-[26vh]" />}
+          <div className="clue-text max-w-[90vw]" style={{ fontSize: clueSize(c.text ?? "", !!picture, c.allPlay?.stage === "judging" ? 0.6 : 1) }}>{c.text}</div>
           {c.allPlay && <AllPlayPanel view={view} />}
           {revealed && (
             <div className="anim-pop rounded-[1.5vmin] bg-black/35 px-[4vmin] py-[2vmin]">
@@ -48,12 +48,12 @@ export function ClueScreen({ view, now }: { view: GameView; now: () => number })
                   {c.result.correct ? "✓" : "✗"} {contestantName(view, c.result.contestantId)} {formatDelta(c.result.correct ? c.result.points : -c.result.points)}
                 </div>
               )}
-              {c.nobody && <div className="mt-[1vmin] text-[2.8vmin] text-white/75">Nobody got it</div>}
+              {c.nobody && <div className="mt-[1vmin] text-[2.8vmin] watch:text-[max(12px,2.8vmin)] text-white/75">Nobody got it</div>}
             </div>
           )}
         </FitBox>
       )}
-      <div className={`flex w-full shrink-0 flex-col items-center justify-end gap-[1.2vmin] ${race ? "h-[22vmin]" : ""}`}>
+      <div className={`flex w-full shrink-0 flex-col items-center justify-end gap-[1.2vmin] ${race ? "h-[22vmin] watch:max-sm:h-34" : ""}`}>
         {c.stage === "open" && !c.allPlay && (c.steal ? (
           <div key="steal" className="anim-open rounded-full bg-orange-500 px-[3vmin] py-[0.8vmin] text-[3.8vmin] font-black text-black">STEAL! Anyone else can buzz</div>
         ) : (
@@ -95,7 +95,7 @@ function BuzzTimes({ view }: { view: GameView }) {
   const ranked = buzzTimes(c);
   return (
     // One row: on a squarer screen it is the long names that are cut short.
-    <div className="flex max-w-full justify-center gap-[1vmin] text-[2.6vmin] whitespace-nowrap" aria-label="Buzz times">
+    <div className="flex max-w-full justify-center gap-[1vmin] text-[2.6vmin] watch:max-sm:flex-wrap watch:text-[max(12px,2.6vmin)] whitespace-nowrap" aria-label="Buzz times">
       {ranked.slice(0, TIMES_SHOWN).map((b, i) => (
         <span
           key={b.playerId}
@@ -120,7 +120,17 @@ function BuzzTimes({ view }: { view: GameView }) {
 /** The smallest FitBox draws its content. */
 const MIN_FIT = 0.25;
 
+/**
+ * The same on somebody's own device (the watch link): never so small that the lesser text, 2.8 vmin,
+ * comes under 12 px. On a phone that is hardly smaller at all, and what does not fit can be scrolled to.
+ */
+function minFitWatching(): number {
+  const vmin = Math.min(window.innerWidth, window.innerHeight) / 100;
+  return Math.min(0.85, Math.max(MIN_FIT, 12 / (2.8 * vmin)));
+}
+
 export function FitBox({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  const watching = useContext(WatchingContext);
   const outer = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState({ scale: 1, height: 0, over: false });
@@ -131,7 +141,7 @@ export function FitBox({ children, className = "" }: { children: React.ReactNode
     const measure = () => {
       const height = i.offsetHeight;
       const room = o.clientHeight;
-      const scale = height > room && height > 0 ? Math.max(MIN_FIT, room / height) : 1;
+      const scale = height > room && height > 0 ? Math.max(watching ? minFitWatching() : MIN_FIT, room / height) : 1;
       const over = height * scale > room + 1;
       setFit((f) => (Math.abs(f.scale - scale) < 0.005 && f.height === height && f.over === over ? f : { scale, height, over }));
     };
@@ -140,9 +150,9 @@ export function FitBox({ children, className = "" }: { children: React.ReactNode
     ro.observe(o);
     ro.observe(i);
     return () => ro.disconnect();
-  }, []);
+  }, [watching]);
   return (
-    <div ref={outer} className={`flex min-h-0 w-full flex-1 flex-col items-center overflow-hidden ${fit.over ? "justify-start" : "justify-center"} ${className}`}>
+    <div ref={outer} className={`flex min-h-0 w-full flex-1 flex-col items-center overflow-hidden watch:overflow-y-auto ${fit.over ? "justify-start" : "justify-center"} ${className}`}>
       <div
         ref={inner}
         className="flex w-full shrink-0 flex-col items-center gap-[2.5vmin]"
@@ -216,7 +226,7 @@ function AllPlayPanel({ view }: { view: GameView }) {
         const judged = ap.judged[x.id];
         const shown = !!ap.answers[x.id] || ap.typed[x.id] !== undefined;
         return (
-          <div key={x.id} className="relative flex flex-col items-center" style={{ width: `${w}vmin` }}>
+          <div key={x.id} className="relative flex flex-col items-center watch:min-w-[84px]" style={{ width: `${w}vmin` }}>
             <div
               className={`relative aspect-[16/9] w-full rounded-[1vmin] bg-[var(--board-deep)] p-[0.6vmin] shadow-xl ring-[0.4vmin] ${
                 judged === true ? "ring-green-400" : judged === false ? "ring-red-500/80" : "ring-white/15"
@@ -235,7 +245,7 @@ function AllPlayPanel({ view }: { view: GameView }) {
                   )}
                 </>
               ) : (
-                <div className="clue-text grid h-full place-items-center px-[0.5vmin] text-[2.2vmin] leading-tight">{ap.typed[x.id] || "(blank)"}</div>
+                <div className="clue-text grid h-full place-items-center px-[0.5vmin] text-[2.2vmin] watch:text-[max(11px,2.2vmin)] leading-tight">{ap.typed[x.id] || "(blank)"}</div>
               )}
             </div>
             {judged !== undefined && (
@@ -243,7 +253,7 @@ function AllPlayPanel({ view }: { view: GameView }) {
                 {judged ? "✓" : "✗"}
               </div>
             )}
-            <div className="mt-[0.5vmin] max-w-full truncate text-[2vmin]" style={{ color: x.color }}>{x.name}{judged === true && <span className="money ml-[0.8vmin]">+{c.value}</span>}</div>
+            <div className="mt-[0.5vmin] max-w-full truncate text-[2vmin] watch:text-[max(12px,2vmin)]" style={{ color: x.color }}>{x.name}{judged === true && <span className="money ml-[0.8vmin]">+{c.value}</span>}</div>
           </div>
         );
       })}
@@ -251,10 +261,11 @@ function AllPlayPanel({ view }: { view: GameView }) {
   );
 }
 
-export function clueSize(text: string, hasMedia: boolean) {
+/** The size of a clue's text. Never too small to read on a phone (on a TV the 15px never counts). */
+export function clueSize(text: string, hasMedia: boolean, share = 1): string {
   const len = text.length;
   const base = len < 60 ? 7.5 : len < 120 ? 6 : len < 200 ? 5 : 4;
-  return hasMedia ? base * 0.7 : base;
+  return `max(15px, ${(base * (hasMedia ? 0.7 : 1) * share).toFixed(2)}vmin)`;
 }
 
 /** Up to this many contestants each get their own marker; in a bigger room only the missing are named. */
@@ -275,13 +286,13 @@ export function SubmittedRow({ view, flags, label }: { view: GameView; flags: Re
           <div className="text-[4vmin] font-bold"><span className="money">{ids.length - waiting.length}</span> of {ids.length} {label}</div>
         )}
         {waiting.length > 0 && waiting.length <= NAMED_MAX && (
-          <div className="mt-[0.8vmin] max-w-[88vw] text-[3vmin] text-white/85">Still waiting for: {waiting.map((id) => contestantName(view, id)).join(", ")}</div>
+          <div className="mt-[0.8vmin] max-w-[88vw] text-[3vmin] watch:text-[max(12px,3vmin)] text-white/85">Still waiting for: {waiting.map((id) => contestantName(view, id)).join(", ")}</div>
         )}
       </div>
     );
   }
   return (
-    <div className="mt-[1.6vmin] flex flex-wrap justify-center gap-[1.5vmin] text-[2.8vmin]">
+    <div className="mt-[1.6vmin] flex flex-wrap justify-center gap-[1.5vmin] text-[2.8vmin] watch:text-[max(12px,2.8vmin)]">
       {ids.map((id) => (
         <span key={id} className={`rounded-full px-[1.8vmin] py-[0.5vmin] ${flags[id] ? "bg-green-600" : "bg-white/15 text-white/80"}`}>
           {contestantName(view, id)} {flags[id] ? `✓ ${label}` : "…"}
