@@ -4,7 +4,7 @@ import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { BoardContent } from "@/shared/board";
 import { applyPaste, roundHasWork, boardHasWork, type PasteMode } from "@/shared/applyPaste";
-import { countBoard, parseBoardText, swapCluesAndAnswers, type ParsedBoard, type ParseOptions } from "@/shared/parseBoardText";
+import { countBoard, parseBoardText, namedAfter, swapCluesAndAnswers, type ParsedBoard, type ParseOptions } from "@/shared/parseBoardText";
 import { Modal } from "./dialogs";
 
 const FILE_TYPES = ".csv,.tsv,.txt,.md,.json,text/csv,text/plain,application/json";
@@ -270,7 +270,7 @@ export function PasteBoardBox({ title, onUse, useLabel = "Create board", placeho
   async function create() {
     if (!parsed) return;
     const doc: NewBoardDoc = {
-      title: (title?.trim() || parsed.title?.trim() || "Untitled board").slice(0, 120),
+      title: (title?.trim() || parsed.title?.trim() || namedAfter(parsed.content)).slice(0, 120),
       description: (parsed.description ?? "").slice(0, 1000),
       tags: (parsed.tags ?? []).slice(0, 20).map((t) => t.slice(0, 30)),
       content: parsed.content,

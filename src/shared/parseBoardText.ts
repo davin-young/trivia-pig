@@ -1207,6 +1207,13 @@ export function countBoard(content: BoardContent): BoardCount {
   };
 }
 
+/** A title for a board that came without one: its first categories ("Rivers, Bands and more"). */
+export function namedAfter(content: BoardContent): string {
+  const names = [...new Set(content.rounds.flatMap((r) => r.categories.map((c) => c.name.trim())))].filter((n) => n && !/^category \d+$/i.test(n));
+  if (!names.length) return "Untitled board";
+  return names.length < 3 ? names.join(" and ") : `${names[0]}, ${names[1]} and more`;
+}
+
 /** For a paste that has the two the other way round. */
 export function swapCluesAndAnswers(content: BoardContent): BoardContent {
   // An answer holds 1000 characters; a clue longer than that stays where it is.

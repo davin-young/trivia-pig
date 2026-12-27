@@ -57,7 +57,7 @@ export function ScreensMock({ joinHost, className = "" }: { joinHost: string; cl
                 <span className="h-1.5 w-1/2 rounded-full bg-gold/80" />
               </div>
               <div className="grid grid-cols-2 gap-1.5 text-center text-[10px] font-bold">
-                <span className="rounded-md bg-green-600 py-1.5 text-white">Correct</span>
+                <span className="rounded-md bg-green-700 py-1.5 text-white">Correct</span>
                 <span className="rounded-md bg-red-600 py-1.5 text-white">Wrong</span>
               </div>
             </div>

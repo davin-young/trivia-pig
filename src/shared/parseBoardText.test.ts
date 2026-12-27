@@ -1,7 +1,7 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { boardContentSchema, type BoardContent } from "./board";
-import { countBoard, parseBoardText, swapCluesAndAnswers, type ParseOptions } from "./parseBoardText";
+import { countBoard, parseBoardText, namedAfter, swapCluesAndAnswers, type ParseOptions } from "./parseBoardText";
 
 // ------------------------------------------------------------ one board, many layouts
 
@@ -427,5 +427,14 @@ describe("fuzz: parseBoardText loses nothing in silence", () => {
       }),
       { numRuns: 3000 },
     );
+  });
+});
+
+describe("namedAfter", () => {
+  const board = (...names: string[]) => ({ rounds: [{ name: "Jeopardy!", categories: names.map((name) => ({ name, clues: [] })) }], final: null }) as unknown as Parameters<typeof namedAfter>[0];
+  it("names a board after its first categories", () => {
+    expect(namedAfter(board("Rivers", "Bands", "Pigs"))).toBe("Rivers, Bands and more");
+    expect(namedAfter(board("Rivers", "Bands"))).toBe("Rivers and Bands");
+    expect(namedAfter(board("", "Category 2"))).toBe("Untitled board");
   });
 });

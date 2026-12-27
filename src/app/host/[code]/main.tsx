@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { MiniHostControl } from "@/components/minigames/MiniHostControl";
 import Link from "next/link";
 import type { BoardCellView, GameView } from "@/engine/views";
@@ -89,7 +89,7 @@ function Phase() {
 
 /** Keyboard shortcuts for hosts on a laptop. Ignored while typing in a field, and while a panel or a clue card is open. */
 function useShortcuts() {
-  const { view, act, undo, now } = useHost();
+  const { view, act, undo, now, role } = useHost();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
@@ -100,6 +100,7 @@ function useShortcuts() {
       if (k === " " && c && !c.dailyDouble) e.preventDefault(); // the page must not scroll, nor a focused button be pressed
       if (e.repeat) return; // a key held down is one press
       const canRule = c && (c.answering || c.dailyDouble?.wager != null);
+      if (k === " " && role === "SCOREKEEPER") return;
       if (k === " " && c && c.stage === "revealed") {
         // The next step after an answer is the board. All-play answers may still need ruling on.
         e.preventDefault();
@@ -111,6 +112,7 @@ function useShortcuts() {
         else if (c.stage === "open" && now() - (c.openedAt ?? 0) > 400) void act({ type: "buzzers/lock" });
       } else if (k === "c" && canRule) tooSoon() || void act({ type: "clue/judge", correct: true });
       else if (k === "x" && canRule) tooSoon() || void act({ type: "clue/judge", correct: false });
+      else if (role === "SCOREKEEPER") return; // from here on the keys run the game
       else if (k === "r" && c && c.stage !== "revealed") void act({ type: "clue/reveal" });
       else if (k === "n" && c && c.stage !== "revealed") void act({ type: "clue/nobody" });
       else if (k === "b" && c) void act({ type: "clue/close" });
@@ -120,7 +122,13 @@ function useShortcuts() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, act, undo, now]);
+  }, [view, act, undo, now, role]);
+}
+
+/** A button that runs the game. A scorekeeper only rules and counts, so for them it is not there: the server would turn it down. */
+function RunButton(props: ComponentProps<"button">) {
+  const { role } = useHost();
+  return role === "SCOREKEEPER" ? null : <button {...props} />;
 }
 
 // ------------------------------------------------------------------- lobby
@@ -139,15 +147,15 @@ function LobbyControl() {
         <div>
           <div className="text-sm text-white/60">Join code</div>
           <div className="money text-5xl tracking-[0.2em]">{view.code}</div>
-          <button className="mt-1 text-xs text-white/60 underline" onClick={() => act({ type: "settings/update", settings: { hideCode: !view.settings.hideCode } })}>
+          <RunButton className="mt-1 text-xs text-white/60 underline" onClick={() => act({ type: "settings/update", settings: { hideCode: !view.settings.hideCode } })}>
             {view.settings.hideCode ? "🤫 Hidden on the big screen — show it" : "Hide the code on the big screen (streaming)"}
-          </button>
+          </RunButton>
         </div>
         <div className="min-w-0 text-sm text-white/70">
           Players go to <b className="break-all text-white">{origin.replace(/^https?:\/\//, "")}/join</b> on their phones, or scan the QR on the display.
           <div className="mt-2">{origin && <CopyJoinLink url={`${origin}/join?code=${view.code}`} />}</div>
           <div className="mt-2">
-            <button className="text-gold underline" onClick={() => openPanel("devices")}>📱 Run the game from your phone</button>
+            <RunButton className="text-gold underline" onClick={() => openPanel("devices")}>📱 Run the game from your phone</RunButton>
             <span className="text-white/55"> — scan a code, no password</span>
           </div>
           <div className="mt-1">
@@ -163,21 +171,21 @@ function LobbyControl() {
             {players.length} player{players.length === 1 ? "" : "s"} in the lobby
             {view.crowd.count > 0 && <span className="font-normal text-white/60"> · {view.crowd.count} in the audience</span>}
           </h3>
-          <button
+          <RunButton
             className={`btn-ghost !py-1.5 text-sm ${view.lobbyLocked ? "!bg-red-600" : ""}`}
             onClick={() => act({ type: "lobby/lock", locked: !view.lobbyLocked })}
           >
             {view.lobbyLocked ? "🔒 Locked — unlock" : "🔓 Lock lobby"}
-          </button>
+          </RunButton>
         </div>
         {pending.length > 0 && (
           <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-yellow-400/50 bg-yellow-400/10 p-2 text-sm">
             <span className="min-w-0 flex-1">
               <b>{pending.length} drawing{pending.length === 1 ? "" : "s"} waiting for your OK</b> before {pending.length === 1 ? "it shows" : "they show"} on the big screen.
             </span>
-            <button className="btn-primary !py-1.5" onClick={() => act({ type: "player/approveAll", playerIds: pending.map((p) => p.id) })}>
+            <RunButton className="btn-primary !py-1.5" onClick={() => act({ type: "player/approveAll", playerIds: pending.map((p) => p.id) })}>
               Approve all
-            </button>
+            </RunButton>
           </div>
         )}
         <div className="grid max-h-[50dvh] grid-cols-2 gap-2 overflow-y-auto p-1 sm:grid-cols-3">
@@ -193,8 +201,8 @@ function LobbyControl() {
               </div>
               {p.signatureHidden && (p.signature || p.avatar) && (
                 <div className="mt-1 flex gap-1 text-xs">
-                  <button className="flex-1 rounded bg-green-600 px-2 py-1 font-semibold" onClick={() => act({ type: "player/hideSignature", playerId: p.id, hidden: false })}>Approve</button>
-                  <button className="flex-1 rounded bg-white/10 px-2 py-1" onClick={() => act({ type: "player/resetSignature", playerId: p.id })}>Erase</button>
+                  <RunButton className="flex-1 rounded bg-green-700 px-2 py-1 font-semibold" onClick={() => act({ type: "player/hideSignature", playerId: p.id, hidden: false })}>Approve</RunButton>
+                  <RunButton className="flex-1 rounded bg-white/10 px-2 py-1" onClick={() => act({ type: "player/resetSignature", playerId: p.id })}>Erase</RunButton>
                 </div>
               )}
               <div className="mt-1 truncate text-xs text-white/60">{!p.bot && <LinkDot status={presence?.players[p.id] ?? "offline"} link={presence?.links?.[p.id]} word className="mr-1.5 align-middle" />}{view.vipId === p.id && "👑 "}{p.bot && "🤖 "}{p.name}{teamMode && ` · ${contestantName(view, p.teamId) === "—" ? "no team" : contestantName(view, p.teamId)}`}</div>
@@ -203,8 +211,8 @@ function LobbyControl() {
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3 text-sm">
           <span className="text-white/60">Rehearse without a crowd:</span>
-          <button className="btn-ghost !py-1.5" onClick={() => act({ type: "bots/add", count: 3 })}>🤖 Add 3 practice bots</button>
-          {players.some((p) => p.bot) && <button className="btn-ghost !py-1.5" onClick={() => act({ type: "bots/remove" })}>Remove bots</button>}
+          <RunButton className="btn-ghost !py-1.5" onClick={() => act({ type: "bots/add", count: 3 })}>🤖 Add 3 practice bots</RunButton>
+          {players.some((p) => p.bot) && <RunButton className="btn-ghost !py-1.5" onClick={() => act({ type: "bots/remove" })}>Remove bots</RunButton>}
           <span className="text-xs text-white/55">Bots buzz, write answers and wager on their own.</span>
         </div>
         {teamMode && (
@@ -229,17 +237,17 @@ function LobbyControl() {
           <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-gold/60 bg-panel p-3">
             <div className="money text-5xl">{Math.max(1, Math.ceil(left / 1000))}</div>
             <div className="min-w-0 flex-1 text-sm text-white/70">Starting… the big screen is counting down. People can still join.</div>
-            <button className="btn-ghost" onClick={() => act({ type: "game/cancelStart" })}>Cancel</button>
-            <button className="btn-primary" onClick={() => act({ type: "game/start", now: true })}>Start now</button>
+            <RunButton className="btn-ghost" onClick={() => act({ type: "game/cancelStart" })}>Cancel</RunButton>
+            <RunButton className="btn-primary" onClick={() => act({ type: "game/start", now: true })}>Start now</RunButton>
           </div>
         ) : (
           <div className="flex gap-2">
             {players.length > 0 && (
-              <button className="btn-ghost !px-3 max-md:text-sm" title="Everyone tries the buzzer once, no points" onClick={() => act({ type: "practice/start" })}>
+              <RunButton className="btn-ghost !px-3 max-md:text-sm" title="Everyone tries the buzzer once, no points" onClick={() => act({ type: "practice/start" })}>
                 🔔 Practice buzz
-              </button>
+              </RunButton>
             )}
-            <button
+            <RunButton
               className="btn-primary min-w-0 flex-1 py-3.5 text-xl"
               disabled={teamMode && view.teams.length === 0}
               onClick={() => {
@@ -248,7 +256,7 @@ function LobbyControl() {
               }}
             >
               ▶ Start game
-            </button>
+            </RunButton>
           </div>
         )}
       </div>
@@ -396,18 +404,18 @@ function BreakControl() {
         </div>
         <div className="flex flex-wrap gap-2">
           {next && (
-            <button className="btn-primary flex-1 py-4 text-lg" onClick={() => act({ type: "round/set", index: view.roundIndex + 1 })}>
+            <RunButton className="btn-primary flex-1 py-4 text-lg" onClick={() => act({ type: "round/set", index: view.roundIndex + 1 })}>
               ▶ Start {next.name}
-            </button>
+            </RunButton>
           )}
           {toFinal && (
-            <button className="btn-primary flex-1 py-4 text-lg" onClick={() => act({ type: "final/start" })}>
+            <RunButton className="btn-primary flex-1 py-4 text-lg" onClick={() => act({ type: "final/start" })}>
               ▶ Start the Final
-            </button>
+            </RunButton>
           )}
-          <button className={next || toFinal ? "btn-ghost py-4" : "btn-primary flex-1 py-4 text-lg"} onClick={() => act({ type: "break/set", on: false })}>
+          <RunButton className={next || toFinal ? "btn-ghost py-4" : "btn-primary flex-1 py-4 text-lg"} onClick={() => act({ type: "break/set", on: false })}>
             {next || toFinal ? "Back to the board" : `▶ Back to ${round?.name ?? "the game"}`}
-          </button>
+          </RunButton>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-sm">
           {left === null ? (
@@ -418,9 +426,9 @@ function BreakControl() {
             </span>
           )}
           {[5, 10, 15].map((min) => (
-            <button key={min} className="btn-ghost min-h-11 !px-3 !py-1.5" onClick={() => act({ type: "timer/start", seconds: min * 60, label: "break" })}>{min} min</button>
+            <RunButton key={min} className="btn-ghost min-h-11 !px-3 !py-1.5" onClick={() => act({ type: "timer/start", seconds: min * 60, label: "break" })}>{min} min</RunButton>
           ))}
-          {timer && <button className="btn-ghost min-h-11 !px-3 !py-1.5" onClick={() => act({ type: "timer/stop" })}>Clear</button>}
+          {timer && <RunButton className="btn-ghost min-h-11 !px-3 !py-1.5" onClick={() => act({ type: "timer/stop" })}>Clear</RunButton>}
         </div>
       </div>
       {view.settings.lobbyGame ? (
@@ -428,7 +436,7 @@ function BreakControl() {
       ) : (
         <div className="card flex flex-wrap items-center gap-3 text-sm">
           <span className="min-w-0 flex-1 text-white/70">Lobby games are switched off for this game.</span>
-          <button className="btn-ghost !py-2" onClick={() => act({ type: "settings/update", settings: { lobbyGame: true } })}>Turn lobby games on</button>
+          <RunButton className="btn-ghost !py-2" onClick={() => act({ type: "settings/update", settings: { lobbyGame: true } })}>Turn lobby games on</RunButton>
         </div>
       )}
     </div>
@@ -438,7 +446,8 @@ function BreakControl() {
 // ------------------------------------------------------------------- board
 
 function BoardControl() {
-  const { view, act, emit, privacy } = useHost();
+  const { view, act, emit, privacy, role } = useHost();
+  const runs = role !== "SCOREKEEPER";
   const [lobbyErr, setLobbyErr] = useState<string | null>(null);
   const [sel, setSel] = useState<{ cell: BoardCellView; cat: string } | null>(null);
   const board = view.board;
@@ -451,8 +460,8 @@ function BoardControl() {
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-semibold">{view.rounds[view.roundIndex]?.name}</span>
         <span className="text-white/50">Control: <b className="text-gold">{contestantName(view, view.controlId)}</b></span>
-        <span className="ml-auto text-white/55 max-md:hidden">Tap a clue to open it</span>
-        <button
+        {runs && <span className="ml-auto text-white/55 max-md:hidden">Tap a clue to open it</span>}
+        <RunButton
           className={`btn-ghost min-h-11 !px-3 !py-1.5 max-md:ml-auto ${view.screen === "scores" ? "!border-gold !text-gold" : ""}`}
           aria-pressed={view.screen === "scores"}
           title="Show the scores on the big screen. Opening the next clue takes them down again"
@@ -460,19 +469,19 @@ function BoardControl() {
         >
           🏆 Scores{view.screen === "scores" ? " are up" : ""}
           <Key k="S" />
-        </button>
-        <button
+        </RunButton>
+        <RunButton
           className="btn-ghost min-h-11 !px-3 !py-1.5"
           title="Send every screen back to the lobby for a while: lobby games, the way in, and the scores so far"
           onClick={() => act({ type: "break/set", on: true })}
         >
           ☕ Break
-        </button>
+        </RunButton>
       </div>
-      {untouched && (
+      {untouched && runs && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-white/5 p-3 text-sm">
           <span className="text-white/70">Started too soon? Nothing has been played yet.</span>
-          <button
+          <RunButton
             className="btn-ghost ml-auto !py-2"
             onClick={async () => {
               setLobbyErr(null);
@@ -481,7 +490,7 @@ function BoardControl() {
             }}
           >
             ← Back to lobby
-          </button>
+          </RunButton>
           {lobbyErr && <span className="w-full text-red-300">{lobbyErr}</span>}
         </div>
       )}
@@ -489,17 +498,17 @@ function BoardControl() {
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gold/50 bg-gold/10 p-3">
           <span className="font-semibold">Round complete!</span>
           {view.roundIndex + 1 < view.rounds.length && (
-            <button className="btn-primary" onClick={() => act({ type: "round/set", index: view.roundIndex + 1 })}>
+            <RunButton className="btn-primary" onClick={() => act({ type: "round/set", index: view.roundIndex + 1 })}>
               Next: {view.rounds[view.roundIndex + 1].name} →
-            </button>
+            </RunButton>
           )}
           {view.roundIndex + 1 >= view.rounds.length && view.hasFinal && (
-            <button className="btn-primary" onClick={() => act({ type: "final/start" })}>Final Jeopardy →</button>
+            <RunButton className="btn-primary" onClick={() => act({ type: "final/start" })}>Final Jeopardy →</RunButton>
           )}
           {view.roundIndex + 1 >= view.rounds.length && !view.hasFinal && (
-            <button className="btn-primary" onClick={() => confirm("End the game?") && act({ type: "game/end" })}>End game 🏁</button>
+            <RunButton className="btn-primary" onClick={() => confirm("End the game?") && act({ type: "game/end" })}>End game 🏁</RunButton>
           )}
-          <button className="btn-ghost" onClick={() => act({ type: "break/set", on: true })}>☕ Break first: lobby games and scores</button>
+          <RunButton className="btn-ghost" onClick={() => act({ type: "break/set", on: true })}>☕ Break first: lobby games and scores</RunButton>
         </div>
       )}
       <div className="grid min-h-[300px] flex-1 gap-1" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
@@ -510,9 +519,9 @@ function BoardControl() {
               <button
                 key={cell.id}
                 disabled={!cell.playable}
-                onClick={() => setSel({ cell, cat: cat.name })}
+                onClick={() => runs && setSel({ cell, cat: cat.name })}
                 className={`relative flex min-h-14 flex-1 flex-col items-center justify-center rounded p-1 text-center transition ${
-                  cell.used ? "bg-panel-2 text-white/30" : "bg-[var(--board)] hover:brightness-125"
+                  cell.used ? "bg-panel-2 text-white/30" : `bg-[var(--board)] ${runs ? "hover:brightness-125" : "cursor-default"}`
                 } disabled:opacity-20`}
               >
                 <span className={`money text-lg sm:text-2xl ${cell.used ? "!text-white/30" : ""}`}>${cell.value}</span>
@@ -567,12 +576,12 @@ function CellSheet({ sel, onClose }: { sel: { cell: BoardCellView; cat: string }
                   ✍️ Open as all-play (everyone answers)
                 </button>
               )}
-              <button className="btn-ghost" onClick={async () => (await act({ type: "clue/setUsed", clueId: cell.id, used: !cell.used })) && onClose()}>
+              <RunButton className="btn-ghost" onClick={async () => (await act({ type: "clue/setUsed", clueId: cell.id, used: !cell.used })) && onClose()}>
                 Mark {cell.used ? "unused" : "used"}
-              </button>
-              <button className="btn-ghost" onClick={async () => (await act({ type: "clue/skip", clueId: cell.id })) && onClose()} disabled={cell.used}>
+              </RunButton>
+              <RunButton className="btn-ghost" onClick={async () => (await act({ type: "clue/skip", clueId: cell.id })) && onClose()} disabled={cell.used}>
                 Skip clue
-              </button>
+              </RunButton>
               <button className="btn-ghost" onClick={() => setEditing(true)}>✏️ Fix typo</button>
               <button className="btn-ghost" onClick={onClose}>Cancel</button>
             </div>
@@ -627,7 +636,7 @@ function ScreenNotice() {
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-xl border border-yellow-400/60 bg-yellow-400/10 px-3 py-2 text-sm">
       <span className="min-w-0 flex-1">The big screen is showing <b>{what}</b>, not this clue.</span>
-      <button className="btn-primary min-h-11 !py-1.5" onClick={() => act({ type: "screen/set", screen: "none" })}>Show the clue</button>
+      <RunButton className="btn-primary min-h-11 !py-1.5" onClick={() => act({ type: "screen/set", screen: "none" })}>Show the clue</RunButton>
     </div>
   );
 }
@@ -639,23 +648,23 @@ function ScreenNotice() {
  * been wrong, the vote) is below the buttons, and Correct and Wrong are always there.
  */
 function ClueControl() {
-  const { view, act } = useHost();
+  const { view, act, role } = useHost();
   const c = view.clue!;
   const [editing, setEditing] = useState(false);
   const [timerSecs, setTimerSecs] = useState(10);
   const revealed = c.stage === "revealed";
 
-  const row = !revealed && (
+  const row = !revealed && role !== "SCOREKEEPER" && (
     <div className={`grid grid-cols-2 gap-2 ${c.allPlay ? "sm:grid-cols-3" : "sm:grid-cols-4"}`}>
-      <button className={`${c.allPlay?.stage === "judging" ? "btn-primary" : "btn-ghost"} min-h-11 !px-2`} onClick={() => act({ type: "clue/reveal" })}>👁 Reveal answer<Key k="R" /></button>
-      {!c.allPlay && <button className="btn-ghost min-h-11 !px-2" onClick={() => act({ type: "clue/nobody" })}>🤷 Nobody got it<Key k="N" /></button>}
-      <button className="btn-ghost min-h-11 !px-2" onClick={() => act({ type: "clue/close" })}>⬅ Back to board<Key k="B" /></button>
+      <RunButton className={`${c.allPlay?.stage === "judging" ? "btn-primary" : "btn-ghost"} min-h-11 !px-2`} onClick={() => act({ type: "clue/reveal" })}>👁 Reveal answer<Key k="R" /></RunButton>
+      {!c.allPlay && <RunButton className="btn-ghost min-h-11 !px-2" onClick={() => act({ type: "clue/nobody" })}>🤷 Nobody got it<Key k="N" /></RunButton>}
+      <RunButton className="btn-ghost min-h-11 !px-2" onClick={() => act({ type: "clue/close" })}>⬅ Back to board<Key k="B" /></RunButton>
       {view.timer ? (
-        <button className="btn-ghost min-h-11 !px-2" onClick={() => act({ type: "timer/stop" })}>⏹ Stop timer</button>
+        <RunButton className="btn-ghost min-h-11 !px-2" onClick={() => act({ type: "timer/stop" })}>⏹ Stop timer</RunButton>
       ) : (
         <div className="flex">
           <input className="input !w-14 !rounded-r-none !px-1 text-center" aria-label="Timer length in seconds" inputMode="numeric" value={timerSecs} onChange={(e) => setTimerSecs(Number(e.target.value.replace(/\D/g, "")) || 0)} />
-          <button className="btn-ghost min-h-11 !rounded-l-none flex-1 !px-2" onClick={() => timerSecs > 0 && act({ type: "timer/start", seconds: timerSecs })}>⏱ Timer</button>
+          <RunButton className="btn-ghost min-h-11 !rounded-l-none flex-1 !px-2" onClick={() => timerSecs > 0 && act({ type: "timer/start", seconds: timerSecs })}>⏱ Timer</RunButton>
         </div>
       )}
     </div>
@@ -669,7 +678,7 @@ function ClueControl() {
           <span className="min-w-0">{c.category} · ${c.value}</span>
           {c.dailyDouble && <span className="shrink-0 rounded bg-gold px-2 font-bold text-black">D<span className="max-md:hidden">AILY </span>D<span className="max-md:hidden">OUBLE</span></span>}
           <StageBadge />
-          <button className="ml-auto shrink-0 text-white/60 underline" onClick={() => setEditing(!editing)}>{editing ? "close editor" : "✏️ fix typo"}</button>
+          <RunButton className="ml-auto shrink-0 text-white/60 underline" onClick={() => setEditing(!editing)}>{editing ? "close editor" : "✏️ fix typo"}</RunButton>
         </div>
         {editing ? (
           <ClueEditor clueId={c.id} text={c.text ?? ""} answer={c.answer ?? ""} onDone={() => setEditing(false)} />
@@ -744,13 +753,13 @@ function BuzzStage() {
           </div>
         ) : view.paused ? (
           // Every press is refused while the game is paused, so opening the buzzers would only look like it worked.
-          <button className="btn-primary text-2xl" onClick={() => act({ type: "game/pause", paused: false })}>▶ Resume the game<Key k="P" /></button>
+          <RunButton className="btn-primary text-2xl" onClick={() => act({ type: "game/pause", paused: false })}>▶ Resume the game<Key k="P" /></RunButton>
         ) : c.stage === "reading" ? (
-          <button className="btn-ok text-2xl" disabled={opening} onClick={openBuzzers}>
+          <RunButton className="btn-ok text-2xl" disabled={opening} onClick={openBuzzers}>
             {opening ? "🔓 Opening…" : <>🔓 Open buzzers{c.autoUnlockAt ? <AutoUnlockCountdown at={c.autoUnlockAt} /> : null}<Key k="Space" /></>}
-          </button>
+          </RunButton>
         ) : (
-          <button className="btn-ghost text-lg" onClick={() => act({ type: "buzzers/lock" })}>🔒 Lock buzzers <span className="text-sm text-green-400">(open now)</span><Key k="Space" /></button>
+          <RunButton className="btn-ghost text-lg" onClick={() => act({ type: "buzzers/lock" })}>🔒 Lock buzzers <span className="text-sm text-green-400">(open now)</span><Key k="Space" /></RunButton>
         )}
       </div>
       <div className="col-span-2 h-2">{view.timer && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}</div>
@@ -766,11 +775,11 @@ function BackToBoard() {
   const c = view.clue!;
   return (
     <div className="flex flex-col gap-2">
-      <button className="btn-primary h-24 text-2xl" onClick={() => tooSoon() || void act({ type: "clue/close" })}>⬅ Back to board<Key k="Space" /></button>
+      <RunButton className="btn-primary h-24 text-2xl" onClick={() => tooSoon() || void act({ type: "clue/close" })}>⬅ Back to board<Key k="Space" /></RunButton>
       {c.returnAt !== undefined && (
         <div className="flex flex-wrap items-center justify-center gap-3 text-sm text-white/70">
           <ReturnCountdown at={c.returnAt} />
-          <button
+          <RunButton
             className="btn-ghost min-h-11 !py-1.5"
             onClick={async () => {
               const r = await emit("host:stay", {});
@@ -778,7 +787,7 @@ function BackToBoard() {
             }}
           >
             Stay here
-          </button>
+          </RunButton>
         </div>
       )}
     </div>
@@ -815,7 +824,7 @@ function PracticeControl() {
         <p className="text-white/80">Every phone shows the buzzer. Open the buzzers, let everyone press, and see who has trouble before the game starts.</p>
       </div>
       {c.stage === "reading" && (
-        <button className="btn-ok py-5 text-2xl" disabled={opening} onClick={openBuzzers}>{opening ? "🔓 Opening…" : "🔓 Open buzzers"}</button>
+        <RunButton className="btn-ok py-5 text-2xl" disabled={opening} onClick={openBuzzers}>{opening ? "🔓 Opening…" : "🔓 Open buzzers"}</RunButton>
       )}
       {c.stage === "open" && <div className="card text-center text-lg text-green-400">Buzzers are open. Waiting for the first press…</div>}
       {c.stage === "answering" && c.answering && (
@@ -849,8 +858,8 @@ function PracticeControl() {
         </div>
       )}
       <div className="grid grid-cols-2 gap-2">
-        <button className="btn-ghost py-3" disabled={c.stage === "reading"} onClick={() => act({ type: "practice/start" })}>🔁 Go again</button>
-        <button className="btn-primary py-3" onClick={() => act({ type: "clue/close" })}>⬅ Back to the lobby</button>
+        <RunButton className="btn-ghost py-3" disabled={c.stage === "reading"} onClick={() => act({ type: "practice/start" })}>🔁 Go again</RunButton>
+        <RunButton className="btn-primary py-3" onClick={() => act({ type: "clue/close" })}>⬅ Back to the lobby</RunButton>
       </div>
     </div>
   );
@@ -936,8 +945,8 @@ function MatchesCard({ matches, judged, onMark, children }: { matches: { who: Co
 }
 
 /** Everything still unruled is wrong. Away from the button for the right ones, which gets tapped first. */
-function RestWrong({ n, onPress }: { n: number; onPress: () => void }) {
-  return n > 1 ? <button className="btn-ghost min-h-11 !py-1.5 text-sm" onClick={onPress}>✗ Mark the other {n} wrong</button> : null;
+function RestWrong({ n, all, onPress }: { n: number; all: boolean; onPress: () => void }) {
+  return n > 1 ? <button className="btn-ghost min-h-11 !py-1.5 text-sm" onClick={onPress}>✗ Mark {all ? (n === 2 ? "both" : `all ${n}`) : `the other ${n}`} wrong</button> : null;
 }
 
 /** All-play clue: watch answers come in, then rule on them, the ones that match in one go. */
@@ -977,7 +986,7 @@ function AllPlayControl({ row }: { row: ReactNode }) {
         {writing && view.timer && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} className="mt-2" />}
         {writing && <div className="mt-2 text-sm">{written.length} of {list.length} answered</div>}
       </div>
-      {writing && <button className="btn-ok py-4 text-lg" onClick={() => act({ type: "allPlay/close" })}>✋ Pencils down: close answers now</button>}
+      {writing && <RunButton className="btn-ok py-4 text-lg" onClick={() => act({ type: "allPlay/close" })}>✋ Pencils down: close answers now</RunButton>}
       {!writing && (
         <MatchesCard
           matches={matches.map((who) => ({ who, typed: ap.typed[who.id].trim() }))}
@@ -1012,7 +1021,7 @@ function AllPlayControl({ row }: { row: ReactNode }) {
             <div>
               <div className="mb-2 flex min-h-11 items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-white/80">{matches.length ? "Check these" : "Rule on each answer"}</h3>
-                <RestWrong n={unruled(others).length} onPress={() => act({ type: "allPlay/judgeMany", contestantIds: unruled(others), correct: false })} />
+                <RestWrong n={unruled(others).length} all={unruled(others).length === written.length} onPress={() => act({ type: "allPlay/judgeMany", contestantIds: unruled(others), correct: false })} />
               </div>
               <div className="grid items-start gap-2 sm:grid-cols-2">{others.map(rowFor)}</div>
             </div>
@@ -1194,7 +1203,7 @@ function FinalControl() {
       <div className="card">
         <div className="mb-1 flex items-start gap-2 text-sm text-white/60">
           <span className="min-w-0">Final Jeopardy · <b className="text-white">{f.category}</b> · <span aria-live="polite">{stageLine}</span></span>
-          <button className="ml-auto shrink-0 underline" onClick={() => setEditing(!editing)}>{editing ? "close" : "✏️ fix typo"}</button>
+          <RunButton className="ml-auto shrink-0 underline" onClick={() => setEditing(!editing)}>{editing ? "close" : "✏️ fix typo"}</RunButton>
         </div>
         {editing ? (
           <FinalEditor onDone={() => setEditing(false)} />
@@ -1211,26 +1220,26 @@ function FinalControl() {
       </div>
 
       {f.stage === "category" && (
-        <button className="btn-primary py-4 text-lg" onClick={() => act({ type: "final/showClue" })}>Show the clue →</button>
+        <RunButton className="btn-primary py-4 text-lg" onClick={() => act({ type: "final/showClue" })}>Show the clue →</RunButton>
       )}
       {(f.stage === "category" || f.stage === "clue") && (
-        <button className="btn-ok py-4 text-lg" onClick={() => act({ type: "final/startTimer" })}>
+        <RunButton className="btn-ok py-4 text-lg" onClick={() => act({ type: "final/startTimer" })}>
           ⏱ Start {view.settings.finalTimerSec}s timer + think music
-        </button>
+        </RunButton>
       )}
       {f.stage === "writing" && (
         <>
           {view.timer && <TimerBar startedAt={view.timer.startedAt} endsAt={view.timer.endsAt} now={now} />}
-          <button className="btn-ghost py-3" onClick={() => act({ type: "final/close" })}>Close answers now</button>
+          <RunButton className="btn-ghost py-3" onClick={() => act({ type: "final/close" })}>Close answers now</RunButton>
         </>
       )}
       {answersClosed &&
         (answerOutByItself ? (
           <p className="text-center text-sm text-white/60">👁 The correct answer is on the big screen.</p>
         ) : (
-          <button className={`py-3 ${f.answerShown ? "btn-ghost" : "btn-primary"}`} onClick={() => act({ type: "final/showAnswer", show: !f.answerShown })}>
+          <RunButton className={`py-3 ${f.answerShown ? "btn-ghost" : "btn-primary"}`} onClick={() => act({ type: "final/showAnswer", show: !f.answerShown })}>
             {f.answerShown ? "🙈 Take the correct answer off the big screen" : "👁 Show the correct answer on the big screen"}
-          </button>
+          </RunButton>
         ))}
 
       <div className="card flex flex-col gap-2">
@@ -1243,7 +1252,7 @@ function FinalControl() {
               {allUp ? (
                 <span className="self-center text-sm text-white/60">▦ Every answer is on the big screen.</span>
               ) : (
-                <button className="btn-primary" onClick={() => act({ type: "final/revealAll" })}>▦ {f.stage === "closed" ? "Show all answers at once" : "Show all answers on the big screen"}</button>
+                <RunButton className="btn-primary" onClick={() => act({ type: "final/revealAll" })}>▦ {f.stage === "closed" ? "Show all answers at once" : "Show all answers on the big screen"}</RunButton>
               )}
               {toPay > 0 && (
                 <button className="btn-primary" onClick={() => act({ type: "final/showWagerAll" })}>
@@ -1259,7 +1268,7 @@ function FinalControl() {
             />
             <div className="flex min-h-11 flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-white/50">Or go one at a time below, lowest score first.</span>
-              {allUp && f.stage === "reveal" && <RestWrong n={otherIds.length} onPress={() => act({ type: "final/judgeMany", contestantIds: otherIds, correct: false })} />}
+              {allUp && f.stage === "reveal" && <RestWrong n={otherIds.length} all={otherIds.length === f.order.length} onPress={() => act({ type: "final/judgeMany", contestantIds: otherIds, correct: false })} />}
             </div>
           </div>
         ) : (
@@ -1291,7 +1300,7 @@ function FinalControl() {
                     </div>
                   )}
                   <div className="flex flex-wrap gap-2">
-                    {!r?.answer && <button className="btn-primary" onClick={() => act({ type: "final/reveal", contestantId: id })}>1 · Show answer</button>}
+                    {!r?.answer && <RunButton className="btn-primary" onClick={() => act({ type: "final/reveal", contestantId: id })}>1 · Show answer</RunButton>}
                     {r?.answer && r.judged === null && (
                       <>
                         <button className="btn-ok" onClick={() => act({ type: "final/judge", contestantId: id, correct: true })}>{f.wall ? "" : "2 · "}✓ Correct</button>
@@ -1307,7 +1316,7 @@ function FinalControl() {
                     )}
                     {/* With every answer up, one can still be made big for a moment. */}
                     {r?.answer && f.stage === "reveal" && (f.wall || f.current !== id) && (
-                      <button className="btn-ghost !py-1.5 text-sm" title="Show only this answer, big, on the big screen" onClick={() => act({ type: "final/reveal", contestantId: id })}>🔍 Show big</button>
+                      <RunButton className="btn-ghost !py-1.5 text-sm" title="Show only this answer, big, on the big screen" onClick={() => act({ type: "final/reveal", contestantId: id })}>🔍 Show big</RunButton>
                     )}
                     {r?.wager && (
                       <>
@@ -1335,19 +1344,19 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 /** The end of the Final. Points only move when a wager is revealed, so this says what would be left out. */
 function CrownWinner({ notUp, toRule, toPay }: { notUp: number; toRule: number; toPay: number }) {
   const { act } = useHost();
-  if (!notUp && !toRule && !toPay) return <button className="btn-primary py-4 text-lg" onClick={() => act({ type: "game/end" })}>🏁 End game & crown winner</button>;
+  if (!notUp && !toRule && !toPay) return <RunButton className="btn-primary py-4 text-lg" onClick={() => act({ type: "game/end" })}>🏁 End game & crown winner</RunButton>;
   if (!notUp && !toRule) {
     return (
-      <button className="btn-primary py-4 text-lg" onClick={async () => (await act({ type: "final/showWagerAll" })) && act({ type: "game/end" })}>
+      <RunButton className="btn-primary py-4 text-lg" onClick={async () => (await act({ type: "final/showWagerAll" })) && act({ type: "game/end" })}>
         🏁 Add the {toPay === 1 ? "last wager" : `${toPay} wagers`} and crown the winner
-      </button>
+      </RunButton>
     );
   }
   const missing = [notUp && count(notUp, "answer not shown", "answers not shown"), toRule && count(toRule, "answer not ruled on", "answers not ruled on"), toPay && count(toPay, "wager not added", "wagers not added")].filter(Boolean).join(", ");
   return (
     <div className="flex flex-wrap items-center justify-center gap-3 text-sm text-white/70">
       <span>{missing}.</span>
-      <button className="btn-ghost min-h-11 !py-1.5 text-sm" onClick={() => confirm(`End the game now? ${missing}: those points will not count.`) && act({ type: "game/end" })}>End the game anyway</button>
+      <RunButton className="btn-ghost min-h-11 !py-1.5 text-sm" onClick={() => confirm(`End the game now? ${missing}: those points will not count.`) && act({ type: "game/end" })}>End the game anyway</RunButton>
     </div>
   );
 }

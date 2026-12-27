@@ -303,7 +303,7 @@ function LiveGameCard({ game: g, ownerName, canHost }: { game: Prisma.GameGetPay
     <div className="card flex flex-col gap-2 !p-3">
       <div className="flex items-baseline justify-between gap-2">
         <span className="money text-2xl tracking-widest">{g.code}</span>
-        <span className={`rounded px-2 text-xs ${g.status === "LOBBY" ? "bg-white/10" : "bg-green-600"}`}>{g.status === "LOBBY" ? "lobby" : "playing"}</span>
+        <span className={`rounded px-2 text-xs ${g.status === "LOBBY" ? "bg-white/10" : "bg-green-700"}`}>{g.status === "LOBBY" ? "lobby" : "playing"}</span>
       </div>
       <div className="truncate font-semibold">{g.boardTitle}</div>
       <div className="text-xs text-white/50">

@@ -512,7 +512,7 @@ export function Toggle({ label, checked, onChange }: { label: string; checked: b
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative h-7 w-12 shrink-0 rounded-full transition ${checked ? "bg-green-600" : "bg-white/20"}`}
+        className={`relative h-7 w-12 shrink-0 rounded-full transition ${checked ? "bg-green-700" : "bg-white/20"}`}
       >
         <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
       </button>
@@ -730,6 +730,7 @@ export function DevicesPanel() {
             </div>
           ))}
         </div>
+        {role !== "SCOREKEEPER" && <a className="btn-ghost mt-3 mr-2 !py-2" href="/tv" target="_blank" rel="noreferrer">📺 Connect a TV</a>}
         {role !== "SCOREKEEPER" && <button className="btn-ghost mt-3 !py-2 md:hidden" onClick={() => openPanel("speed")}>⚡ How fast each phone is</button>}
       </section>
 

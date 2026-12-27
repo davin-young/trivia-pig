@@ -34,7 +34,7 @@ function PodiumScore({ score, streak }: { score: number; streak: number }) {
         </span>
       )}
       {delta && (
-        <span key={delta.key} className={`anim-delta absolute inset-0 grid place-items-center font-sans text-[min(3.4vmin,22cqw)] font-black text-white ${delta.amount > 0 ? "bg-green-600" : "bg-red-600"}`}>
+        <span key={delta.key} className={`anim-delta absolute inset-0 grid place-items-center font-sans text-[min(3.4vmin,22cqw)] font-black text-white ${delta.amount > 0 ? "bg-green-700" : "bg-red-600"}`}>
           {formatDelta(delta.amount)}
         </span>
       )}

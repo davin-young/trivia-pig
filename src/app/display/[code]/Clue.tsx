@@ -291,7 +291,7 @@ export function SubmittedRow({ view, flags, label }: { view: GameView; flags: Re
   return (
     <div className="mt-[1.6vmin] flex flex-wrap justify-center gap-[1.5vmin] text-[2.8vmin] watch:text-[max(12px,2.8vmin)]">
       {ids.map((id) => (
-        <span key={id} className={`rounded-full px-[1.8vmin] py-[0.5vmin] ${flags[id] ? "bg-green-600" : "bg-white/15 text-white/80"}`}>
+        <span key={id} className={`rounded-full px-[1.8vmin] py-[0.5vmin] ${flags[id] ? "bg-green-700" : "bg-white/15 text-white/80"}`}>
           {contestantName(view, id)} {flags[id] ? `✓ ${label}` : "…"}
         </span>
       ))}
