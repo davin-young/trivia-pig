@@ -35,7 +35,7 @@
     "canvas-confetti": "^1.9.4",
     "nanoid": "^6.0.2",
     "next": "^16.5.2",
-    "nodemailer": "^10.6.7",
+    "nodemailer": "^11.1.0",
     "openid-client": "^6.9.1",
     "perfect-freehand": "^1.2.3",
     "pg": "^8.23.1",
