@@ -154,9 +154,21 @@ export function maxDailyDoubleWager(s: GameState, contestantId: string): number 
 /** The most anyone can wager when wagers are not tied to the score (the largest amount a message may carry). */
 export const FINAL_WAGER_CEILING = 10_000_000;
 
-/** Max Final wager: any amount, or with the finalAnyWager setting off no more than your score. */
+/** Max Final wager: no more than your score, or with the finalAnyWager setting on any amount. */
 export function maxFinalWager(s: GameState, contestantId: string): number {
   return s.settings.finalAnyWager ? FINAL_WAGER_CEILING : Math.max(0, scoreOf(s, contestantId));
+}
+
+/**
+ * Contestants the Final is still waiting on for a wager: those who play it, could bet something,
+ * and have neither wagered nor been marked "no wager" by the host. The host's "show the clue"
+ * and "start the timer" wait for this to be empty (src/server/socket.ts), so nobody is left
+ * playing for $0 only because the host moved on too soon.
+ */
+export function finalWagersMissing(s: GameState): string[] {
+  const f = s.final;
+  if (s.phase !== "final" || !f || (f.stage !== "category" && f.stage !== "clue")) return [];
+  return f.eligible.filter((id) => own(f.wagers, id) === undefined && maxFinalWager(s, id) > 0);
 }
 
 function addScore(s: GameState, entry: LogEntry, contestantId: string, delta: number, kind: ScoreEvent["kind"], clueId: string | null) {
@@ -422,10 +434,23 @@ function reduce(s: GameState, entry: LogEntry, fx: Cue[]): boolean {
       if (!contestant || !f.eligible.includes(contestant)) return false;
       if (!Number.isInteger(a.amount) || a.amount < 0 || a.amount > maxFinalWager(s, contestant)) return false;
       f.wagers[contestant] = a.amount;
+      if (f.noWager) delete f.noWager[contestant];
       if (s.settings.mode === "team") {
         if (a.type === "player/finalWager") (f.wagerers ??= {})[contestant] = a.playerId;
         else if (f.wagerers) delete f.wagerers[contestant];
       }
+      return true;
+    }
+    // The host checks someone off: they are not going to wager (left the room, a dead phone), so
+    // they play for $0 and the Final stops waiting for them. Their own wager still replaces it.
+    case "final/noWager": {
+      const f = s.final;
+      if (s.phase !== "final" || !f) return false;
+      if (!["category", "clue", "writing"].includes(f.stage)) return false;
+      if (!f.eligible.includes(a.contestantId) || own(f.wagers, a.contestantId) !== undefined) return false;
+      f.wagers[a.contestantId] = 0;
+      (f.noWager ??= {})[a.contestantId] = true;
+      if (f.wagerers) delete f.wagerers[a.contestantId];
       return true;
     }
     case "player/finalAnswer": {

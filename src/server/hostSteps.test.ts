@@ -189,3 +189,59 @@ describe("a refused step", () => {
     expect(await act({ type: "clue/judge", correct: true })).toEqual({ ok: false, error: "Nobody is answering right now." });
   });
 });
+
+describe("the Final waits for the wagers", () => {
+  async function final() {
+    const x = live();
+    await x.act({ type: "game/start" });
+    for (const [id, score] of [["a", 500], ["b", 300], ["c", 100]] as const) x.game.dispatch({ type: "score/set", contestantId: id, score }, "host:u");
+    await x.act({ type: "final/start" });
+    return x;
+  }
+
+  it("keeps the clue and the timer back until everyone has wagered", async () => {
+    const { game, act } = await final();
+    const waiting = { ok: false, error: "Still waiting for a wager from Ann, Bob, Cy. Enter one for them, or mark them as no wager." };
+    expect(await act({ type: "final/showClue" })).toEqual(waiting);
+    expect(await act({ type: "final/startTimer" })).toEqual(waiting);
+    expect(game.state.final?.stage).toBe("category");
+    game.dispatch({ type: "player/finalWager", playerId: "a", amount: 500 }, "player:a");
+    game.dispatch({ type: "player/finalWager", playerId: "b", amount: 0 }, "player:b");
+    expect(await act({ type: "final/showClue" })).toMatchObject({ ok: false, error: expect.stringContaining("from Cy.") });
+    game.dispatch({ type: "player/finalWager", playerId: "c", amount: 100 }, "player:c");
+    expect(await act({ type: "final/showClue" })).toEqual({ ok: true });
+    expect(await act({ type: "final/startTimer" })).toEqual({ ok: true });
+    expect(game.state.final?.stage).toBe("writing");
+  });
+
+  it("goes on once the host has checked the rest off, which a scorekeeper may do too", async () => {
+    const { game, act, keeper } = await final();
+    game.dispatch({ type: "player/finalWager", playerId: "a", amount: 200 }, "player:a");
+    expect(await act({ type: "final/noWager", contestantId: "b" })).toEqual({ ok: true });
+    expect(await act({ type: "final/noWager", contestantId: "c" }, keeper)).toEqual({ ok: true });
+    expect(await act({ type: "final/noWager", contestantId: "c" })).toMatchObject({ ok: false });
+    expect(game.state.final).toMatchObject({ wagers: { a: 200, b: 0, c: 0 }, noWager: { b: true, c: true } });
+    expect(await act({ type: "final/startTimer" })).toEqual({ ok: true });
+    expect(game.state.final?.stage).toBe("writing");
+  });
+
+  it("does not wait for someone who has nothing to bet", async () => {
+    const x = live();
+    await x.act({ type: "game/start" });
+    x.game.dispatch({ type: "score/set", contestantId: "a", score: 500 }, "host:u");
+    x.game.dispatch({ type: "score/set", contestantId: "b", score: -100 }, "host:u");
+    await x.act({ type: "final/start" });
+    expect(await x.act({ type: "final/showClue" })).toMatchObject({ ok: false, error: expect.stringContaining("from Ann.") });
+    x.game.dispatch({ type: "player/finalWager", playerId: "a", amount: 500 }, "player:a");
+    expect(await x.act({ type: "final/showClue" })).toEqual({ ok: true });
+  });
+
+  it("names a crowd by its size", async () => {
+    const x = live();
+    for (const id of ["d", "e", "f"]) x.game.dispatch({ type: "player/join", playerId: id, name: id.toUpperCase(), signature: null }, `player:${id}`);
+    await x.act({ type: "game/start" });
+    for (const id of ["a", "b", "c", "d", "e", "f"]) x.game.dispatch({ type: "score/set", contestantId: id, score: 100 }, "host:u");
+    await x.act({ type: "final/start" });
+    expect(await x.act({ type: "final/showClue" })).toMatchObject({ ok: false, error: expect.stringContaining("from 6 players.") });
+  });
+});

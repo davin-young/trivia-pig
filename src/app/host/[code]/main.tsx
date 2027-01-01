@@ -1185,6 +1185,8 @@ function FinalControl() {
   const wagersIn = f.eligible.filter((id) => f.hasWager[id]).length;
   const answersIn = f.eligible.filter((id) => f.hasAnswer[id]).length;
   const people = f.eligible.length;
+  // The clue and the timer wait for these: everyone wagers, or the host checks them off.
+  const waiting = f.waitingOn;
   const stageLine = {
     category: `The category is up. ${wagersIn} of ${people} wagers in.`,
     clue: `The clue is up. ${wagersIn} of ${people} wagers in.`,
@@ -1219,11 +1221,26 @@ function FinalControl() {
         )}
       </div>
 
+      {(f.stage === "category" || f.stage === "clue") && (
+        <p className="text-center text-sm text-white/60">
+          Wagers: {view.settings.finalAnyWager ? "any amount, even more than a player has (a game setting)" : "no more than each player's score"}.
+        </p>
+      )}
+      {waiting.length > 0 && (
+        <div className="rounded-xl border border-amber-400/60 bg-amber-400/10 p-3 text-sm" role="status">
+          <b className="text-amber-300">
+            Waiting for {waiting.length === 1 ? "1 wager" : `${waiting.length} wagers`}: {waiting.map((id) => contestantName(view, id)).join(", ")}
+          </b>
+          <div className="mt-1 text-white/70">
+            The clue stays hidden until everyone has wagered. For someone who is not going to, enter a wager for them below or mark them as <b>No wager</b> (they play for $0).
+          </div>
+        </div>
+      )}
       {f.stage === "category" && (
-        <RunButton className="btn-primary py-4 text-lg" onClick={() => act({ type: "final/showClue" })}>Show the clue →</RunButton>
+        <RunButton className="btn-primary py-4 text-lg disabled:opacity-40" disabled={waiting.length > 0} onClick={() => act({ type: "final/showClue" })}>Show the clue →</RunButton>
       )}
       {(f.stage === "category" || f.stage === "clue") && (
-        <RunButton className="btn-ok py-4 text-lg" onClick={() => act({ type: "final/startTimer" })}>
+        <RunButton className="btn-ok py-4 text-lg disabled:opacity-40" disabled={waiting.length > 0} onClick={() => act({ type: "final/startTimer" })}>
           ⏱ Start {view.settings.finalTimerSec}s timer + think music
         </RunButton>
       )}
@@ -1282,13 +1299,26 @@ function FinalControl() {
               <div className="flex flex-wrap items-center gap-2">
                 <b style={{ color: c?.color }}>{contestantName(view, id)}</b>
                 <span className="text-sm text-white/50">{formatScore(view.scores[id] ?? 0)}</span>
-                <span className="text-xs">{!f.hasWager[id] ? "⏳ no wager" : privacy && !r?.wager ? "✓ wager in" : `✓ wager $${(f.wagers[id] ?? 0).toLocaleString()}`}</span>
+                <span className="text-xs">
+                  {f.noWager[id]
+                    ? "✓ no wager (checked off by the host): plays for $0"
+                    : !f.hasWager[id]
+                      ? waiting.includes(id) || f.stage !== "category"
+                        ? "⏳ no wager"
+                        : "— nothing to wager"
+                      : privacy && !r?.wager
+                        ? "✓ wager in"
+                        : `✓ wager $${(f.wagers[id] ?? 0).toLocaleString()}`}
+                </span>
                 <span className="text-xs">{f.hasAnswer[id] ? "✓ answered" : "⏳ no answer"}</span>
               </div>
-              {(f.stage === "category" || f.stage === "clue" || f.stage === "writing") && !f.hasWager[id] && (
+              {(f.stage === "category" || f.stage === "clue" || f.stage === "writing") && (!f.hasWager[id] || f.noWager[id]) && (
                 <div className="mt-2 flex gap-2">
                   <input className="input !py-1" inputMode="numeric" placeholder="Enter wager for them" value={hostWager[id] ?? ""} onChange={(e) => setHostWager({ ...hostWager, [id]: e.target.value.replace(/\D/g, "") })} />
                   <button className="btn-ghost !py-1" onClick={() => hostWager[id] && act({ type: "final/hostWager", contestantId: id, amount: Number(hostWager[id]) })}>Set</button>
+                  {!f.hasWager[id] && (
+                    <button className="btn-ghost shrink-0 !py-1" title="They are not going to wager: they play for $0 and the Final stops waiting for them" onClick={() => act({ type: "final/noWager", contestantId: id })}>No wager</button>
+                  )}
                 </div>
               )}
               {(f.stage === "closed" || f.stage === "reveal" || f.stage === "done") && (

@@ -83,6 +83,8 @@ export const hostIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("final/judgeMany"), contestantIds: ids, correct: z.boolean() }),
   z.object({ type: z.literal("final/showWager"), contestantId: id }),
   z.object({ type: z.literal("final/hostWager"), contestantId: id, amount: int }),
+  /** Check a contestant off as "no wager": they play the Final for $0 and it stops waiting for them. */
+  z.object({ type: z.literal("final/noWager"), contestantId: id }),
   z.object({ type: z.literal("final/revealAll") }),
   /** Reveal the wager of everyone already ruled on, and update their scores. */
   z.object({ type: z.literal("final/showWagerAll") }),
@@ -106,6 +108,7 @@ export const SCOREKEEPER_INTENTS: ReadonlySet<HostIntent["type"]> = new Set([
   "final/showWager",
   "final/showWagerAll",
   "final/hostWager",
+  "final/noWager",
   "control/set",
 ]);
 

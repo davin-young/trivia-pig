@@ -46,8 +46,11 @@ export const settingsSchema = z.object({
   finalTimerSec: z.number().int().min(10).max(300).default(30),
   /** Final: everyone plays, whatever their score. Off: only contestants with a positive score. */
   finalEveryone: z.boolean().default(true),
-  /** Final: a wager can be any amount. Off: no more than the contestant's score. */
-  finalAnyWager: z.boolean().default(true),
+  /**
+   * Final: a wager can be any amount, so a contestant with nothing can still bet their way to the
+   * win. Off (the rule of the show): no more than the contestant's score.
+   */
+  finalAnyWager: z.boolean().default(false),
   multiColor: z.boolean().default(true),
   /** The first player to join can start the game from their phone. Off unless the host turns it on. */
   vipStart: z.boolean().default(false),
@@ -264,6 +267,8 @@ export interface FinalState {
   /** Team games: teamId -> the player who last wrote the team's answer, or set its wager (optional: older saved states lack them). */
   writers?: Record<string, string>;
   wagerers?: Record<string, string>;
+  /** Contestants the host marked as "no wager": they play for $0 (optional: older saved states lack it). */
+  noWager?: Record<string, true>;
   endsAt: number | null;
   /** Reveal order (lowest score first, like the show). */
   order: string[];
@@ -408,6 +413,7 @@ export type GameAction =
   | { type: "final/judge"; contestantId: string; correct: boolean }
   | { type: "final/showWager"; contestantId: string }
   | { type: "final/hostWager"; contestantId: string; amount: number }
+  | { type: "final/noWager"; contestantId: string }
   | { type: "final/showAnswer"; show: boolean }
   | { type: "break/set"; on: boolean }
   | { type: "game/end" }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeRound, type BoardContent } from "@/shared/board";
 import { GameHistory } from "./history";
-import { FINAL_WAGER_CEILING, resolveDailyDoubles } from "./reducer";
+import { FINAL_WAGER_CEILING, finalWagersMissing, replay, resolveDailyDoubles } from "./reducer";
 import { DEFAULT_SETTINGS, HARD_MAX_AUDIENCE, HARD_MAX_PLAYERS, storedSettings, type GameAction, type LogEntry, type Settings } from "./types";
 import { buildView } from "./views";
 
@@ -365,8 +365,75 @@ describe("final jeopardy reveal flow", () => {
     expect(late.ok).toBe(false);
   });
 
-  it("by default everyone plays the Final and can wager any amount", () => {
+  it("by default everyone plays the Final and nobody can wager more than they have", () => {
     const { g, host, player } = withPlayers();
+    host({ type: "score/set", contestantId: "a", score: 500 });
+    host({ type: "score/set", contestantId: "c", score: -200 });
+    host({ type: "final/start" });
+    expect(g.state.final?.eligible).toEqual(["a", "b", "c"]);
+    expect(player({ type: "player/finalWager", playerId: "a", amount: 501 }).ok).toBe(false);
+    expect(player({ type: "player/finalWager", playerId: "a", amount: 500 }).ok).toBe(true);
+    // Nothing, or less than nothing: they play, for $0. Nobody wins the game from there.
+    expect(player({ type: "player/finalWager", playerId: "b", amount: 1 }).ok).toBe(false);
+    expect(player({ type: "player/finalWager", playerId: "c", amount: 6000 }).ok).toBe(false);
+    expect(player({ type: "player/finalWager", playerId: "b", amount: 0 }).ok).toBe(true);
+    expect(host({ type: "final/hostWager", contestantId: "c", amount: 100 }).ok).toBe(false);
+    expect(buildView(g.state, { audience: "player", code: "X", title: "", playerId: "c" }).me).toMatchObject({ finalEligible: true, finalMaxWager: 0, finalWager: null });
+    expect(buildView(g.state, { audience: "player", code: "X", title: "", playerId: "a" }).me).toMatchObject({ finalMaxWager: 500, finalWager: 500 });
+  });
+
+  it("the Final waits for the wager of everyone who has something to bet", () => {
+    const { g, host, player } = withPlayers();
+    host({ type: "score/set", contestantId: "a", score: 500 });
+    host({ type: "score/set", contestantId: "b", score: 300 });
+    expect(finalWagersMissing(g.state)).toEqual([]); // not in the Final yet
+    host({ type: "final/start" });
+    // Cy has no points, so there is nothing to wait for from him.
+    expect(finalWagersMissing(g.state)).toEqual(["a", "b"]);
+    expect(buildView(g.state, { audience: "host", code: "X", title: "" }).final).toMatchObject({ waitingOn: ["a", "b"], noWager: {} });
+    player({ type: "player/finalWager", playerId: "a", amount: 200 });
+    expect(finalWagersMissing(g.state)).toEqual(["b"]);
+
+    // The host checks Bob off: he plays for $0 and is not waited for.
+    host({ type: "final/noWager", contestantId: "b" });
+    expect(finalWagersMissing(g.state)).toEqual([]);
+    expect(g.state.final).toMatchObject({ wagers: { a: 200, b: 0 }, noWager: { b: true } });
+    expect(buildView(g.state, { audience: "display", code: "X", title: "" }).final).toMatchObject({ waitingOn: [], noWager: { b: true }, hasWager: { a: true, b: true, c: false } });
+    expect(buildView(g.state, { audience: "player", code: "X", title: "", playerId: "b" }).me).toMatchObject({ finalNoWager: true, finalWager: 0 });
+    // Not twice, not over a wager that is in, and not for someone who is not playing.
+    expect(host({ type: "final/noWager", contestantId: "b" }).ok).toBe(false);
+    expect(host({ type: "final/noWager", contestantId: "a" }).ok).toBe(false);
+    expect(host({ type: "final/noWager", contestantId: "nobody" }).ok).toBe(false);
+
+    // Bob turns up after all: his own wager takes the place of the mark.
+    player({ type: "player/finalWager", playerId: "b", amount: 300 });
+    expect(g.state.final).toMatchObject({ wagers: { a: 200, b: 300 }, noWager: {} });
+    expect(buildView(g.state, { audience: "player", code: "X", title: "", playerId: "b" }).me).toMatchObject({ finalNoWager: false, finalWager: 300 });
+
+    host({ type: "final/showClue" });
+    host({ type: "final/startTimer" });
+    expect(finalWagersMissing(g.state)).toEqual([]);
+    host({ type: "final/close" });
+    // Wagers are closed with the answers.
+    expect(host({ type: "final/noWager", contestantId: "c" }).ok).toBe(false);
+    expect(replay(g.setup, g.log)).toMatchObject({ scores: g.state.scores, final: g.state.final });
+  });
+
+  it("someone checked off as no wager plays the Final for nothing", () => {
+    const { g, host } = withPlayers();
+    host({ type: "score/set", contestantId: "a", score: 500 });
+    host({ type: "final/start" });
+    host({ type: "final/noWager", contestantId: "a" });
+    host({ type: "final/startTimer" });
+    host({ type: "final/close" });
+    host({ type: "final/reveal", contestantId: "a" });
+    host({ type: "final/judge", contestantId: "a", correct: true });
+    host({ type: "final/showWager", contestantId: "a" });
+    expect(g.state.scores.a).toBe(500);
+  });
+
+  it("with the setting on, a Final wager can be any amount", () => {
+    const { g, host, player } = withPlayers({ finalAnyWager: true });
     host({ type: "score/set", contestantId: "a", score: 500 });
     host({ type: "score/set", contestantId: "c", score: -200 });
     host({ type: "final/start" });
@@ -395,7 +462,7 @@ describe("final jeopardy reveal flow", () => {
     expect(storedSettings({ mode: "solo" })).toMatchObject({ finalEveryone: false, finalAnyWager: false });
     expect(storedSettings(undefined)).toMatchObject({ finalEveryone: false, finalAnyWager: false });
     expect(storedSettings({ finalEveryone: true, finalAnyWager: true })).toMatchObject({ finalEveryone: true, finalAnyWager: true });
-    expect(DEFAULT_SETTINGS).toMatchObject({ finalEveryone: true, finalAnyWager: true });
+    expect(DEFAULT_SETTINGS).toMatchObject({ finalEveryone: true, finalAnyWager: false });
   });
 
   it("the host can put the correct answer on the big screen once answers are closed, and take it off again", () => {

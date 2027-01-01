@@ -98,9 +98,14 @@ export type Carry = "keep" | "drop";
  * What the next game takes from this one: the settings in force when it ended (not the ones it
  * was created with: the host has changed some since), and the log that puts the teams, and with
  * "keep" the people, in its lobby with fresh scores.
+ *
+ * One setting does not come along: Final wagers of any amount. It lets someone with no points
+ * bet their way past everyone, so it is chosen for a game (or saved as the host's default for new
+ * ones), never inherited from the last one without a word.
  */
 export function nextGameFrom(prevSetup: Setup, prevLog: LogEntry[], players: Carry = "keep"): { settings: Settings; log: LogEntry[] } {
   const s = replay(prevSetup, prevLog);
+  s.settings = { ...s.settings, finalAnyWager: false };
   const log: LogEntry[] = [];
   const now = Date.now();
   const push = (action: GameAction) => log.push({ seq: log.length + 1, at: now, by: "system", action });

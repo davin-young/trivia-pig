@@ -28,7 +28,8 @@ export function FinalScreen({ view, now, presence }: { view: GameView; now: () =
           <div className="anim-clue">
             <div className="cat-text text-[9vmin]">{f.category}</div>
             <div className="mt-[3vmin] text-[3vmin] watch:text-[max(12px,3vmin)] text-white/75">Enter your wager on your phone</div>
-            <SubmittedRow view={view} flags={f.hasWager} label="wagered" />
+            {/* Someone with nothing to bet is not being waited for. */}
+            <SubmittedRow view={view} flags={Object.fromEntries(f.eligible.map((id) => [id, f.hasWager[id] || !f.waitingOn.includes(id)]))} label="wagered" />
           </div>
         )}
         {(f.stage === "clue" || f.stage === "writing") && (

@@ -4,7 +4,7 @@ import type { Drawing } from "@/shared/strokes";
 import type { BoardTheme } from "@/shared/theme";
 import { historyItems } from "./history";
 import { computeAwards, currentStreaks, type Award } from "./awards";
-import { audienceMembers, beforeStart, contestantOf, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf, voters } from "./reducer";
+import { audienceMembers, beforeStart, contestantOf, finalWagersMissing, maxDailyDoubleWager, maxFinalWager, roundComplete, vipOf, voters } from "./reducer";
 import { type FinalStage, type GameState, type LogEntry, type RulingFix, type Settings, type Team, type Timer, type Screen, type ClueStage } from "./types";
 
 /**
@@ -125,6 +125,10 @@ export interface FinalView {
   /** who has locked in a wager / an answer (no values) */
   hasWager: Record<string, boolean>;
   hasAnswer: Record<string, boolean>;
+  /** Before the timer starts: who the Final still waits on for a wager. The host cannot go on until it is empty. */
+  waitingOn: string[];
+  /** Contestants the host marked as "no wager" (they play for $0). */
+  noWager: Record<string, boolean>;
   /** values: everything for host; only revealed entries for others */
   answers: Record<string, Drawing>;
   typed: Record<string, string>;
@@ -196,6 +200,8 @@ export interface GameView {
     finalEligible: boolean;
     finalMaxWager: number;
     finalWager: number | null;
+    /** The host marked this contestant as "no wager". */
+    finalNoWager: boolean;
     finalAnswer: Drawing | null;
     finalTyped: string | null;
     allPlayAnswer: Drawing | null;
@@ -342,6 +348,8 @@ export function buildView(
       answerShown: f.answerShown,
       hasWager: Object.fromEntries(f.eligible.map((id) => [id, f.wagers[id] !== undefined])),
       hasAnswer: Object.fromEntries(f.eligible.map((id) => [id, !!f.answers[id] || !!f.typed[id]])),
+      waitingOn: finalWagersMissing(s),
+      noWager: Object.fromEntries(f.eligible.filter((id) => f.noWager?.[id]).map((id) => [id, true])),
       answers,
       typed,
       wagers,
@@ -455,8 +463,10 @@ export function buildView(
       lockedUntil,
       canBuzz,
       finalEligible: !!f && !!contestantId && f.eligible.includes(contestantId),
-      finalMaxWager: contestantId ? maxFinalWager(s, contestantId) : 0,
+      // Only during the Final: it follows the score, and a phone is not sent it with every point.
+      finalMaxWager: f && contestantId ? maxFinalWager(s, contestantId) : 0,
       finalWager: f && contestantId ? (f.wagers[contestantId] ?? null) : null,
+      finalNoWager: !!(f && contestantId && f.noWager?.[contestantId]),
       finalAnswer: f && contestantId ? (f.answers[contestantId] ?? null) : null,
       finalTyped: f && contestantId ? (f.typed[contestantId] ?? null) : null,
       allPlayAnswer: c?.allPlay && contestantId ? (c.allPlay.answers[contestantId] ?? null) : null,

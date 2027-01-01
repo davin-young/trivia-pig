@@ -470,7 +470,7 @@ describe("a break in the middle of the game", () => {
   });
 
   it("all the Final wagers can be revealed together, and one ruling still taken back on its own", () => {
-    const final = new GameHistory({ board: { rounds: [makeRound("single", 2, [100, 200])], final: { category: "F", text: "clue", answer: "answer" } }, settings: { ...DEFAULT_SETTINGS } });
+    const final = new GameHistory({ board: { rounds: [makeRound("single", 2, [100, 200])], final: { category: "F", text: "clue", answer: "answer" } }, settings: { ...DEFAULT_SETTINGS, finalAnyWager: true } });
     const live = new LiveGame("g3", "KLMNO", "owner", null, "Test", final, { scheduleEvict() {} } as unknown as GameManager);
     games.push(live);
     const act = (action: Parameters<LiveGame["dispatch"]>[0], by = "host:owner") => expect(live.dispatch(action, by).ok).toBe(true);

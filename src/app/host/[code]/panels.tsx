@@ -448,7 +448,7 @@ export function SettingsPanel() {
       <h3 className="mt-2 font-semibold">Other</h3>
       <NumField label="Final Jeopardy timer (seconds)" value={s.finalTimerSec} min={10} max={300} onSave={(v) => set({ finalTimerSec: v })} />
       <Toggle label="Final: everyone plays, whatever their score. Off: only players with a positive score" checked={s.finalEveryone} onChange={(v) => set({ finalEveryone: v })} />
-      <Toggle label="Final: players can wager any amount. Off: no more than their score" checked={s.finalAnyWager} onChange={(v) => set({ finalAnyWager: v })} />
+      <Toggle label="Final: players can wager any amount, even more than they have. Off: no more than their score" checked={s.finalAnyWager} onChange={(v) => set({ finalAnyWager: v })} />
       <Toggle label="Multi-colour drawing" checked={s.multiColor} onChange={(v) => set({ multiColor: v })} />
       <button
         className="btn-ghost mt-2"
