@@ -29,7 +29,8 @@ export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; n
     );
   }
 
-  if (f.stage === "category" || (f.stage === "clue" && me.finalWager === null)) return <WagerStep view={view} wager={wager} />;
+  // With the clue up, only someone who could still bet is asked for a wager (the host waits for them).
+  if (f.stage === "category" || (f.stage === "clue" && me.finalWager === null && me.finalMaxWager > 0)) return <WagerStep view={view} wager={wager} />;
 
   if (f.stage === "clue" || f.stage === "writing") {
     return (
@@ -44,7 +45,15 @@ export function FinalPlayer({ view, emit, now }: { view: GameView; emit: Emit; n
         ) : (
           <div className="text-center text-sm text-white/60">Get ready — start writing when the timer starts (you can begin now).</div>
         )}
-        <p className="text-center text-sm text-white/60">{me.finalWager === null ? "No wager was locked in, so this one is for $0." : `${team ? "Your team's wager" : "Your wager"}: ${formatScore(me.finalWager)}`}</p>
+        <p className="text-center text-sm text-white/60">
+          {me.finalNoWager
+            ? "The host marked you as no wager, so this one is for $0."
+            : me.finalWager === null
+              ? me.finalMaxWager > 0
+                ? "No wager was locked in, so this one is for $0."
+                : "You have nothing to wager, so this one is for $0."
+              : `${team ? "Your team's wager" : "Your wager"}: ${formatScore(me.finalWager)}`}
+        </p>
         <AnswerPad view={view} emit={emit} event="player:finalAnswer" server={{ ink: me.finalAnswer, words: me.finalTyped ?? "" }} left={left} />
       </div>
     );
@@ -181,15 +190,21 @@ function WagerStep({ view, wager }: { view: GameView; wager: ReturnType<typeof u
             <p className="text-red-300">{msg}</p>
           ) : saved === "waiting" ? (
             <p className="text-amber-300">Not sent yet. It goes by itself when you are back online.</p>
+          ) : same && me.finalNoWager ? (
+            <p className="text-amber-300">The host marked you as no wager, so you play for $0. {me.finalMaxWager > 0 && !clueUp ? "Enter a wager now if you want one." : ""}</p>
           ) : same ? (
             <p className="text-green-400">✓ {team ? `Your team's wager is in${me.wagerBy && me.wagerBy !== me.playerId ? ` (set by ${playerName(view, me.wagerBy)})` : ""}.` : "Wager locked in."} Wait for the clue…</p>
           ) : clueUp ? (
-            <p className="text-amber-300">The clue is up. Lock in a wager before the timer starts, or you play for $0.</p>
+            <p className="text-amber-300">The clue is up and the host is waiting for your wager. Lock one in now.</p>
           ) : amount !== null ? (
             <p className="text-white/60">Saving…</p>
           ) : locked !== null ? (
             <p className="text-white/60">{team ? "Your team's" : "Your"} wager is still {formatScore(locked)}.</p>
-          ) : null}
+          ) : me.finalMaxWager > 0 ? (
+            <p className="text-white/60">Everyone has to lock in a wager before the clue is shown.</p>
+          ) : (
+            <p className="text-white/60">You have no points to wager, so you play this one for $0.</p>
+          )}
         </div>
       </form>
       {Object.keys(view.scores).length > 1 && (

@@ -1,6 +1,6 @@
 import { isPlayable } from "@/shared/board";
 import { answersMatch } from "@/shared/answerMatch";
-import { contestantOf, maxDailyDoubleWager, roundComplete, voteOutcome, voters } from "@/engine/reducer";
+import { contestantOf, finalWagersMissing, maxDailyDoubleWager, roundComplete, voteOutcome, voters } from "@/engine/reducer";
 import type { GameAction, GameState } from "@/engine/types";
 
 /**
@@ -122,7 +122,8 @@ function autoStep(s: GameState, online: ReadonlySet<string>, rand: () => number)
     switch (f.stage) {
       case "category": {
         const wagered = f.eligible.filter((id) => f.wagers[id] !== undefined).length;
-        const all = wagered === f.eligible.length;
+        // Nobody left who could still bet: no reason to sit out the whole wait.
+        const all = finalWagersMissing(s).length === 0;
         return step(`f-cat:${wagered}`, all ? 2_500 : AUTO.finalWagerMs, () => ({ type: "final/showClue" }));
       }
       case "clue":

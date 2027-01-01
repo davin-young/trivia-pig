@@ -117,7 +117,7 @@ describe("changing an old ruling", () => {
   });
 
   it("turns a Final wager round, ruling included", () => {
-    const { g, host, fix, same } = game();
+    const { g, host, fix, same } = game({ finalAnyWager: true });
     host({ type: "final/start" });
     host({ type: "final/hostWager", contestantId: "a", amount: 300 });
     host({ type: "final/startTimer" });

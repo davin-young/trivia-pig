@@ -30,6 +30,13 @@ describe("the next game in the same room", () => {
     expect(next().settings).toMatchObject({ answerTimerSec: 20, stealSec: 0, finalTimerSec: 30, sound: { master: 0.3, music: true } });
   });
 
+  it("does not bring Final wagers of any amount along", () => {
+    const { next, act } = game({ finalAnyWager: true, finalEveryone: false });
+    expect(next().settings).toMatchObject({ finalAnyWager: false, finalEveryone: false });
+    act({ type: "settings/update", settings: { finalAnyWager: true } });
+    expect(next("drop").settings.finalAnyWager).toBe(false);
+  });
+
   it("starts everyone on zero, in their teams, in the same order", () => {
     const { act, join, next } = game({ mode: "team" });
     act({ type: "team/create", teamId: "t1", name: "Red", color: "#f00" });

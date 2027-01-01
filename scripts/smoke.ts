@@ -138,9 +138,16 @@ async function main() {
   assert(pf.me?.finalEligible === true, "a player with no points plays the Final too");
   await p1.until((v) => v.phase === "final", "final");
   assert((await p1.emit("player:finalWager", { amount: 10_000_001 })).ok === false, "a wager over the limit is refused");
-  assert((await p1.emit("player:finalWager", { amount: 999 })).ok, "a wager above the score is accepted");
+  assert((await p1.emit("player:finalWager", { amount: 999 })).ok === false, "a wager above the score is refused");
+  // The clue waits for everyone who has points to wager, or for the host to check them off.
+  const tooSoon = await host.emit("host:action", { action: { type: "final/showClue" } });
+  assert(!tooSoon.ok && /waiting for a wager from Alice/i.test(tooSoon.error ?? ""), "the clue waits for the wagers");
+  assert((await host.emit("host:action", { action: { type: "final/noWager", contestantId: alice } })).ok, "the host checks a player off as no wager");
+  assert((await p1.until((v) => v.me?.finalNoWager === true, "marked as no wager")).me?.finalWager === 0, "who then plays for nothing");
+  assert((await p1.emit("player:finalWager", { amount: 100 })).ok, "a wager of the whole score is accepted, also after that");
   assert((await p1.emit("player:finalWager", { amount: 50 })).ok, "the wager can be changed");
-  await host.emit("host:action", { action: { type: "final/showClue" } });
+  const clueUp = await host.emit("host:action", { action: { type: "final/showClue" } });
+  assert(clueUp.ok, `the clue is shown once the wagers are in${clueUp.ok ? "" : `: ${clueUp.error}`}`);
   await host.emit("host:action", { action: { type: "final/startTimer" } });
   await p1.until((v) => v.final?.stage === "writing", "writing");
   assert((await p1.emit("player:finalAnswer", { drawing: { v: 1, w: 800, h: 450, strokes: [{ c: "#ffffff", s: 8, p: [[1, 1, 0.5], [100, 100, 0.5]] }] } })).ok, "final answer submitted");

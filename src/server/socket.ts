@@ -16,8 +16,8 @@ import { hostRoleFor } from "./access";
 import { pairing } from "./pairingStore";
 import { catchUp } from "./nextGame";
 import { compactDrawing } from "@/shared/strokes";
-import type { RulingFix } from "@/engine/types";
-import { beforeStart, contestantOf, FINAL_WAGER_CEILING, own, vipOf } from "@/engine/reducer";
+import type { GameState, RulingFix } from "@/engine/types";
+import { beforeStart, contestantOf, FINAL_WAGER_CEILING, finalWagersMissing, own, vipOf } from "@/engine/reducer";
 import { deviceOf, logEvent } from "./log";
 import { env } from "./env";
 import { isPushEndpoint, type PushSubscriptionJson } from "./push";
@@ -316,11 +316,27 @@ export function refusal(type: HostIntent["type"]): string {
   return "That has already been done, or the game has moved on.";
 }
 
+/**
+ * The Final's clue and timer wait for the wagers: why the host cannot go on yet, or null.
+ * A rule of the live game and not of the engine, so a game played before it replays as it was.
+ */
+export function waitingForWagers(s: GameState): string | null {
+  const ids = finalWagersMissing(s);
+  if (!ids.length) return null;
+  const name = (id: string) => (s.settings.mode === "team" ? s.teams.find((t) => t.id === id)?.name : own(s.players, id)?.name) ?? "someone";
+  const who = ids.length <= 4 ? ids.map(name).join(", ") : `${ids.length} players`;
+  return `Still waiting for a wager from ${who}. Enter one for them, or mark them as no wager.`;
+}
+
 export const hostHandlers: Partial<Record<ClientEvent, Handler>> = {
   "host:action": (game, socket, payload: { action: unknown }) => {
     const intent = hostIntentSchema.parse(payload.action);
     if (socket.data.hostRole === "SCOREKEEPER" && !SCOREKEEPER_INTENTS.has(intent.type)) {
       return { ok: false, error: "Scorekeepers can only adjust scores" };
+    }
+    if (intent.type === "final/showClue" || intent.type === "final/startTimer") {
+      const waiting = waitingForWagers(game.state);
+      if (waiting) return { ok: false, error: waiting };
     }
     if (intent.type === "bots/add") {
       const added = game.addBots(intent.count, `host:${socket.data.userId}`);

@@ -14,6 +14,9 @@
 #   backup            the nightly backup is overdue
 #   clock             the system clock jumped (this breaks buzzer timing on old versions)
 #
+# It also starts a service again that Docker gave up on (see "stuck" below): the one repair it
+# makes by itself.
+#
 # If the whole machine is off, nothing here can run: set HEARTBEAT_URL (see the end of this file).
 set -u
 cd "$(dirname "$0")/.."
@@ -47,6 +50,26 @@ num() { case "${1:-}" in ''|*[!0-9]*) echo "${2:-0}" ;; *) echo "$1" ;; esac; }
 if command -v flock >/dev/null 2>&1 && [ -e .update.lock ] && ! flock -n .update.lock true; then
   exit 0
 fi
+
+# ---- stuck: a service Docker could not start again
+# When a service dies and Docker's own restart fails (a full disk: "no space left on device"),
+# Docker stops trying, and the service stays down after the cause is gone: on 2027-01-01 the
+# database stayed off for 25 minutes that way. Such a container is "exited" with an error from
+# Docker itself. One stopped by hand, or one that finished its job, has none and is left alone.
+for cid in $(docker compose ps -aq 2>/dev/null); do
+  st="$(docker inspect -f '{{.State.Status}};{{.HostConfig.RestartPolicy.Name}};{{.State.Error}}' "$cid" 2>/dev/null || true)"
+  case "$st" in
+    "exited;unless-stopped;"?* | "exited;always;"?*)
+      svc="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$cid" 2>/dev/null || echo "$cid")"
+      if docker start "$cid" >/dev/null 2>&1; then
+        echo "[monitor] started $svc again; Docker had given up on it: ${st##*;}"
+        ./scripts/notify.sh "Trivia Pig: $svc was down and is started again" "Docker could not restart it (${st##*;}). The monitor started it once that was possible. Check: docker compose ps" urgent >/dev/null 2>&1 || true
+      else
+        echo "[monitor] $svc is down and cannot be started yet: ${st##*;}"
+      fi
+      ;;
+  esac
+done
 
 # ---- the app itself
 ready="$(docker compose exec -T app node -e "fetch('http://127.0.0.1:3000/readyz').then(r=>r.json()).then(j=>console.log([j.ok?1:0,j.sockets??0,j.unsaved??0,j.games??0,j.version].join(' '))).catch(()=>console.log('0 0 0 0 ?'))" 2>/dev/null || echo "0 0 0 0 ?")"

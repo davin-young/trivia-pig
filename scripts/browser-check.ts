@@ -289,6 +289,11 @@ async function main() {
   check("the phone shows the Final wager", await phone.until(`/Your wager/.test(document.body.innerText)`, "Final wager", 20_000));
   check("the big screen shows the Final", await tv.until(`/final/i.test(document.body.innerText)`, "tv Final", 20_000));
   await phone.shot("phone-final");
+  // The clue waits for the wagers: the host is told whose, and can check someone off.
+  check("the host is told whose wager the Final waits for", await hostTab.until(`/Waiting for \\d+ wagers?:/i.test(document.body.innerText)`, "host waiting for wagers", 20_000));
+  await hostTab.shot("host-final-waiting");
+  check("the host checks a player off as no wager", (await click(hostTab, "No wager")) && (await hostTab.until(`/checked off by the host/i.test(document.body.innerText)`, "host no wager", 15_000)));
+  await hostTab.shot("host-final-no-wager");
   await act({ type: "game/end" });
   check("the phone shows how the player finished", await phone.until(`/You won!|You finished|Game over/.test(document.body.innerText)`, "phone finished", 20_000));
   await phone.shot("phone-finished");

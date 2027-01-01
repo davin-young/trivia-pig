@@ -267,7 +267,7 @@ export function historyLines(log: LogEntry[], s: GameState): HistoryLine[] {
 }
 
 /** The steps behind "Rulings and scores" in the history. */
-const POINTS: ReadonlySet<ActionType> = new Set(["clue/judge", "allPlay/judge", "dd/wager", "player/ddWager", "score/adjust", "score/set", "final/judge", "final/showWager", "final/hostWager", "ruling/fix"]);
+const POINTS: ReadonlySet<ActionType> = new Set(["clue/judge", "allPlay/judge", "dd/wager", "player/ddWager", "score/adjust", "score/set", "final/judge", "final/showWager", "final/hostWager", "final/noWager", "ruling/fix"]);
 
 /** What the host's history panel is sent: the last 300 steps, and every ruling and change of score before them. */
 export function historyItems(log: LogEntry[], s: GameState) {
@@ -417,6 +417,8 @@ export function describeAction(a: GameAction, state: GameState): string {
       return `Revealed ${cname(a.contestantId)}'s wager`;
     case "final/hostWager":
       return `Entered wager for ${cname(a.contestantId)}`;
+    case "final/noWager":
+      return `Marked ${cname(a.contestantId)} as no wager`;
     case "final/showAnswer":
       return a.show ? "Showed the Final answer" : "Hid the Final answer";
     case "break/set":
